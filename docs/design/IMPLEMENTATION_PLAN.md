@@ -1,6 +1,6 @@
 # Next steps and improvement areas
 
-> Status: protocol v1 through release 0.42.0 is implemented -- the chain, the
+> Status: protocol v1 through release 0.43.0 is implemented -- the chain, the
 > relay, the engine miner, the hybrid wallet, the browser wallet and explorer,
 > variant assets, the native DEX and the HTLC bridge. This is a forward-looking
 > engineering document. It lists the work still needed, in priority order, and
@@ -38,10 +38,10 @@ The reference implementation covers the full wallet-to-block path:
   the complete `sccp` command surface (`wallet`, `verify`, `matchmaker`, `node`,
   `miner`, `chain`, `devnet`, `faucet`, `dex`, `bridge`).
 - The web app in `src/web`: an explorer (blocks, transactions, accounts, games
-  with their full PGN and proof, ratings, a playable table) and a browser wallet
-  that creates, restores, opens, funds, sends and exports the CLI's keyfile,
-  plus DEX and Bridge pages, served beside a landing page from the hosted
-  origins.
+  with their full PGN and proof, ratings) and a browser wallet that creates,
+  restores, opens, funds, sends and exports the CLI's keyfile, plus DEX and
+  Bridge pages, served beside a landing page from the hosted origins. The
+  legacy Play route is hidden and unsupported.
 - A funded four-miner testnet (two standard, two Chess960) with a public
   faucet, deterministic bootstrap, Docker Compose stack, automated deploy
   workflow and operator runbooks. The stack still resets on every deploy.
@@ -57,7 +57,7 @@ shipped, and are recorded so the lists below stay honest.
 
 | Work | Shipped | Where |
 | --- | --- | --- |
-| Read-only UI and block explorer | 0.19.0–0.28.0 | `src/web`; hosted at `https://app.proofofchess.com`; blocks, transactions, accounts, games (full PGN and proof), ratings, playable table, DEX and Bridge pages |
+| Read-only UI and block explorer | 0.19.0–0.28.0 | `src/web`; hosted at `https://app.proofofchess.com`; blocks, transactions, accounts, games (full PGN and proof), ratings, DEX and Bridge pages |
 | Browser wallet with in-tab signing | 0.22.0–0.29.0 | `src/web/src/views/Wallet.tsx`, `lib/keys.ts`, `lib/tx.ts`; the keyfile picker landed in 0.29.0 |
 | Custom token assets and Chess960 settlement | 0.23.0, 0.25.0, 0.27.0 | `config.py: c960_token`, `chain/tx.py`, `chain/block.py`, `miner --variant token-<ticket>` |
 | Native DEX | 0.24.0 | `chain/dex.py`, `/v1/pools`, `src/web/src/views/dex`, `sccp dex` |

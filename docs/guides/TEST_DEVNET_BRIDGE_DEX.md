@@ -315,13 +315,13 @@ hash routes are:
 | Wallet | `http://127.0.0.1:8645/#/wallet` |
 | Faucet | `http://127.0.0.1:8645/#/wallet/faucet` |
 | Send | `http://127.0.0.1:8645/#/wallet/send` |
-| Play | `http://127.0.0.1:8645/#/play` |
 | DEX | `http://127.0.0.1:8645/#/dex` |
 | Bridge | `http://127.0.0.1:8645/#/bridge` |
 
 The hamburger menu switches between Explorer, Wallet, DEX and Bridge without
-leaving the origin, so the unlocked key stays in the tab. Play is not listed in
-the menu, but its `#/play` URL above remains live as a direct entry point.
+leaving the origin, so the unlocked key stays in the tab. The legacy Play route
+is hidden and unsupported; its old URLs may still resolve, but do not use it for
+this walkthrough.
 
 #### Vite dev server instead of `--web`
 
@@ -336,16 +336,11 @@ sccp --network devnet --data-dir "$CHAIN" node run \
 # terminal 5
 cd src/web
 SCCP_NODE=http://127.0.0.1:8645 \
-VITE_SCCP_RELAY=http://127.0.0.1:8646 \
 npm run dev
 ```
 
-Then open `http://127.0.0.1:5173/#/wallet`, `#/dex`, `#/bridge` and `#/play`.
-In this mode the relay must also allow the Vite origin:
-
-```bash
---origin http://127.0.0.1:5173
-```
+Then open `http://127.0.0.1:5173/#/wallet`, `#/dex` and `#/bridge`. The legacy
+Play route is not part of this test.
 
 ---
 
@@ -606,10 +601,10 @@ At this point Alice has **both** tokens in one account:
 sccp --network devnet wallet balance --key "$ALICE_KEY" --node "$NODE"
 ```
 
-### 4.5 Exercise the Chess960 web flow
+### 4.5 Exercise the Chess960 token in the CLI and read-only web views
 
-The Play page is the same protocol as `sccp miner run`, with the wallet as the
-seat key. This is the UI check for the Chess960 changes.
+The protocol flow is driven by `sccp miner run`; the web app is the reader for
+the token, game and proof pages. This is the check for the Chess960 changes.
 
 What this path is checking:
 
@@ -623,35 +618,29 @@ What this path is checking:
 - the settled proof mints C960 instead of ZQWX, and the token appears in the
   account, explorer, wallet, DEX picker and transfer asset picker.
 
-In a fresh browser profile (or Alice's profile if she has not registered yet):
+Run the two Chess960 miners from section 4.3 and let them settle one proof, then
+verify the result without the legacy Play page:
 
-1. Open `#/play`.
-2. In the token/variant picker choose **C960 / chess960**. The helper text says
-   winning Chess960 proofs mint C960 while the bond and fees stay in ZQWX.
-3. Press **Faucet** if the account has no ZQWX, then **Register**.
-4. Press **Commit availability** when the page reaches that stage. The page
-   stores the secret in `sessionStorage`; keep the tab open.
-5. When the chain reaches the reveal window, press **Reveal**.
-6. Wait for the page to show the relay match. The certified start position is
-   the beacon-selected Chess960 FEN; the board and castling follow Chess960
-   rules.
-7. Join the match and play to a decisive result, or resign after the network's
-   minimum plies. A draw, a flag and a too-short game produce no proof.
-8. Press **Settle** when the page offers it. The proof is announced to the node
-   and the node mines it.
+```bash
+sccp --network devnet --data-dir "$CHAIN" node match <match-id>
+sccp --network devnet --data-dir "$CHAIN" node tx <txid>
+sccp --network devnet --data-dir "$CHAIN" wallet balance --key "$ALICE_KEY" --node "$NODE"
+sccp --network devnet --data-dir "$CHAIN" node token overview token-0960 --node "$NODE"
+```
 
-The UI check is not only the board:
+In the browser:
 
 - **Explorer → Games**: the game row names `Chess960`, and the game detail shows
   the variant and start FEN.
 - **Wallet → Overview**: C960 appears beside ZQWX, with immature and spendable
   amounts separated.
 - **DEX**: the token picker includes C960.
-- **Play**: the proof panel names the variant and the C960 reward token.
+- **Token page**: the record and description name the variant and the C960
+  reward token.
 
-If your web seat is the only Chess960 seat in the current roster, it sits out
+If your account is the only Chess960 seat in the current roster, it sits out
 until another Chess960 seat is matchable. The two CLI miners from section 4.3
-are the reliable opponents for this test.
+are the reliable participants for this test.
 
 ---
 
@@ -1171,7 +1160,7 @@ What a passing run shows:
 | DEX pool | `#/dex → Create pool` | ZQWX/C960 pool, LP shares, review and accepted tx |
 | DEX LP | `#/dex → Liquidity` | share percentage, underlying amounts, add/remove |
 | DEX swap | `#/dex → Swap` | quote, minimum, slippage, accepted tx |
-| Chess960 play | `#/play` | C960 variant picker, certified FEN, moves, result, proof |
+| Token and Chess960 views | `#/tokens/token-0960`, `#/games` | C960 record/description, certified FEN and proof |
 | Explorer | `#/games`, `#/blocks`, `#/accounts/<address>` | variant labels, C960 balances, block proofs by variant |
 
 ### 9.3 Troubleshooting
@@ -1246,7 +1235,7 @@ sccp --network devnet --passphrase-file .devnet-stack/passphrase miner run \
 | Swap | `sccp dex swap ...` | `#/dex → Swap` |
 | Send ZQWX | `sccp wallet send --amount N --to ...` | `#/wallet/send`, choose ZQWX |
 | Send C960 | `sccp wallet send --asset C960 --amount N --to ...` | `#/wallet/send`, choose C960 |
-| Play Chess960 | `sccp miner run --variant token-0960 ...` | `#/play`, choose C960 |
+| Run a Chess960 miner | `sccp miner run --variant token-0960 ...` | read its games at `#/games` |
 | Inspect | `sccp bridge ...`, `sccp dex ...`, `curl` | `#/bridge`, `#/dex`, explorer |
 
 ### 10.3 The properties this run proves

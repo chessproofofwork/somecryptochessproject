@@ -40,7 +40,7 @@ your `PATH` yet.
 | [`OPEN_A_WALLET.md`](guides/OPEN_A_WALLET.md) | the full keyfile reference: create, back up, restore, inspect |
 | [`SEND_COINS.md`](guides/SEND_COINS.md) | fund, transfer, fees, nonces and settlement |
 | [`PLAY_AND_EXPORT.md`](guides/PLAY_AND_EXPORT.md) | play on-chain, serve the chain, export the block's PGN |
-| [`EXPLORE_THE_CHAIN.md`](guides/EXPLORE_THE_CHAIN.md) | the web app: build it, what the pages show, the playable table |
+| [`EXPLORE_THE_CHAIN.md`](guides/EXPLORE_THE_CHAIN.md) | the web app: build it and what the explorer, wallet, DEX and bridge show |
 | [`TEST_DEVNET_BRIDGE_DEX.md`](guides/TEST_DEVNET_BRIDGE_DEX.md) | ETH↔ZQWX, pools, swaps and Chess960 end to end, CLI and web |
 | [`TEST_TESTNET_BRIDGE.md`](guides/TEST_TESTNET_BRIDGE.md) | deploy `EthHtlc` on Sepolia, configure a testnet node, and swap with two wallets |
 

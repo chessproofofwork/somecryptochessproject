@@ -111,12 +111,14 @@ def test_every_application_entry_point_is_on_the_app_origin() -> None:
         f"{APP}/",
         f"{APP}/#/",
         f"{APP}/#/wallet",
-        f"{APP}/#/play",
         f"{APP}/#/dex",
         f"{APP}/#/bridge",
     }
 
     assert expected <= set(page.links)
+    assert not any("#/play" in link for link in page.links), (
+        "the unsupported Play route must not be advertised on the landing page"
+    )
 
 
 def test_no_application_route_is_bookmarked_on_the_apex() -> None:

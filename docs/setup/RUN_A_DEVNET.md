@@ -61,7 +61,7 @@ sccp --version
 ```
 
 ```text
-sccp 0.42.0 (protocol v1)
+sccp 0.43.0 (protocol v1)
 ```
 
 `-e` keeps `src/sccp` in place, so an edit to the checkout is the code you run.
@@ -325,8 +325,8 @@ curl -s http://127.0.0.1:8645/v1/status
 ## 5. Run the web UI against the devnet
 
 The explorer is a React Native for Web app in `src/web`. It reads the node's
-`/v1` API and, from `#/play`, the relay. There is no fixtures mode: with no node
-reachable the pages say so instead of inventing data.
+`/v1` API. There is no fixtures mode: with no node reachable the pages say so
+instead of inventing data.
 
 ### 5.1 Let the node serve it (one origin, no CORS)
 
@@ -380,38 +380,18 @@ CI gates, so run them before changing anything under `src/web`.
 | `#/games`, `#/games/<game_hash>` | Games, with the board replay and the proof behind each one |
 | `#/accounts/<address>` | Balance, nonce, bond, registration and transaction history |
 | `#/miners/<address>`, `#/ratings` | Per-miner detail and the Glicko-2 table |
-| `#/play` | A browser seat: derive a key from a seed, get funded, register, play |
+| `#/tokens/<reference>`, `#/wallet`, `#/dex`, `#/bridge` | Token record, in-tab wallet, DEX and bridge |
 
 On the chain from section 3.1 the game is at `#/games`, the block that settled it
 is `#/blocks/4`, and every address in the report is a live account page.
 
-### 5.4 `#/play` needs a relay, not just a node
+### 5.4 Game flow is a CLI flow
 
-The hand-play tab is the one page that talks to two services: the node for
-balances, the faucet and registration, and the matchmaking relay for the seat
-("no session lists this seat yet" means the relay has no epoch for it). Two
-things are required:
-
-- `sccp matchmaker run --config relay.json --origin http://127.0.0.1:8645`
-  (repeat `--origin` for the Vite port too), because the relay sends no CORS
-  headers by default;
-- a build that knows where the relay is: `VITE_SCCP_RELAY=http://127.0.0.1:8646
-  npm run build` (the default); a hosted build can proxy it under a path, e.g.
-  `VITE_SCCP_RELAY=/relay`.
-
-The relay the tab talks to must be on the same chain as the node. The repo
-generates a relay config together with a testnet stack (`deploy/README.md`);
-there is no scripted devnet relay config yet, which is why the rest of this
-guide drives devnet play through `scripts/play_miner.py` instead.
-
-The tab's **Fund** button is the node's faucet (`POST /v1/faucet`), the same
-grant section 7 describes. Its seed is 32 bytes of hex, kept in memory only: a
-refresh forgets it, which is the point. It derives both halves of the hybrid key,
-so the tab registers the seat, commits and reveals availability, joins with a
-hybrid start signature, signs moves with the Ed25519 half and co-signs the result
-with both halves — every signature is accepted by the node and the relay as-is.
-[`OPEN_A_WALLET.md`](../guides/OPEN_A_WALLET.md) section 2 has the key details, and
-`sccp wallet sign-result` is still there for a key that lives outside a browser.
+The supported way to drive the chess protocol is `sccp miner run` (or
+`scripts/play_miner.py` for a scripted demonstration), not a browser seat. The
+legacy `#/play` route is hidden and unsupported and is not part of this devnet
+walkthrough. Use `sccp node match`, `sccp node tx` and the Games and Blocks pages
+to inspect what the miners produced.
 
 ---
 

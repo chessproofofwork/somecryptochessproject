@@ -1,13 +1,14 @@
 # `src/web` — the ZQWX explorer
 
-The browser client: a block explorer and a table that is one real seat in a real
-match. React Native for Web rendered through Material Design
-(`react-native-paper`), bundled by Vite, TypeScript in strict mode.
+The browser client: a block explorer, an in-tab wallet, a DEX and a bridge. React
+Native for Web rendered through Material Design (`react-native-paper`), bundled by
+Vite, TypeScript in strict mode.
 
-It talks to two things: the node's `/v1` JSON API and, from `#/wallet/play`, the
-matchmaking relay. Every number on screen is a field one of them sent and every
-response is typed in [`src/types.ts`](src/types.ts). There is no fixtures mode:
-with no node reachable, the pages say so rather than invent data.
+It talks to the node's `/v1` JSON API. Every number on screen is a field the node
+sent and every response is typed in [`src/types.ts`](src/types.ts). There is no
+fixtures mode: with no node reachable, the pages say so rather than invent data.
+The legacy Play route (`#/play`) is hidden and unsupported and is not part of the
+advertised feature set.
 
 ## Requirements
 
@@ -99,11 +100,9 @@ either `SCCP_NODE`/`VITE_SCCP_API` points at the wrong process, or the process o
 `:8645` is the devnet one from an earlier demo. `curl -s http://127.0.0.1:8645/v1/status`
 answers the question without the browser.
 
-The relay is a second process with its own `--network`, and it must match. A
-beacon, a certificate and a proof each name one network, so the relay refuses a
-beacon from another chain (`beacon is for 'devnet', relay is on 'testnet'`) and
-`#/play` shows a **Two networks** panel naming both sides before anything is
-signed.
+The relay is a separate process used by the unsupported legacy Play route. A
+normal explorer, wallet, DEX or bridge deployment does not need it and does not
+advertise it.
 
 ## Against a node on another origin
 
@@ -121,11 +120,9 @@ Two things to know before doing that:
   a statically hosted build. Publish `dist/` behind the same origin as the API —
   one nginx with `location /` for the files and `location /v1` proxied to the node
   — or keep using the node's own `--web`.
-- The relay is a second origin again. `VITE_SCCP_RELAY` (default
-  `http://127.0.0.1:8646`) sets where `#/play` looks for it, and the relay must
-  allow the page: `sccp matchmaker run --origin http://your.explorer.example`.
-  Without that flag the relay answers no preflights at all, which keeps a
-  relay-only deployment from advertising itself to browsers.
+- The relay is not part of the supported app. `VITE_SCCP_RELAY` only affects the
+  hidden legacy `#/play` route; no supported view calls it, and no deployment
+  needs `sccp matchmaker run` or a `/relay` proxy.
 
 The hosted chain (`http://app.proofofchess.com:8645`) answers `/v1`
 and nothing else: `http://…:8645/` is a `{"detail":"Not Found"}`, because that
@@ -162,11 +159,11 @@ deploy, its firewall rules, its DNS records and its rollback are in
 | --- | --- | --- | --- |
 | `SCCP_NODE` | `npm run dev`, `npm run preview` | `http://127.0.0.1:8645` | proxy target for `/v1` |
 | `VITE_SCCP_API` | the bundle, at build time | empty (same origin) | absolute API base |
-| `VITE_SCCP_RELAY` | the bundle, at build time | `http://127.0.0.1:8646` | relay base for `#/play`; a path such as `/relay` means "same origin, proxied" |
+| `VITE_SCCP_RELAY` | the bundle, at build time | `http://127.0.0.1:8646` | relay base for the hidden legacy `#/play` route only; supported views do not use it |
 | `SCCP_WEB_DIST` | `sccp node run --web` | `src/web/dist` | directory to mount |
 
-There are no per-view origin variables: Explorer, Wallet, Play, DEX and Bridge are
-hash routes on `https://app.proofofchess.com`, served by the same bundle.
+There are no per-view origin variables: Explorer, Wallet, DEX and Bridge are hash
+routes on `https://app.proofofchess.com`, served by the same bundle.
 
 ## Routes
 
@@ -182,8 +179,8 @@ hash routes on `https://app.proofofchess.com`, served by the same bundle.
 | `#/miners/<address>` | one miner: current rating, a line chart per epoch, its games |
 | `#/tokens/<reference>` | one token: record and off-chain description, issuance, top holders, token transactions, top miners (unapproved tokens get a generic warning) |
 | `#/accounts/<address>` | balances, nonce, miner registration, that seat's games |
-| `#/wallet/play` | legacy alias for `#/play`; the table now has its own page |
-| `#/play` | a seat in a real match, signed with the unlocked wallet key; standard or Chess960 |
+| `#/wallet/play` | hidden legacy alias for `#/play`; unsupported, kept only so old bookmarks resolve |
+| `#/play` | hidden, unsupported legacy play route; not linked from the menu or landing page |
 | `#/dex` | swap ZQWX and variant tokens (the DEX's default tab) |
 | `#/dex/liquidity` | add/remove liquidity and view LP positions |
 | `#/dex/create` | create a new constant-product pool |
@@ -200,13 +197,13 @@ hash routes on `https://app.proofofchess.com`, served by the same bundle.
 Routing lives in the hash, so the bundle works from any static path with no
 server-side rewrite rule.
 
-`#/` is the explorer overview, and `#/wallet`, `#/play`, `#/dex` and `#/bridge`
-are the other four landing views: one origin, one bundle, no hostnames. The
-hamburger offers Explorer, Wallet, DEX and Bridge, and switches by hash so the
-unlocked keypair (memory-only) stays in the tab. Play is intentionally route-only:
-`#/play` stays live for links and bookmarks but is not advertised in the menu.
-Each view is a direct, bookmarkable URL (`lib/site.ts` maps the views to their
-hashes).
+`#/` is the explorer overview, and `#/wallet`, `#/dex` and `#/bridge` are the
+other landing views: one origin, one bundle, no hostnames. The hamburger offers
+Explorer, Wallet, DEX and Bridge, and switches by hash so the unlocked keypair
+(memory-only) stays in the tab. The legacy Play route is hidden and unsupported:
+`#/play` and `#/wallet/play` resolve for old links but are not advertised. Each
+supported view is a direct, bookmarkable URL (`lib/site.ts` maps the views to
+their hashes).
 
 DEX and Bridge are gated by the shared wallet session. The strip under the
 header says `Wallet active` with the shortened address and a Lock button, or
@@ -215,17 +212,17 @@ the whole tab.
 
 Browser storage is per origin, and every view now shares one origin, so the
 encrypted keyfile, the unlocked keypair and the wallet settings are available in
-the explorer, Play, the DEX and the bridge without an import. The hamburger stays
-on that origin, which is what keeps the in-memory key in the tab. Opening
+the explorer, the DEX and the bridge without an import. The hamburger stays on
+that origin, which is what keeps the in-memory key in the tab. Opening
 `https://app.proofofchess.com` on another device still needs its own keyfile in that
 browser.
 
-The tab icon is [`public/favicon.svg`](public/favicon.svg): the four centre
-squares of the `#/play` board (d4, d5, e4, e5) cropped into a circle, in that
-board's own `squareLight`/`squareDark` colours. Vite copies `public/` into
-`dist/` untouched and `base: "./"` rewrites the `index.html` link to
-`./favicon.svg`, so the one build serves the icon from `/` (node `--web`) and
-from a subdirectory on a static host.
+The tab icon is [`public/favicon.svg`](public/favicon.svg): four centre squares of
+a chessboard (d4, d5, e4, e5) cropped into a circle, in that board's own
+`squareLight`/`squareDark` colours. Vite copies `public/` into `dist/` untouched
+and `base: "./"` rewrites the `index.html` link to `./favicon.svg`, so the one
+build serves the icon from `/` (node `--web`) and from a subdirectory on a static
+host.
 
 ## The bridge
 
@@ -325,100 +322,14 @@ Not here yet: a QR code, and a service worker/manifest for installability. The
 auto-lock timer, the review screen and the scan's explicit window are the parts
 that matter for safety and they are in.
 
-## The table is a miner seat
+## The wallet is in the tab
 
-`#/wallet/play` is not a demo board: it is the wallet's own account, put on the
-roster. Before registering, the seat chooses the network's standard or Chess960
-variant; the choice is locked by the `register` transaction. Chess960 boards start
-from the certificate's Shredder-FEN, and the page applies the 960 castling rules
-itself because `chess.js` only models the standard king/rook squares. The key it
-signs with goes through the same four steps a Stockfish miner goes through, as
-signed ledger transactions (`#/play` still resolves here, so an older link does
-not break):
-
-| Step | Transaction | Why |
-| --- | --- | --- |
-| register | `register` | bond, endpoint, and the engine fingerprint the certificate will carry |
-| commit | `availability` | a commitment for the epoch `availability_lead` ahead |
-| reveal | `reveal` | the committed nonce, valid only in epoch `E - 1` |
-| join | (signed certificate, posted to the relay) | the start signature; the second one activates the match and starts both clocks |
-
-The key is the wallet's hybrid account: one 32-byte master seed behind both
-halves. `HMAC-SHA-256(seed, "sccp/v1/pq/ed25519")` is the half that signs moves and
-`HMAC-SHA-256(seed, "sccp/v1/pq/mldsa65")` seeds ML-DSA-65 for everything the
-ledger and the relay check as hybrid — transactions, certificate start
-signatures, results. `@noble/curves` and `@noble/post-quantum` produce the same
-bytes as `sccp/crypto/pq.py`, so one seed is one account in the wallet, in
-`sccp wallet` and on chain. The Play tab asks for no seed of its own: the wallet
-holds the encrypted keyfile and the unlocked keypair, and locking the wallet (or
-its idle timer) ends the seat with it.
-
-From there the page is a relay client: it publishes each move with its ply and
-signature, co-signs the result automatically when the game ends, and then builds
-the `WinProof` from the co-signed transcript. A TS port of the offline verifier
-runs every rule that needs only the proof and the epoch beacon — network and
-epoch binding, the match id, the colour draw, the opening commitment, the PGN
-replay, both start signatures, both result signatures, the game hash, `low_ply`
-and the proof id — and shows the table. If it all passes, the proof goes to
-`POST /v1/proofs`; settlement is the node's `--mine`.
-
-Two limits are real and shown on the page rather than hidden:
-
-- **You cannot choose your opponent.** `pair()` sorts the whole epoch roster by
-  the beacon and pairs neighbours, so the page waits for a round whose pairing
-  includes its seat. A seat that is not on the roster, or is the odd one out,
-  sits the round out.
-- **A browser cannot win on time or analyse the game.** The relay owns the clock,
-  so a flag settles through a bonded `timeout_claim` the winning miner opens — the
-  page can only record it. And with no analysis engine, a network that samples
-  quality gets `verdict: "unknown"`, which a validator may challenge.
-
-The reference implementation of the same flow, in one process and with a
-scripted opponent, is `python scripts/play_miner.py --on-chain`: it funds and
-registers a human seat, seats it through the relay, co-signs the result and mines
-the proof into a block. The browser needs that stack split into processes, and
-all three have to agree on one network:
-
-```bash
-#!/bin/sh
-# Pick one. testnet is the shared chain; devnet is the local one (see the note).
-NETWORK=testnet
-DIR=data-$NETWORK
-
-# 1. the node: serves the page and settles announced proofs
-sccp --network "$NETWORK" --data-dir "$DIR" node run --web --mine \
-     --miner-address <any-valid-address>
-#    (the settlement miner tries each announced winner as the block's miner
-#     first, so this address only matters for empty heartbeat blocks)
-
-# 2. the relay: follows that node's epochs, signs clock receipts, allows the page
-sccp --network "$NETWORK" matchmaker run --config relay.json \
-     --node http://127.0.0.1:8645 --witness-key relay.key \
-     --origin http://127.0.0.1:8645
-
-# 3. an opponent seat
-sccp --network "$NETWORK" miner run --key opponent.key \
-     --relay http://127.0.0.1:8646 --node http://127.0.0.1:8645 \
-     --engine-profile mock
-```
-
-`NETWORK=devnet` runs the identical stack, and it is the one to click through
-first: devnet's epochs are one block of one second, so `register` →
-`availability` → `reveal` → pairing takes seconds instead of the ~15 blocks
-(about a quarter of an hour) that testnet's five-block, sixty-second epochs need.
-Devnet is a local test chain with a zero bond; testnet is the shared one.
-
-Whichever you pick, keep it in all three commands and in `relay.json`: the relay
-refuses a config or a beacon from another network, and `#/play` shows **Two
-networks** when the node and the relay disagree rather than letting you sign a
-certificate the relay cannot verify.
-
-`relay.json` is the deployment's relay config (network, beacon, roster with
-public keys and engine fingerprints, round length); `--node` replaces its beacon
-and roster with each later epoch the chain opens. With the relay on another
-origin, build with `VITE_SCCP_RELAY=http://127.0.0.1:8646` and pass that origin
-to `--origin`. A node on `testnet` or `devnet` has a faucet; a `mainnet` node has
-none, and the page shows the node's refusal.
+The wallet view holds an encrypted keyfile and, while unlocked, the hybrid keypair
+in memory. That one key is the account the Explorer links to, the account the DEX
+and Bridge sign with, and the account the CLI can open with `--key`. Locking the
+wallet (or its idle timer) clears the keypair for the whole tab. The legacy Play
+route used the same key to take a relay seat; that route is hidden and unsupported
+and is not part of the wallet's supported workflows.
 
 ## Checks
 
@@ -482,22 +393,11 @@ src/
 - **"cannot reach the node at this origin"** — no node behind the page. Start one,
   or fix `SCCP_NODE` (dev and preview) / `VITE_SCCP_API` (a build); the panel's hint
   names the command and the variable.
-- **"the faucet is disabled on mainnet"** — expected; a mainnet seat cannot be
+- **"the faucet is disabled on mainnet"** — expected; a mainnet wallet cannot be
   funded from the page.
-- **"cannot reach the relay at http://127.0.0.1:8646"** — `#/play` talks to the
-  relay directly. Start it (`sccp matchmaker run`), pass it an `--origin` that
-  matches this page, and rebuild with `VITE_SCCP_RELAY` if it lives elsewhere. A
-  hosted build prints the URL it resolved: `VITE_SCCP_RELAY=/relay` means the page
-  calls `/relay` on its own origin, so the proxy has to answer, not the relay's
-  port.
-- **"no session lists this seat yet"** — the relay has no session for this
-  address. Check that the seat is on the *current* epoch's roster (the page shows
-  the roster size), that its availability was revealed in epoch `E - 1`, and that
-  the relay is following the same chain (`--node`).
-- **"Two networks"** — the node serving the page and the relay are on different
-  chains, so nothing can be signed. Restart the relay with the node's `--network`
-  and `--node`, or rebuild with `VITE_SCCP_RELAY` pointing at the right relay; see
-  [Which network is this page on?](#which-network-is-this-page-on).
+- **"cannot reach the relay at http://127.0.0.1:8646"** — this can only come from
+  the hidden legacy Play route. The supported views never call the relay; use the
+  explorer, wallet, DEX or bridge instead.
 - **`EADDRINUSE` on 8645** — something is already listening there; the compose
   stack in `deploy/` publishes 8645. Use `--port 8650`, then either open
   `http://127.0.0.1:8650/` or `SCCP_NODE=http://127.0.0.1:8650 npm run dev`.

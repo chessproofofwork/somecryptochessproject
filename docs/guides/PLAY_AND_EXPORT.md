@@ -267,8 +267,9 @@ python -m json.tool block-games/game-1/manifest.json
 
 ### Read the PGN directly from the block
 
-The PGN is stored in the block body at `block.proofs[*].pgn`, so you can read it
-from the node API without exporting. There is no HTML explorer yet.
+The PGN is stored in the block body at `block.proofs[*].pgn`. The web explorer
+renders it at `#/games/<game_hash>`; from the command line, you can read it from
+the node API without exporting.
 
 With the node from step 4 still running:
 

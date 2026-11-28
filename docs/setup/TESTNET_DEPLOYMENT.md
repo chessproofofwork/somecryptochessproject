@@ -80,10 +80,10 @@ for anything of value. The deploy workflow connects to the apex name over SSH
 The browser client is a separate deploy:
 [`deploy-explorer.yml`](../../.github/workflows/deploy-explorer.yml) publishes
 `src/web/dist` at `https://app.proofofchess.com`, on the same VM, behind Caddy
-(TLS) and an nginx proxy that puts `/v1` and `/relay` on the page's own origin.
-The explorer, wallet, Play, DEX and bridge are hash routes (`#/`, `#/wallet`,
-`#/play`, `#/dex`, `#/bridge`) of that one page. The same workflow publishes the
-static project overview from `src/landing` at the apex,
+(TLS) and an nginx proxy that puts `/v1` on the page's own origin. The explorer,
+wallet, DEX and bridge are hash routes (`#/`, `#/wallet`, `#/dex`, `#/bridge`)
+of that one page; the legacy Play route is hidden and unsupported. The same
+workflow publishes the static project overview from `src/landing` at the apex,
 `https://proofofchess.com/`. This document covers the chain; both web releases
 are in [`EXPLORER_DEPLOYMENT.md`](EXPLORER_DEPLOYMENT.md).
 

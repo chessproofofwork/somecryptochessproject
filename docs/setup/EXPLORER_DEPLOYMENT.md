@@ -10,12 +10,13 @@ https://proofofchess.com       the project landing page
 ```
 
 The app is one bundle and one release directory. It selects its view from the
-hash route: `#/` is the explorer and dashboard, and `#/wallet`, `#/play`,
-`#/dex` and `#/bridge` are the other four. Every view is a direct, bookmarkable
+hash route: `#/` is the explorer and dashboard, and `#/wallet`, `#/dex` and
+`#/bridge` are the other three. Every supported view is a direct, bookmarkable
 URL on the app origin. The hamburger switches between Explorer, Wallet, DEX and
-Bridge in place so the unlocked wallet session survives; Play stays a direct-only
-route and is not listed in the menu. The app origin serves three things: the
-bundle at `/`, the node API under `/v1` and the matchmaking relay under `/relay`.
+Bridge in place so the unlocked wallet session survives. The app origin serves
+the bundle at `/` and the node API under `/v1`; the deployment also keeps the
+legacy `/relay` proxy so old `#/play` bookmarks do not 404, but Play is hidden,
+unsupported and not advertised.
 
 The apex is a separate, plain-HTML release built from `src/landing`. It has no
 JavaScript and no API proxy: it is the project overview and links every
@@ -37,12 +38,8 @@ the browser with an opaque network error even though `curl` works. The page has
 to be same-origin with the API, which is why the workflow builds with
 `VITE_SCCP_API` empty and lets nginx proxy the path.
 
-The relay is proxied for the same reason, one step further: `#/play` talks to it
-directly (`VITE_SCCP_RELAY`), so a hosted build would need a second origin, an
-`--origin` allowlist on `sccp matchmaker run` and a port open to browsers. Built
-with `VITE_SCCP_RELAY=/relay`, the page calls `/relay/v1/...` on its own origin,
-nginx strips the prefix, and `8646` can stay closed. Same-origin requests are not
-preflighted, so the relay needs no CORS configuration at all.
+The legacy `/relay` proxy is retained only for the hidden Play route. No
+supported view needs it; a new deployment can serve the bundle and `/v1` alone.
 
 Caddy answers `:80` and `:443` for both names, obtains and renews a Let's Encrypt
 certificate for each, redirects `http://` to `https://`, and proxies
@@ -117,14 +114,13 @@ origin. Open these in a browser:
 | Project overview | `https://proofofchess.com/` |
 | Explorer / dashboard | `https://app.proofofchess.com/#/` |
 | Wallet | `https://app.proofofchess.com/#/wallet` |
-| Play | `https://app.proofofchess.com/#/play` |
 | DEX | `https://app.proofofchess.com/#/dex` |
 | Bridge | `https://app.proofofchess.com/#/bridge` |
 
 Every route is the same document, so a `curl` of `/` cannot tell them apart; the
 hash is read by the browser. The hamburger switches between Explorer, Wallet, DEX
-and Bridge in-app so the unlocked wallet session survives. Play is not in that
-menu, but its URL above remains a direct entry point.
+and Bridge in-app so the unlocked wallet session survives. The legacy `#/play`
+route is hidden and unsupported and is not part of this deployment checklist.
 
 ## Layout on the host
 
@@ -437,22 +433,20 @@ an old bundle may show errors instead of data; the fix is a forward deploy, or a
 - a merge that changes both runs both, in either order.
 
 The one visible overlap is timing: while the chain deploy restarts the node, the
-page shows its "cannot reach the node at this origin" state for a few seconds,
-and `#/play` may lose an in-flight move. Reload when the deploy goes green. The
-chain is also reset on every chain deploy, so the explorer will show a freshly
-bootstrapped chain afterwards — that is the reset, not a broken page.
+page shows its "cannot reach the node at this origin" state for a few seconds.
+Reload when the deploy goes green. The chain is also reset on every chain deploy,
+so the explorer will show a freshly bootstrapped chain afterwards — that is the
+reset, not a broken page.
 
-The explorer is also unaffected by 8646 being firewalled off. Browsers only ever
-reach the relay through `/relay` on port 443, so the relay rule in
-[`GCP_RESOURCE_SETUP.md`](GCP_RESOURCE_SETUP.md) can stay closed to the internet
-even though `#/play` plays real matches.
+The explorer is also unaffected by 8646 being firewalled off. The supported app
+does not talk to the relay; the legacy Play route is hidden and unsupported.
 
 ## Troubleshooting
 
 | Symptom | Likely cause | Check |
 | --- | --- | --- |
 | `502` on `/v1/status` | No node on the VM's `8645`, or the container is not up | `curl 127.0.0.1:8645/v1/status` on the VM; `docker compose ps` in `/opt/sccp-testnet` |
-| `502` on `/relay/v1/status` | No relay on `8646` | `curl 127.0.0.1:8646/v1/status` on the VM |
+| `502` on `/relay/v1/status` | The legacy relay proxy has no relay on `8646`; supported views do not use it | Ignore it, or `curl 127.0.0.1:8646/v1/status` on the VM if you still run the legacy Play stack |
 | Page loads, panel says "cannot reach the node at this origin" | Same as the 502, seen from the browser | The API panel names the base URL; compare with the curl above |
 | `404` on `/assets/*.js` | Release upload incomplete, or the symlink points at an empty directory | `ls -l /opt/sccp-explorer/www/app/current/`; re-run the workflow |
 | Page serves an old bundle | `current` was not switched | `readlink -f /opt/sccp-explorer/www/app/current` — it must be the newest release |
@@ -469,8 +463,7 @@ even though `#/play` plays real matches.
 | `curl -I http://…` returns `308`, not the page | Working as designed: Caddy redirects to `https://` | Follow the `location:` header, or use `https://` |
 | `docker compose ps` shows `tls` restarting | Port `443` (or `80`) is already bound on the host | `sudo ss -ltnp 'sport = :443'`; move that service |
 | Workflow deploy job skipped | No host configured | `gh variable list \| grep -i deploy_host` |
-| `#/play` says "the relay at … is on devnet" | The relay follows a different chain than the node | The **Two networks** panel names both; restart the relay with the node's `--network`, see [`TESTNET_DEPLOYMENT.md`](TESTNET_DEPLOYMENT.md) |
-| A hash route shows the explorer instead of the view | The `#/wallet` (or `#/play`, `#/dex`, `#/bridge`) part was dropped by a link or a redirect | Use the full URL, e.g. `https://app.proofofchess.com/#/wallet`; the path `/` alone is always the dashboard |
+| A hash route shows the explorer instead of the view | The `#/wallet` (or `#/dex`, `#/bridge`) part was dropped by a link or a redirect | Use the full URL, e.g. `https://app.proofofchess.com/#/wallet`; the path `/` alone is always the dashboard |
 | `ssh` asks for a password | The VM is not using the hardened sshd configuration above, or the key is not in `sccp`'s `authorized_keys` | `sudo sshd -T \| grep passwordauthentication`; reinstall the public key, not a password |
 | "this browser will not store wallets" | IndexedDB is disabled, or another tab holds an older database version | Leave private mode, close the other tab and reload; `Open a keyfile` works without storage |
 | The wallet says "wrong passphrase or corrupted ciphertext" | The passphrase is wrong, or the header was edited after encryption | Re-check the phrase; a keyfile from `sccp wallet new` opens with the passphrase it was written with |

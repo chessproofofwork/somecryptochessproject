@@ -311,7 +311,7 @@ responsibility rather than a construction phase.
 │   │   ├── OPEN_A_WALLET.md          # create, back up and inspect a keyfile
 │   │   ├── SEND_COINS.md             # fund a wallet and send a transfer
 │   │   ├── PLAY_AND_EXPORT.md        # play on-chain, then export the block's games
-│   │   ├── EXPLORE_THE_CHAIN.md      # build the web explorer and play a real seat
+│   │   ├── EXPLORE_THE_CHAIN.md      # build the web explorer and read its pages
 │   │   ├── TEST_DEVNET_BRIDGE_DEX.md # bridge, DEX and Chess960/C960 devnet test
 │   │   └── TEST_TESTNET_BRIDGE.md    # Sepolia ETH, EthHtlc deploy and testnet swap
 │   └── operations/                   # run, deploy and repair the network
@@ -366,8 +366,8 @@ responsibility rather than a construction phase.
 │   ├── og-image.png              # 1200x630 social-link preview
 │   └── favicon.svg
 ├── src/web/                      # explorer: React Native for Web + Material
-│   ├── README.md                 # build it, serve it, run the relay, play a seat
-│   ├── src/views/                # overview, blocks, games, accounts, table
+│   ├── README.md                 # build it, serve it, and understand the pages
+│   ├── src/views/                # explorer, wallet, DEX and bridge views
 │   └── src/lib/                  # node/relay clients, protocol ports, tx signing,
 │                                 # certificates, proofs, verifier, hash vectors
 └── tests/
@@ -511,7 +511,7 @@ each one needs and where it ends, in [`docs/README.md`](docs/README.md):
 | [`guides/OPEN_A_WALLET.md`](docs/guides/OPEN_A_WALLET.md) | the full keyfile, mnemonic and restore reference |
 | [`guides/SEND_COINS.md`](docs/guides/SEND_COINS.md) | fund, transfer, fees and settlement |
 | [`guides/PLAY_AND_EXPORT.md`](docs/guides/PLAY_AND_EXPORT.md) | play on-chain and export the block's games |
-| [`guides/EXPLORE_THE_CHAIN.md`](docs/guides/EXPLORE_THE_CHAIN.md) | build the web app and play a signed table |
+| [`guides/EXPLORE_THE_CHAIN.md`](docs/guides/EXPLORE_THE_CHAIN.md) | build the web app and read the explorer and wallet |
 | [`setup/RUN_A_DEVNET.md`](docs/setup/RUN_A_DEVNET.md) | a whole devnet from source, step by step |
 | [`setup/RUN_A_TESTNET_MINER.md`](docs/setup/RUN_A_TESTNET_MINER.md) | relay, engine miner, registration, availability |
 | [`guides/TEST_DEVNET_BRIDGE_DEX.md`](docs/guides/TEST_DEVNET_BRIDGE_DEX.md) | bridge, DEX and Chess960 end to end |
@@ -546,8 +546,9 @@ built bundle with `/v1` and `/relay` proxied onto that origin, because the node
 sends no CORS headers. A Caddy terminator in front holds one certificate per
 name. The hamburger menu in the top-left corner switches between the explorer,
 the wallet, the DEX and the bridge by hash route (`#/`, `#/wallet`, `#/dex`,
-`#/bridge`), so the unlocked key stays in the tab. Play is intentionally not in
-that menu, but `#/play` remains a live, bookmarkable route. See
+`#/bridge`), so the unlocked key stays in the tab. The legacy Play route
+(`#/play`, and its old `#/wallet/play` alias) is hidden, unsupported, and kept
+only so older bookmarks resolve; it is not part of the app's feature set. See
 [`docs/setup/EXPLORER_DEPLOYMENT.md`](docs/setup/EXPLORER_DEPLOYMENT.md).
 
 A session never starts at move 1: the relay plays the book line the beacon draws
@@ -590,7 +591,8 @@ Protocol v1 and the testnet release are complete. The reference implementation
 includes the wallet and keyfile tooling, the chess proof pipeline, the timed
 relay, the ledger and consensus rules, the node and gossip layer, the unattended
 miner, the funded two-miner testnet with an automated deploy path, and a web
-explorer with a playable, protocol-signed table (`src/web`).
+explorer, in-tab wallet, DEX and bridge (`src/web`). The legacy `#/play`
+route remains reachable but is unsupported and is not advertised.
 
 The work that remains is operational and economic rather than foundational:
 

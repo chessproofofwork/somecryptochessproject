@@ -1,6 +1,6 @@
 # The big picture: a wallet, a bridge and a DEX
 
-> **Status (tree at 0.42.0).** Implemented except for the optional `wETH`
+> **Status (tree at 0.43.0).** Implemented except for the optional `wETH`
 > federation and the items marked **not built**. The browser wallet (section 4),
 > variant assets (section 5), the native DEX (section 6) and the trustless
 > ETH<->SCCP HTLC bridge (section 7) are in the tree; the bridge contract is
@@ -41,7 +41,7 @@ That gives four deliverables, in dependency order:
 | Native DEX | pools, LP positions and swaps between on-chain assets | new transaction types, `pools` in state | 0.24.0, shipped |
 | ETH<->ZQWX bridge | HTLC atomic swaps; no custodian, no wrapped peg | new transaction types, `htlcs` in state, one Ethereum contract | 0.24.0, shipped |
 
-All four shipped between 0.22.0 and 0.24.0, and the tree is at 0.42.0. The
+All four shipped between 0.22.0 and 0.24.0, and the tree is at 0.43.0. The
 `sccp/v2` fork this document assumed did not happen: `PROTOCOL_VERSION` is still
 1, the domains stayed `sccp/v1/...`, and `PROTOCOL.md` documents the new
 transaction types as part of v1 (section 5.1).
@@ -61,7 +61,7 @@ What already exists and will be reused rather than replaced:
 | Browser signing | `src/web/src/lib/keys.ts`, `src/web/src/lib/tx.ts` | every transaction type signs in a tab, including pools, swaps and HTLCs |
 | Vector parity | `scripts/make_web_vectors.py`, `tests/unit/test_web_vectors.py` | the mechanism that keeps the TypeScript port byte-identical |
 | REST node | `/v1/tx`, `/v1/blocks`, `/v1/accounts/{address}`, `/v1/mempool`, `/v1/pools`, `/v1/orders`, `/v1/htlcs` | the only transport the wallet and the DEX UI need |
-| Explorer and table | `src/web`, `sccp node run --web` | the shell the wallet and swap views live in |
+| Explorer and app shell | `src/web`, `sccp node run --web` | the shell the wallet and swap views live in |
 
 What this document set out to add, and where it landed:
 
@@ -168,9 +168,9 @@ produced. Two consequences shape the design:
 
 ## 4. Workstream A -- the web wallet (shipped in 0.22.0)
 
-No consensus change. This is the piece that turns `src/web` from an explorer with
-a playable seat into a wallet, and it is first because everything else needs a
-way to sign in a browser.
+No consensus change. This is the piece that turns `src/web` from an explorer into
+a wallet, and it is first because everything else needs a way to sign in a
+browser.
 
 **Status (0.22.0, extended through 0.30.0).** Shipped: the keystore port (§4.1),
 every transaction builder (§4.2), the review screen and local nonce tracking
@@ -183,10 +183,10 @@ history row that names the input, the asset the pool paid out and the
 `min_amount_out` floor the chain enforced. History is the bounded block scan
 described in §4.3, not a full index: the tab names the heights it covered and
 caches that window in IndexedDB (version 2 since the swap rows changed shape).
-The table moved in too: `#/wallet/play` registers and signs with the wallet's
-unlocked key instead of a throwaway seat in the explorer (`#/play` remains an
-alias). Still open from this workstream: the QR code and the PWA manifest/service
-worker (§4.4), and the Playwright devnet test (§4.5).
+The wallet owns the browser signing path. The legacy Play route (`#/play`, with
+`#/wallet/play` as an alias) is hidden and unsupported; it is not part of the
+wallet's advertised feature set. Still open from this workstream: the QR code and
+the PWA manifest/service worker (§4.4).
 
 ### 4.1 Keystore: one file, two implementations
 

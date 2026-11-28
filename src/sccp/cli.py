@@ -18,6 +18,7 @@ import json as jsonlib
 import os
 import secrets
 import time
+import webbrowser
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -25,6 +26,7 @@ from hashlib import sha256
 from pathlib import Path
 from threading import Event, Thread
 from typing import Annotated, NoReturn, TypeVar
+from urllib.parse import quote
 
 import httpx
 import typer
@@ -105,6 +107,26 @@ from sccp.protocol.verification import (
     verify_win_proof,
 )
 from sccp.serialization import Domain
+from sccp.token_notes import (
+    TokenNote,
+    TokenNoteError,
+    forget_token_note,
+    load_token_notes,
+    remember_token_note,
+    token_is_locally_approved,
+    token_notes_path,
+    token_prose,
+)
+from sccp.wallet.pending import (
+    PendingBookError,
+    entries_for,
+    forget_pending,
+    load_pending,
+    pending_path,
+    reconcile_pending,
+    remember_pending,
+    save_pending,
+)
 from sccp.wallet.service import WalletService
 from sccp.witness import WitnessService, create_witness_app
 
@@ -122,6 +144,10 @@ app = typer.Typer(
     help="A cryptocurrency whose proof of work is winning chess games.",
 )
 wallet_app = typer.Typer(no_args_is_help=True, help="Create, inspect and back up wallets.")
+wallet_pending_app = typer.Typer(
+    no_args_is_help=True, help="Inspect and forget this machine's pending transactions."
+)
+wallet_app.add_typer(wallet_pending_app, name="pending")
 app.add_typer(wallet_app, name="wallet")
 verify_app = typer.Typer(no_args_is_help=True, help="Verify games and proofs offline.")
 app.add_typer(verify_app, name="verify")
@@ -129,6 +155,12 @@ matchmaker_app = typer.Typer(no_args_is_help=True, help="Run and inspect the mat
 app.add_typer(matchmaker_app, name="matchmaker")
 node_app = typer.Typer(no_args_is_help=True, help="Run and query a full node.")
 app.add_typer(node_app, name="node")
+token_app = typer.Typer(no_args_is_help=True, help="Read one token and its local notes.")
+token_note_app = typer.Typer(
+    no_args_is_help=True, help="Inspect and edit this machine's token notes."
+)
+token_app.add_typer(token_note_app, name="note")
+node_app.add_typer(token_app, name="token")
 miner_app = typer.Typer(no_args_is_help=True, help="Run a miner and manage its on-chain keys.")
 app.add_typer(miner_app, name="miner")
 witness_app = typer.Typer(no_args_is_help=True, help="Run an independent clock witness.")
@@ -509,13 +541,15 @@ def _account_source(
         )
 
 
-def _submit_transaction(node: str, tx: Transaction) -> Mapping[str, object]:
-    """Submit one signed transaction to a node and return its receipt."""
+def _submit_transaction(ctx: typer.Context, node: str, tx: Transaction) -> Mapping[str, object]:
+    """Submit one signed transaction, journal it, and return the receipt."""
     client = NodeClient(node)
     try:
-        return _run(lambda: client.submit_transaction(tx))
+        receipt = _run(lambda: client.submit_transaction(tx))
     finally:
         client.close()
+    _remember_submission(ctx, tx)
+    return receipt
 
 
 def _require_test_network(params: NetworkParams) -> None:
@@ -525,12 +559,12 @@ def _require_test_network(params: NetworkParams) -> None:
         _fail(f"{params.network_id} has no faucet; use one of: {usable}", code=2)
 
 
-def _node_document(
+def _node_payload(
     node: str | None,
     path: str,
     document: Mapping[str, object] | None = None,
-) -> Mapping[str, object]:
-    """GET or POST one node document, with the node's error text on failure."""
+) -> object:
+    """GET or POST one node response, with the node's error text on failure."""
     url = (node or DEFAULT_NODE_URL).rstrip("/")
     try:
         response = httpx.request(
@@ -548,11 +582,28 @@ def _node_document(
             detail = response.text
         _fail(f"{path} failed with {response.status_code}: {detail}")
     try:
-        payload = response.json()
+        return response.json()
     except ValueError:
         _fail(f"{path} returned no JSON")
+
+
+def _node_document(
+    node: str | None,
+    path: str,
+    document: Mapping[str, object] | None = None,
+) -> Mapping[str, object]:
+    """GET or POST one node object document."""
+    payload = _node_payload(node, path, document)
     if not isinstance(payload, Mapping):
         _fail(f"{path} did not return a JSON object")
+    return payload
+
+
+def _node_array(node: str | None, path: str) -> list[object]:
+    """GET one node array document."""
+    payload = _node_payload(node, path)
+    if not isinstance(payload, list):
+        _fail(f"{path} did not return a JSON array")
     return payload
 
 
@@ -587,6 +638,339 @@ def _document_number(document: Mapping[str, object], key: str) -> float:
     if not isinstance(value, (int, float)) or isinstance(value, bool):
         _fail(f"the node document has no {key!r} number")
     return float(value)
+
+
+def _document_mapping(document: Mapping[str, object], key: str) -> Mapping[str, object]:
+    """Read an object field from a node document."""
+    value = document.get(key)
+    if not isinstance(value, Mapping):
+        _fail(f"the node document has no {key!r} object")
+    return value
+
+
+def _document_sequence(document: Mapping[str, object], key: str) -> list[object]:
+    """Read an array field from a node document."""
+    value = document.get(key)
+    if not isinstance(value, list):
+        _fail(f"the node document has no {key!r} array")
+    return value
+
+
+def _document_bool(document: Mapping[str, object], key: str) -> bool:
+    """Read a boolean field from a node document."""
+    value = document.get(key)
+    if not isinstance(value, bool):
+        _fail(f"the node document has no {key!r} boolean")
+    return value
+
+
+def _optional_int(document: Mapping[str, object], key: str) -> int | None:
+    """Read an optional integer field."""
+    value = document.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, int) or isinstance(value, bool):
+        _fail(f"the node document has a malformed {key!r}")
+    return value
+
+
+def _explorer_url(node: str | None, web: str | None, route: str) -> str:
+    """A web-explorer URL for ``route``, rooted at ``--web`` or the node."""
+    base = (web or node or DEFAULT_NODE_URL).rstrip("/")
+    return f"{base}/#{route.lstrip('#')}"
+
+
+def _open_in_browser(
+    ctx: typer.Context,
+    node: str | None,
+    web: str | None,
+    route: str,
+    enabled: bool,
+) -> None:
+    """Print, and optionally open, the explorer page for a record."""
+    url = _explorer_url(node, web, route)
+    if enabled:
+        opened = webbrowser.open(url)
+        if not opened:  # pragma: no cover - depends on the desktop environment
+            typer.echo(f"open {url}")
+        elif not _options(ctx).json_output:
+            typer.echo(f"opened {url}")
+        return
+    if not _options(ctx).json_output:
+        typer.echo(f"web: {url}")
+
+
+def _remember_submission(ctx: typer.Context, tx: Transaction) -> None:
+    """Append an accepted transaction to the local pending journal.
+
+    A journal that cannot be written is a warning, never a failed submission:
+    the node has already accepted the transaction and is the source of truth.
+    """
+    try:
+        remember_pending(pending_path(_options(ctx).data_dir), tx)
+    except PendingBookError as exc:
+        typer.secho(f"warning: {exc}", err=True)
+
+
+def _local_token_notes(ctx: typer.Context) -> list[TokenNote]:
+    """The local token notes for ``--data-dir``, or none on a broken file."""
+    path = token_notes_path(_options(ctx).data_dir)
+    try:
+        return load_token_notes(path)
+    except TokenNoteError as exc:
+        _fail(str(exc))
+
+
+def _short(value: str, length: int = 16) -> str:
+    """A digest shortened for a human table."""
+    return value if len(value) <= length else f"{value[:length]}…"
+
+
+def _transaction_digest(document: Mapping[str, object]) -> str:
+    """The canonical id of a transaction document, or a placeholder."""
+    try:
+        return txid(Transaction.model_validate(document))
+    except (ValueError, SccpError):
+        return "(unreadable transaction)"
+
+
+def _transaction_in_block(
+    block: Mapping[str, object], reference: str
+) -> Mapping[str, object] | None:
+    """Find one transaction body in a block document by its canonical id."""
+    coinbase = block.get("coinbase")
+    if isinstance(coinbase, Mapping) and _transaction_digest(coinbase) == reference:
+        return coinbase
+    transactions = block.get("transactions")
+    if not isinstance(transactions, list):
+        return None
+    for raw in transactions:
+        if isinstance(raw, Mapping) and _transaction_digest(raw) == reference:
+            return raw
+    return None
+
+
+def _token_amount(units: int, decimals: int) -> str:
+    """Format a token amount with the token's own number of decimals."""
+    if decimals <= 0:
+        return str(units)
+    sign = "-" if units < 0 else ""
+    whole, fraction = divmod(abs(units), 10**decimals)
+    return f"{sign}{whole}.{fraction:0{decimals}d}"
+
+
+def _time_control_text(initial_ms: int, increment_ms: int, delay_ms: int) -> str:
+    """A clock in the lossless PGN form the explorer prints, e.g. ``5+2``."""
+    bonus = max(0, (delay_ms or increment_ms) // 1000)
+    suffix = "d" if delay_ms > 0 else ""
+    return f"{max(0, initial_ms // 1000)}+{bonus}{suffix}"
+
+
+def _token_time_control(token: Mapping[str, object]) -> str:
+    """A token's clock, including every later period of a multi-period control."""
+    initial = _document_int(token, "time_control_initial_ms")
+    increment = _document_int(token, "time_control_increment_ms")
+    delay = _document_int(token, "time_control_delay_ms")
+    first = _time_control_text(initial, increment, delay)
+    first_moves = _optional_int(token, "time_control_first_moves")
+    periods = token.get("time_control_periods")
+    if first_moves is None or not isinstance(periods, list) or not periods:
+        return first
+    stages = [f"{first_moves}/{first}"]
+    for period in periods:
+        if not isinstance(period, Mapping):
+            continue
+        moves = _optional_int(period, "moves")
+        if moves is None:
+            continue
+        segment = _time_control_text(
+            _optional_int(period, "initial_ms") or 0,
+            _optional_int(period, "increment_ms") or 0,
+            _optional_int(period, "delay_ms") or 0,
+        )
+        stages.append(f"{moves}/{segment}")
+    return ":".join(stages)
+
+
+def _print_token_summary(token: Mapping[str, object], notes: Sequence[TokenNote]) -> None:
+    """Print one token's immutable record and its review status."""
+    decimals = _document_int(token, "decimals")
+    symbol = _document_text(token, "symbol")
+    typer.echo(f"{symbol} · {_document_text(token, 'display_name')}")
+    typer.echo(f"network:      {_document_text(token, 'network')}")
+    typer.echo(f"token id:     {_document_text(token, 'token_id')}")
+    typer.echo(f"asset:        {_document_text(token, 'asset')}")
+    ticket = token.get("ticket")
+    typer.echo(f"ticket:       {ticket if isinstance(ticket, str) else 'legacy token'}")
+    typer.echo(f"variant:      {_document_text(token, 'name')}")
+    typer.echo(f"rules:        {_document_text(token, 'rules')}")
+    typer.echo(f"ruleset:      {token.get('ruleset') or 'variant default'}")
+    start_fen = token.get("start_fen")
+    if isinstance(start_fen, str):
+        typer.echo(f"start FEN:    {start_fen}")
+    else:
+        typer.echo("start FEN:    ruleset default")
+    typer.echo(f"owner:        {_document_text(token, 'owner')}")
+    registered = _document_int(token, "registered_at_height")
+    where = "genesis" if registered == 0 else f"height {registered}"
+    typer.echo(f"registered:   {where}")
+    typer.echo(f"decimals:     {decimals}")
+    typer.echo(f"subsidy:      {_token_amount(_document_int(token, 'subsidy'), decimals)}")
+    typer.echo(f"initial:      {_token_amount(_document_int(token, 'initial_supply'), decimals)}")
+    typer.echo(f"minted:       {_token_amount(_document_int(token, 'minted'), decimals)}")
+    max_supply = _optional_int(token, "max_supply")
+    halving = _optional_int(token, "halving_interval")
+    max_display = (
+        _token_amount(max_supply * 10**decimals, decimals) if max_supply is not None else "uncapped"
+    )
+    typer.echo(f"max supply:   {max_display}")
+    typer.echo(f"halving:      {halving if halving is not None else 'none'}")
+    typer.echo(
+        f"limits:       {_document_int(token, 'min_plies')} min plies, "
+        f"{_document_int(token, 'max_games_per_block')} games/block"
+    )
+    typer.echo(f"book:         {_document_text(token, 'opening_book')}")
+    typer.echo(f"clock:        {_token_time_control(token)}")
+    openings = token.get("openings")
+    if isinstance(openings, list) and openings:
+        typer.echo(f"openings:     {len(openings)} certified lines")
+    approved = token.get("approved") is not False
+    local = token_is_locally_approved(token, notes)
+    status = "approved" if approved else "NOT approved by the node"
+    if local:
+        status += ", locally approved"
+    typer.echo(f"review:       {status}")
+    prose = token_prose(token, notes)
+    if prose is not None:
+        typer.echo("description:")
+        for paragraph in prose.body.splitlines():
+            typer.echo(f"  {paragraph}")
+        source = prose.source
+        if prose.local:
+            source = f"{source} (local note)" if source else "local note"
+        elif prose.builtin and source is None:
+            source = "built-in editorial note"
+        if source:
+            typer.echo(f"  source: {source}")
+
+
+def _token_transaction_detail(row: Mapping[str, object], token: Mapping[str, object]) -> str:
+    """Describe one token-touching transaction the way the explorer does."""
+    payload = row.get("payload")
+    if not isinstance(payload, Mapping):
+        return str(row.get("type") or "transaction")
+    decimals = _document_int(token, "decimals")
+    symbol = _document_text(token, "symbol")
+
+    def amount(key: str) -> str:
+        value = payload.get(key)
+        if not isinstance(value, int) or isinstance(value, bool):
+            return "?"
+        return f"{_token_amount(value, decimals)} {symbol}"
+
+    def integer(key: str) -> str:
+        value = payload.get(key)
+        if not isinstance(value, int) or isinstance(value, bool):
+            return "?"
+        return f"{value:,}"
+
+    def text(key: str) -> str:
+        value = payload.get(key)
+        return str(value) if isinstance(value, str) and value else "?"
+
+    def digest(key: str) -> str:
+        value = payload.get(key)
+        return _short(value, 8) if isinstance(value, str) and value else "?"
+
+    def asset(key: str) -> str:
+        value = payload.get(key)
+        return _short(value, 6) if isinstance(value, str) and value else "ZQWX"
+
+    kind = str(row.get("type") or "")
+    if kind == "register_token":
+        return "registered the token"
+    if kind == "transfer":
+        return f"{amount('amount')} -> {_short(text('to'))}"
+    if kind == "create_pool":
+        return f"created a pool with {asset('asset_a')} / {asset('asset_b')}"
+    if kind == "add_liquidity":
+        return f"added liquidity to pool {digest('pool_id')}"
+    if kind == "remove_liquidity":
+        return f"redeemed {integer('shares')} pool shares from {digest('pool_id')}"
+    if kind == "swap":
+        if payload.get("asset_in") == token.get("asset"):
+            return f"sold {amount('amount_in')} through pool {digest('pool_id')}"
+        return f"swapped through pool {digest('pool_id')}"
+    if kind == "htlc_lock":
+        return f"locked {amount('amount')} until height {integer('timelock_height')}"
+    if kind == "htlc_claim":
+        return f"claimed lock {digest('htlc_id')}"
+    if kind == "htlc_refund":
+        return f"refunded lock {digest('htlc_id')}"
+    return kind.replace("_", " ") or "transaction"
+
+
+def _print_token_holders(document: Mapping[str, object]) -> None:
+    """Print a token overview's holder section."""
+    decimals = _document_int(_document_mapping(document, "token"), "decimals")
+    holders = _document_sequence(document, "holders")
+    typer.echo(f"holders:      {_document_int(document, 'holder_count')} in total")
+    for raw in holders:
+        if not isinstance(raw, Mapping):
+            continue
+        typer.echo(
+            f"  {raw.get('address')}  total "
+            f"{_token_amount(_optional_int(raw, 'total') or 0, decimals)}  spendable "
+            f"{_token_amount(_optional_int(raw, 'balance') or 0, decimals)}  immature "
+            f"{_token_amount(_optional_int(raw, 'immature') or 0, decimals)}"
+        )
+
+
+def _print_token_transactions(document: Mapping[str, object]) -> None:
+    """Print a token overview's newest-transactions section."""
+    token = _document_mapping(document, "token")
+    rows = _document_sequence(document, "transactions")
+    typer.echo(f"transactions: {_document_int(document, 'transaction_total')} in total")
+    for raw in rows:
+        if not isinstance(raw, Mapping):
+            continue
+        sender = raw.get("sender") or raw.get("from")
+        fee = _optional_int(raw, "fee")
+        typer.echo(
+            f"  height {_document_int(raw, 'height'):>7}  "
+            f"{_document_text(raw, 'type'):<16}  "
+            f"{_token_transaction_detail(raw, token)}  "
+            f"from {_short(str(sender or '?'))}  "
+            f"fee {_coins(fee) if fee is not None else '?'}  "
+            f"{_document_text(raw, 'txid')}"
+        )
+
+
+def _print_token_miners(document: Mapping[str, object]) -> None:
+    """Print a token overview's miner section."""
+    rows = _document_sequence(document, "miners")
+    typer.echo(f"miners:       {len(rows)} listed")
+    for raw in rows:
+        if not isinstance(raw, Mapping):
+            continue
+        typer.echo(f"  {raw.get('address')}  proofs {raw.get('proofs')}  wins {raw.get('wins')}")
+
+
+def _check_token_network(ctx: typer.Context, token: Mapping[str, object]) -> str:
+    """Refuse a token from another network, and return the local network id."""
+    params = _resolve_network(ctx, None)
+    network = token.get("network")
+    if network != params.network_id:
+        _fail(f"token is on {network!r}, but this command is on {params.network_id!r}")
+    return params.network_id
+
+
+def _find_local_note(notes: Sequence[TokenNote], network: str, reference: str) -> TokenNote | None:
+    """The first local note on ``network`` that ``reference`` names."""
+    for note in notes:
+        if note.network == network and note.matches(reference):
+            return note
+    return None
 
 
 def _wallet_for(ctx: typer.Context, key: Path, network: str | None) -> Wallet:
@@ -973,16 +1357,15 @@ def wallet_sign_result(
         str,
         typer.Option(
             "--payload",
-            help="Hex of the canonical result payload the browser tab printed.",
+            help="Hex of the canonical result payload to sign.",
         ),
     ],
 ) -> None:
-    """Hybrid-sign a result payload produced in the browser.
+    """Hybrid-sign a canonical result payload.
 
-    The web tab plays moves with the Ed25519 half of the seat's key but cannot
-    produce an ML-DSA-65 signature, so it prints the canonical payload and this
-    command signs it with the same keyfile. The output is the 6748-hex signature
-    ``POST /v1/matches/{id}/result`` expects.
+    A match client that keeps the seat key outside its own process can print the
+    canonical payload and let this command sign it with the same keyfile. The
+    output is the 6748-hex signature ``POST /v1/matches/{id}/result`` expects.
     """
     passphrase = _passphrase(ctx, confirm=False)
     wallet = _run(lambda: load_wallet(key, passphrase))
@@ -1109,7 +1492,7 @@ def wallet_send(
             if accounts.chain_height == 0:
                 _warn_empty_chain(_options(ctx).data_dir / "chain.sqlite")
             _fail(str(exc))
-    receipt = _submit_transaction(node or DEFAULT_NODE_URL, tx)
+    receipt = _submit_transaction(ctx, node or DEFAULT_NODE_URL, tx)
     payload = {
         "txid": txid(tx),
         "network": params.network_id,
@@ -1180,6 +1563,101 @@ def wallet_history(
             f"{entry.height:>6} {entry.type!s:<12} {_coins(entry.delta):>16} "
             f"{counterparty} {entry.txid}"
         )
+
+
+@wallet_pending_app.command("list")
+def wallet_pending_list(
+    ctx: typer.Context,
+    node: Annotated[
+        str | None,
+        typer.Option("--node", help="Node whose account nonces reconcile the journal."),
+    ] = None,
+    address: Annotated[
+        str | None, typer.Option("--address", help="Only this sender's transactions.")
+    ] = None,
+    offline: Annotated[
+        bool,
+        typer.Option("--offline", help="Do not ask a node for committed nonces."),
+    ] = False,
+) -> None:
+    """List transactions this machine submitted and has not seen sealed."""
+    network = _resolve_network(ctx, None).network_id
+    path = pending_path(_options(ctx).data_dir)
+    try:
+        entries = entries_for(load_pending(path), network=network, sender=address)
+    except PendingBookError as exc:
+        _fail(str(exc))
+    committed: dict[str, int] = {}
+    if not offline:
+        for sender in sorted({entry.sender for entry in entries}):
+            account = _node_document(node, f"/v1/accounts/{quote(sender, safe='')}")
+            committed[f"{network}:{sender}"] = _document_int(account, "nonce")
+    kept = reconcile_pending(entries, committed_nonces=committed)
+    if len(kept) != len(entries):
+        try:
+            save_pending(path, kept)
+        except PendingBookError as exc:
+            typer.secho(f"warning: {exc}", err=True)
+    if _options(ctx).json_output:
+        _echo_json(
+            {
+                "network": network,
+                "path": str(path),
+                "reconciled": not offline,
+                "entries": [entry.as_document() for entry in kept],
+            }
+        )
+        return
+    typer.echo(f"network:      {network}")
+    typer.echo(f"path:         {path}")
+    if not kept:
+        typer.echo("pending:      none")
+        return
+    typer.echo(f"pending:      {len(kept)}")
+    now = time.time()
+    for entry in kept:
+        nonce = "-" if entry.nonce is None else str(entry.nonce)
+        recipient = f" -> {entry.recipient}" if entry.recipient else ""
+        typer.echo(
+            f"  {entry.status:<10} nonce {nonce:>5}  {entry.label:<20} "
+            f"{entry.sender}{recipient}  {int(now - entry.submitted_at)}s ago  "
+            f"{entry.txid}"
+        )
+
+
+@wallet_pending_app.command("forget")
+def wallet_pending_forget(
+    ctx: typer.Context,
+    txid_value: Annotated[str | None, typer.Argument(help="Transaction id to forget.")] = None,
+    all_entries: Annotated[
+        bool, typer.Option("--all", help="Forget every journal row on this network.")
+    ] = False,
+) -> None:
+    """Drop one transaction, or every transaction, from this machine's journal."""
+    if txid_value is None and not all_entries:
+        _fail("give a txid or --all", code=2)
+    if txid_value is not None and all_entries:
+        _fail("give a txid or --all, not both", code=2)
+    network = _resolve_network(ctx, None).network_id
+    path = pending_path(_options(ctx).data_dir)
+    try:
+        removed = forget_pending(path, txid=txid_value, network=network, all_entries=all_entries)
+    except PendingBookError as exc:
+        _fail(str(exc))
+    if not removed:
+        target = "any pending transaction" if all_entries else repr(txid_value)
+        _fail(f"no pending entry for {target} on {network}")
+    if _options(ctx).json_output:
+        _echo_json(
+            {
+                "network": network,
+                "removed": removed,
+                "all": all_entries,
+                "txid": txid_value,
+            }
+        )
+        return
+    typer.echo(f"forgot:       {removed} pending transaction(s) on {network}")
 
 
 @verify_app.command("pgn")
@@ -1764,6 +2242,757 @@ def node_policy(
     typer.echo(f"write burst:         {_document_int(document, 'write_burst')}")
 
 
+@node_app.command("status")
+def node_status(
+    ctx: typer.Context,
+    node: Annotated[str | None, typer.Option("--node", help="Node to ask.")] = None,
+    web: Annotated[
+        str | None,
+        typer.Option("--web", help="Web explorer base URL; defaults to --node."),
+    ] = None,
+    open_browser: Annotated[
+        bool, typer.Option("--open", help="Open the explorer page in a browser.")
+    ] = False,
+) -> None:
+    """Print a node's height, tip, peers, supply and mempool depth."""
+    document = _node_document(node, "/v1/status")
+    if _options(ctx).json_output:
+        _echo_json(document)
+        return
+    mempool = _document_mapping(document, "mempool")
+    typer.echo(f"network:      {_document_text(document, 'network')}")
+    typer.echo(f"protocol:     {_document_int(document, 'protocol_version')}")
+    typer.echo(f"height:       {_document_int(document, 'height')}")
+    typer.echo(f"tip:          {_document_text(document, 'tip_hash')}")
+    typer.echo(f"genesis:      {_document_text(document, 'genesis_hash')}")
+    typer.echo(f"peers:        {_document_int(document, 'peers')}")
+    typer.echo(f"syncing:      {_document_bool(document, 'syncing')}")
+    typer.echo(
+        f"mempool:      {_document_int(mempool, 'transactions')} transactions, "
+        f"{_document_int(mempool, 'proofs')} proofs"
+    )
+    typer.echo(f"witnesses:    {_document_int(document, 'witnesses')}")
+    typer.echo(f"minted:       {_document_int(document, 'minted')} base units")
+    typer.echo(f"minted (sub): {_document_int(document, 'minted_subsidy')} base units")
+    typer.echo(f"burned:       {_document_int(document, 'burned')} base units")
+    assets = document.get("minted_assets")
+    if isinstance(assets, Mapping) and assets:
+        typer.echo("minted assets:")
+        for asset, amount in sorted(assets.items()):
+            typer.echo(f"  {_short(str(asset))}  {amount}")
+    _open_in_browser(ctx, node, web, "/", open_browser)
+
+
+@node_app.command("mempool")
+def node_mempool(
+    ctx: typer.Context,
+    node: Annotated[str | None, typer.Option("--node", help="Node to ask.")] = None,
+) -> None:
+    """List the transaction and proof ids waiting for the next block."""
+    document = _node_document(node, "/v1/mempool")
+    if _options(ctx).json_output:
+        _echo_json(document)
+        return
+    transactions = _document_sequence(document, "transactions")
+    proofs = _document_sequence(document, "proofs")
+    typer.echo(f"network:      {_document_text(document, 'network')}")
+    typer.echo(f"transactions: {len(transactions)}")
+    for digest in transactions:
+        typer.echo(f"  {digest}")
+    typer.echo(f"proofs:       {len(proofs)}")
+    for digest in proofs:
+        typer.echo(f"  {digest}")
+
+
+@node_app.command("difficulty")
+def node_difficulty(
+    ctx: typer.Context,
+    node: Annotated[str | None, typer.Option("--node", help="Node to ask.")] = None,
+) -> None:
+    """Print the current seal target and the retarget history."""
+    document = _node_document(node, "/v1/difficulty")
+    if _options(ctx).json_output:
+        _echo_json(document)
+        return
+    typer.echo(f"network:           {_document_text(document, 'network')}")
+    typer.echo(f"height:            {_document_int(document, 'height')}")
+    typer.echo(f"wins required:     {_document_int(document, 'wins_required')}")
+    typer.echo(f"seal bits:         {_document_int(document, 'seal_bits')}")
+    typer.echo(f"retarget interval: {_document_int(document, 'retarget_interval')}")
+    typer.echo(f"retarget enabled:  {_document_bool(document, 'retarget_enabled')}")
+    history = _document_sequence(document, "history")
+    if history:
+        typer.echo("history:")
+        for raw in history:
+            if not isinstance(raw, Mapping):
+                continue
+            typer.echo(
+                f"  {_document_int(raw, 'height'):>10}  "
+                f"wins {_document_int(raw, 'wins_required'):>3}  "
+                f"bits {_document_int(raw, 'seal_bits'):>2}"
+            )
+
+
+@node_app.command("epoch")
+def node_epoch(
+    ctx: typer.Context,
+    epoch: Annotated[int, typer.Option("--epoch", help="Epoch number to read.")],
+    node: Annotated[str | None, typer.Option("--node", help="Node to ask.")] = None,
+) -> None:
+    """Print one epoch's beacon, roster, availability and quotas."""
+    document = _node_document(node, f"/v1/epochs/{epoch}")
+    if _options(ctx).json_output:
+        _echo_json(document)
+        return
+    typer.echo(f"network:      {_document_text(document, 'network')}")
+    typer.echo(f"epoch:        {_document_int(document, 'epoch')}")
+    typer.echo(f"matchable:    {_document_bool(document, 'matchable')}")
+    typer.echo(f"roster root:  {_document_text(document, 'roster_root')}")
+    ended = _optional_int(document, "ended_at_height")
+    typer.echo(f"ended at:     {ended if ended is not None else 'not ended'}")
+    beacon = document.get("beacon")
+    if isinstance(beacon, Mapping):
+        typer.echo(
+            f"beacon:       height {_document_int(beacon, 'height')} / "
+            f"{_document_text(beacon, 'hash')}"
+        )
+    roster = _document_mapping(document, "roster")
+    availability = _document_mapping(document, "availability")
+    quotas = _document_mapping(document, "quotas")
+    typer.echo(f"roster:       {len(roster)} members")
+    for address in sorted(roster):
+        revealed = "available" if address in availability else "no reveal"
+        quota = quotas.get(address, 0)
+        typer.echo(f"  {address}  {revealed}  quota {quota}")
+
+
+@node_app.command("peers")
+def node_peers(
+    ctx: typer.Context,
+    node: Annotated[str | None, typer.Option("--node", help="Node to ask.")] = None,
+) -> None:
+    """List known gossip peers, their height and their ban state."""
+    rows = _node_array(node, "/v1/peers")
+    if _options(ctx).json_output:
+        _echo_json(rows)
+        return
+    typer.echo(f"peers: {len(rows)}")
+    for raw in rows:
+        if not isinstance(raw, Mapping):
+            continue
+        address = raw.get("address")
+        label = address if isinstance(address, str) and address else raw.get("url", "?")
+        trust = "trusted" if raw.get("trusted") is True else "gossip"
+        banned = _optional_int(raw, "banned_until") or 0
+        typer.echo(
+            f"  {label}  height {_optional_int(raw, 'height') or 0}  "
+            f"failures {_optional_int(raw, 'failures') or 0}  {trust}"
+            + (f"  banned until {banned}" if banned else "")
+        )
+
+
+@node_app.command("account")
+def node_account(
+    ctx: typer.Context,
+    address: Annotated[str, typer.Argument(help="Address to read.")],
+    node: Annotated[str | None, typer.Option("--node", help="Node to ask.")] = None,
+    web: Annotated[
+        str | None,
+        typer.Option("--web", help="Web explorer base URL; defaults to --node."),
+    ] = None,
+    open_browser: Annotated[
+        bool, typer.Option("--open", help="Open the explorer page in a browser.")
+    ] = False,
+) -> None:
+    """Print one account's balances, nonce, registration and HTLCs."""
+    document = _node_document(node, f"/v1/accounts/{quote(address, safe='')}")
+    if _options(ctx).json_output:
+        _echo_json(document)
+        return
+    typer.echo(f"network:      {_document_text(document, 'network')}")
+    typer.echo(f"address:      {_document_text(document, 'address')}")
+    typer.echo(f"spendable:    {_coins(_document_int(document, 'balance'))}")
+    typer.echo(f"immature:     {_coins(_document_int(document, 'immature'))}")
+    typer.echo(f"bonded:       {_coins(_document_int(document, 'bonded'))}")
+    typer.echo(f"total:        {_coins(_document_int(document, 'total'))}")
+    typer.echo(f"nonce:        {_document_int(document, 'nonce')}")
+    registered = _optional_int(document, "registered_until_epoch")
+    typer.echo(
+        f"registered:   {'until epoch ' + str(registered) if registered is not None else 'no'}"
+    )
+    typer.echo(f"variant:      {_document_text(document, 'variant')}")
+    for key in ("endpoint", "engine", "public_key"):
+        value = document.get(key)
+        if isinstance(value, str) and value:
+            typer.echo(f"{key + ':':<14}{value}")
+    banned = _optional_int(document, "banned_until") or 0
+    if banned:
+        typer.echo(f"banned until: {banned}")
+    assets = document.get("assets")
+    if isinstance(assets, Mapping) and assets:
+        typer.echo("assets:")
+        for asset, amount in sorted(assets.items()):
+            if isinstance(amount, int):
+                typer.echo(f"  {_short(str(asset))}  {_coins(amount)}")
+    immature_assets = document.get("immature_assets")
+    if isinstance(immature_assets, Mapping) and immature_assets:
+        typer.echo("immature assets:")
+        for asset, amount in sorted(immature_assets.items()):
+            if isinstance(amount, int):
+                typer.echo(f"  {_short(str(asset))}  {_coins(amount)}")
+    htlcs = document.get("htlcs")
+    if isinstance(htlcs, list) and htlcs:
+        typer.echo(f"htlcs:        {len(htlcs)}")
+        for raw in htlcs:
+            if isinstance(raw, Mapping):
+                amount = raw.get("amount")
+                shown = _coins(amount) if isinstance(amount, int) else str(amount)
+                asset = raw.get("asset")
+                if isinstance(asset, str):
+                    shown = f"{shown} {_short(asset)}"
+                typer.echo(
+                    f"  {raw.get('htlc_id')}  {raw.get('status')}  "
+                    f"{shown}  beneficiary {raw.get('beneficiary')}  "
+                    f"until height {raw.get('timelock_height')}"
+                )
+    _open_in_browser(ctx, node, web, f"/accounts/{quote(address, safe='')}", open_browser)
+
+
+@node_app.command("block")
+def node_block(
+    ctx: typer.Context,
+    reference: Annotated[str, typer.Argument(help="Block height or 64-hex hash.")],
+    node: Annotated[str | None, typer.Option("--node", help="Node to ask.")] = None,
+    pgn: Annotated[bool, typer.Option("--pgn", help="Print every proof's PGN.")] = False,
+    web: Annotated[
+        str | None,
+        typer.Option("--web", help="Web explorer base URL; defaults to --node."),
+    ] = None,
+    open_browser: Annotated[
+        bool, typer.Option("--open", help="Open the explorer page in a browser.")
+    ] = False,
+) -> None:
+    """Print one block's header, transactions and win proofs."""
+    encoded = quote(reference, safe="")
+    document = _node_document(node, f"/v1/blocks/{encoded}")
+    if _options(ctx).json_output:
+        _echo_json(document)
+        return
+    block = _document_mapping(document, "block")
+    header = _document_mapping(block, "header")
+    typer.echo(f"network:      {_document_text(document, 'network')}")
+    typer.echo(f"height:       {_document_int(document, 'height')}")
+    typer.echo(f"hash:         {_document_text(document, 'hash')}")
+    typer.echo(f"parent:       {_document_text(document, 'parent_hash')}")
+    typer.echo(f"chain work:   {_document_int(document, 'chain_work')}")
+    typer.echo(f"main chain:   {_document_bool(document, 'main_chain')}")
+    typer.echo(f"timestamp:    {_document_int(header, 'timestamp')}")
+    typer.echo(f"epoch:        {_document_int(header, 'epoch')}")
+    typer.echo(f"miner:        {_document_text(header, 'miner')}")
+    typer.echo(f"beacon:       {_document_text(header, 'beacon_hash')}")
+    typer.echo(
+        f"target:       wins {_document_int(header, 'wins_required')}, "
+        f"{_document_int(header, 'seal_bits')} seal bits"
+    )
+    coinbase = block.get("coinbase")
+    if isinstance(coinbase, Mapping):
+        typer.echo(f"coinbase:     {_transaction_digest(coinbase)}")
+    transactions = block.get("transactions")
+    rows = transactions if isinstance(transactions, list) else []
+    typer.echo(f"transactions: {len(rows)}")
+    for raw in rows:
+        if not isinstance(raw, Mapping):
+            continue
+        typer.echo(
+            f"  {_transaction_digest(raw)}  {raw.get('type')}  "
+            f"{raw.get('from')}  fee {raw.get('fee')}"
+        )
+    proofs = block.get("proofs")
+    proof_rows = proofs if isinstance(proofs, list) else []
+    typer.echo(f"proofs:       {len(proof_rows)}")
+    for raw in proof_rows:
+        if not isinstance(raw, Mapping):
+            continue
+        typer.echo(
+            f"  {raw.get('proof_id')}  {raw.get('variant')}  "
+            f"{raw.get('result')} ({raw.get('termination')})  "
+            f"winner {raw.get('winner')}"
+        )
+        opening = raw.get("opening")
+        if isinstance(opening, Mapping):
+            moves = opening.get("moves")
+            if isinstance(moves, list) and moves:
+                typer.echo(f"    opening: {' '.join(str(move) for move in moves)}")
+        if pgn and isinstance(raw.get("pgn"), str):
+            typer.echo(str(raw["pgn"]))
+    _open_in_browser(ctx, node, web, f"/blocks/{encoded}", open_browser)
+
+
+@node_app.command("tx")
+def node_tx(
+    ctx: typer.Context,
+    txid_value: Annotated[str, typer.Argument(help="32-byte hex transaction id.")],
+    node: Annotated[str | None, typer.Option("--node", help="Node to ask.")] = None,
+    web: Annotated[
+        str | None,
+        typer.Option("--web", help="Web explorer base URL; defaults to --node."),
+    ] = None,
+    open_browser: Annotated[
+        bool, typer.Option("--open", help="Open the explorer page in a browser.")
+    ] = False,
+) -> None:
+    """Print where one transaction is, and its body once it is sealed."""
+    encoded = quote(txid_value, safe="")
+    document = _node_document(node, f"/v1/transactions/{encoded}")
+    if _options(ctx).json_output:
+        _echo_json(document)
+        return
+    typer.echo(f"txid:         {_document_text(document, 'txid')}")
+    typer.echo(f"network:      {_document_text(document, 'network')}")
+    typer.echo(f"type:         {_document_text(document, 'type')}")
+    in_mempool = _document_bool(document, "in_mempool")
+    typer.echo(f"in mempool:   {in_mempool}")
+    height = _optional_int(document, "height")
+    if height is None:
+        _open_in_browser(ctx, node, web, f"/transactions/{encoded}", open_browser)
+        return
+    typer.echo(f"height:       {height}")
+    block_hash = document.get("block_hash")
+    typer.echo(f"block:        {block_hash if isinstance(block_hash, str) else 'unknown'}")
+    if not isinstance(block_hash, str):
+        _open_in_browser(ctx, node, web, f"/transactions/{encoded}", open_browser)
+        return
+    block = _node_document(node, f"/v1/blocks/{quote(block_hash, safe='')}")
+    body = _transaction_in_block(block, txid_value)
+    if body is None:
+        typer.echo("body:         not held by this node")
+    else:
+        typer.echo(f"from:         {_document_text(body, 'from')}")
+        typer.echo(f"nonce:        {_document_int(body, 'nonce')}")
+        typer.echo(f"fee:          {_document_int(body, 'fee')}")
+        payload = body.get("payload")
+        if isinstance(payload, Mapping) and payload:
+            for key in sorted(payload):
+                typer.echo(f"  {key}: {payload[key]}")
+    _open_in_browser(ctx, node, web, f"/transactions/{encoded}", open_browser)
+
+
+@node_app.command("match")
+def node_match(
+    ctx: typer.Context,
+    match_id: Annotated[str, typer.Argument(help="Match id to read.")],
+    node: Annotated[str | None, typer.Option("--node", help="Node to ask.")] = None,
+    pgn: Annotated[bool, typer.Option("--pgn", help="Print the certified PGN.")] = False,
+) -> None:
+    """Print a match's seats, certificate and certified transcript."""
+    document = _node_document(node, f"/v1/matches/{quote(match_id, safe='')}")
+    if _options(ctx).json_output:
+        _echo_json(document)
+        return
+    typer.echo(f"match:        {_document_text(document, 'match_id')}")
+    typer.echo(f"network:      {_document_text(document, 'network')}")
+    typer.echo(f"epoch:        {_document_int(document, 'epoch')}")
+    typer.echo(f"round:        {_document_int(document, 'round')}")
+    typer.echo(f"variant:      {_document_text(document, 'variant')}")
+    seats = _document_sequence(document, "seats")
+    for seat, address in zip(("white", "black"), seats, strict=False):
+        typer.echo(f"{seat + ':':<14}{address}")
+    certificate = document.get("certificate")
+    if isinstance(certificate, Mapping):
+        opening = certificate.get("opening")
+        if isinstance(opening, Mapping):
+            typer.echo(f"start FEN:    {opening.get('start_fen')}")
+            moves = opening.get("moves")
+            if isinstance(moves, list) and moves:
+                typer.echo(f"opening:      {' '.join(str(move) for move in moves)}")
+        control = certificate.get("time_control")
+        if isinstance(control, Mapping):
+            typer.echo(
+                f"time control: {control.get('initial_ms')} ms + "
+                f"{control.get('increment_ms')} ms / {control.get('delay_ms')} ms delay"
+            )
+        typer.echo(f"engine white: {certificate.get('engine_white')}")
+        typer.echo(f"engine black: {certificate.get('engine_black')}")
+    transcript = document.get("transcript")
+    if isinstance(transcript, Mapping):
+        result = transcript.get("result")
+        typer.echo(f"result:       {result.get('result') if isinstance(result, Mapping) else '?'}")
+        if isinstance(result, Mapping):
+            typer.echo(f"termination:  {result.get('termination')}")
+            typer.echo(f"plies:        {result.get('plies')}")
+        if pgn and isinstance(transcript.get("pgn"), str):
+            typer.echo(str(transcript["pgn"]))
+        else:
+            typer.echo("transcript:   stored (use --pgn to print it)")
+    else:
+        typer.echo("transcript:   not held by this node")
+
+
+@node_app.command("ratings")
+def node_ratings(
+    ctx: typer.Context,
+    node: Annotated[str | None, typer.Option("--node", help="Node to ask.")] = None,
+    limit: Annotated[int, typer.Option("--limit", help="Rows to return.")] = 25,
+    web: Annotated[
+        str | None,
+        typer.Option("--web", help="Web explorer base URL; defaults to --node."),
+    ] = None,
+    open_browser: Annotated[
+        bool, typer.Option("--open", help="Open the explorer page in a browser.")
+    ] = False,
+) -> None:
+    """Print the Glicko-2 miner leaderboard and its distribution."""
+    if not 1 <= limit <= 1000:
+        _fail("--limit must be between 1 and 1000", code=2)
+    document = _node_document(node, f"/v1/ratings?limit={limit}")
+    if _options(ctx).json_output:
+        _echo_json(document)
+        return
+    distribution = _document_mapping(document, "distribution")
+    typer.echo(f"network:      {_document_text(document, 'network')}")
+    typer.echo(f"height:       {_document_int(document, 'height')}")
+    typer.echo(f"rated:        {_document_int(distribution, 'rated')}")
+    typer.echo(f"mean:         {_document_number(distribution, 'mean'):.1f}")
+    typer.echo(f"median:       {_document_number(distribution, 'median'):.1f}")
+    buckets = distribution.get("buckets")
+    if isinstance(buckets, list):
+        for raw in buckets:
+            if isinstance(raw, Mapping):
+                typer.echo(f"  {raw.get('label')}: {raw.get('count')}")
+    miners = _document_sequence(document, "miners")
+    typer.echo(f"miners:       {len(miners)}")
+    for raw in miners:
+        if not isinstance(raw, Mapping):
+            continue
+        provisional = " (provisional)" if raw.get("provisional") else ""
+        typer.echo(
+            f"  {_document_int(raw, 'rank'):>3}  {raw.get('address')}  "
+            f"{_document_number(raw, 'rating'):.0f} ± "
+            f"{_document_number(raw, 'deviation'):.0f}{provisional}"
+        )
+    _open_in_browser(ctx, node, web, "/ratings", open_browser)
+
+
+@node_app.command("miner-rating")
+def node_miner_rating(
+    ctx: typer.Context,
+    address: Annotated[str, typer.Argument(help="Miner address to read.")],
+    node: Annotated[str | None, typer.Option("--node", help="Node to ask.")] = None,
+    web: Annotated[
+        str | None,
+        typer.Option("--web", help="Web explorer base URL; defaults to --node."),
+    ] = None,
+    open_browser: Annotated[
+        bool, typer.Option("--open", help="Open the explorer page in a browser.")
+    ] = False,
+) -> None:
+    """Print one miner's rating, record and rating history."""
+    encoded = quote(address, safe="")
+    document = _node_document(node, f"/v1/ratings/{encoded}")
+    if _options(ctx).json_output:
+        _echo_json(document)
+        return
+    typer.echo(f"network:      {_document_text(document, 'network')}")
+    typer.echo(f"address:      {_document_text(document, 'address')}")
+    rank = _optional_int(document, "rank")
+    typer.echo(f"rank:         {rank if rank is not None else 'unranked'}")
+    typer.echo(
+        f"rating:       {_document_number(document, 'rating'):.1f} ± "
+        f"{_document_number(document, 'deviation'):.1f}"
+    )
+    typer.echo(f"volatility:   {_document_number(document, 'volatility'):.6f}")
+    typer.echo(f"variant:      {_document_text(document, 'variant')}")
+    typer.echo(f"provisional:  {_document_bool(document, 'provisional')}")
+    typer.echo(
+        f"record:       {_document_int(document, 'wins')}W "
+        f"{_document_int(document, 'draws')}D {_document_int(document, 'losses')}L "
+        f"in {_document_int(document, 'games')} games"
+    )
+    history = _document_sequence(document, "history")
+    typer.echo(f"history:      {len(history)} periods")
+    for raw in history:
+        if not isinstance(raw, Mapping):
+            continue
+        typer.echo(
+            f"  epoch {_document_int(raw, 'epoch'):>5} (height "
+            f"{_document_int(raw, 'height'):>7})  "
+            f"{_document_number(raw, 'rating'):.0f} ± "
+            f"{_document_number(raw, 'deviation'):.0f}  "
+            f"{raw.get('games')} games"
+        )
+    _open_in_browser(ctx, node, web, f"/miners/{encoded}", open_browser)
+
+
+@token_app.command("overview")
+def token_overview(
+    ctx: typer.Context,
+    reference: Annotated[str, typer.Argument(help="Token id, ticket or variant name.")],
+    node: Annotated[str | None, typer.Option("--node", help="Node to ask.")] = None,
+    transaction_limit: Annotated[
+        int, typer.Option("--transactions", help="Transactions to list.")
+    ] = 25,
+    web: Annotated[
+        str | None,
+        typer.Option("--web", help="Web explorer base URL; defaults to --node."),
+    ] = None,
+    open_browser: Annotated[
+        bool, typer.Option("--open", help="Open the explorer page in a browser.")
+    ] = False,
+) -> None:
+    """Print a token's record, description, holders, transactions and miners."""
+    if not 1 <= transaction_limit <= 200:
+        _fail("--transactions must be between 1 and 200", code=2)
+    encoded = quote(reference, safe="")
+    document = _node_document(
+        node, f"/v1/tokens/{encoded}/overview?transaction_limit={transaction_limit}"
+    )
+    if _options(ctx).json_output:
+        _echo_json(document)
+        return
+    token = _document_mapping(document, "token")
+    _check_token_network(ctx, token)
+    notes = _local_token_notes(ctx)
+    _print_token_summary(token, notes)
+    _print_token_holders(document)
+    _print_token_transactions(document)
+    _print_token_miners(document)
+    _open_in_browser(ctx, node, web, f"/tokens/{encoded}", open_browser)
+
+
+@token_app.command("holders")
+def token_holders(
+    ctx: typer.Context,
+    reference: Annotated[str, typer.Argument(help="Token id, ticket or variant name.")],
+    node: Annotated[str | None, typer.Option("--node", help="Node to ask.")] = None,
+    web: Annotated[
+        str | None,
+        typer.Option("--web", help="Web explorer base URL; defaults to --node."),
+    ] = None,
+    open_browser: Annotated[
+        bool, typer.Option("--open", help="Open the explorer page in a browser.")
+    ] = False,
+) -> None:
+    """Print a token's largest holders."""
+    encoded = quote(reference, safe="")
+    document = _node_document(node, f"/v1/tokens/{encoded}/overview?transaction_limit=1")
+    if _options(ctx).json_output:
+        _echo_json(document)
+        return
+    _check_token_network(ctx, _document_mapping(document, "token"))
+    _print_token_holders(document)
+    _open_in_browser(ctx, node, web, f"/tokens/{encoded}", open_browser)
+
+
+@token_app.command("transactions")
+def token_transactions(
+    ctx: typer.Context,
+    reference: Annotated[str, typer.Argument(help="Token id, ticket or variant name.")],
+    node: Annotated[str | None, typer.Option("--node", help="Node to ask.")] = None,
+    limit: Annotated[int, typer.Option("--limit", help="Transactions to list.")] = 25,
+    web: Annotated[
+        str | None,
+        typer.Option("--web", help="Web explorer base URL; defaults to --node."),
+    ] = None,
+    open_browser: Annotated[
+        bool, typer.Option("--open", help="Open the explorer page in a browser.")
+    ] = False,
+) -> None:
+    """Print the transactions that created or moved one token."""
+    if not 1 <= limit <= 200:
+        _fail("--limit must be between 1 and 200", code=2)
+    encoded = quote(reference, safe="")
+    document = _node_document(node, f"/v1/tokens/{encoded}/overview?transaction_limit={limit}")
+    if _options(ctx).json_output:
+        _echo_json(document)
+        return
+    _check_token_network(ctx, _document_mapping(document, "token"))
+    _print_token_transactions(document)
+    _open_in_browser(ctx, node, web, f"/tokens/{encoded}", open_browser)
+
+
+@token_app.command("miners")
+def token_miners(
+    ctx: typer.Context,
+    reference: Annotated[str, typer.Argument(help="Token id, ticket or variant name.")],
+    node: Annotated[str | None, typer.Option("--node", help="Node to ask.")] = None,
+    web: Annotated[
+        str | None,
+        typer.Option("--web", help="Web explorer base URL; defaults to --node."),
+    ] = None,
+    open_browser: Annotated[
+        bool, typer.Option("--open", help="Open the explorer page in a browser.")
+    ] = False,
+) -> None:
+    """Print the miners whose blocks carried this token's proofs."""
+    encoded = quote(reference, safe="")
+    document = _node_document(node, f"/v1/tokens/{encoded}/overview?transaction_limit=1")
+    if _options(ctx).json_output:
+        _echo_json(document)
+        return
+    _check_token_network(ctx, _document_mapping(document, "token"))
+    _print_token_miners(document)
+    _open_in_browser(ctx, node, web, f"/tokens/{encoded}", open_browser)
+
+
+@token_app.command("notes")
+def token_notes(
+    ctx: typer.Context,
+) -> None:
+    """List the token descriptions approved on this machine."""
+    network = _resolve_network(ctx, None).network_id
+    notes = [note for note in _local_token_notes(ctx) if note.network == network]
+    if _options(ctx).json_output:
+        _echo_json(
+            {
+                "network": network,
+                "path": str(token_notes_path(_options(ctx).data_dir)),
+                "notes": [note.as_document() for note in notes],
+            }
+        )
+        return
+    typer.echo(f"network:      {network}")
+    typer.echo(f"path:         {token_notes_path(_options(ctx).data_dir)}")
+    if not notes:
+        typer.echo("notes:        none")
+        return
+    typer.echo(f"notes:        {len(notes)}")
+    for note in notes:
+        label = note.ticket or note.token_id
+        typer.echo(f"  {label}  {note.name}")
+        for line in note.description.splitlines():
+            typer.echo(f"    {line}")
+        if note.source:
+            typer.echo(f"    source: {note.source}")
+
+
+@token_note_app.command("show")
+def token_note_show(
+    ctx: typer.Context,
+    reference: Annotated[str, typer.Argument(help="Token id, ticket or variant name.")],
+) -> None:
+    """Print the local note one token reference resolves to."""
+    network = _resolve_network(ctx, None).network_id
+    note = _find_local_note(_local_token_notes(ctx), network, reference)
+    if note is None:
+        _fail(f"no local note for {reference!r} on {network}; run `sccp node token note approve`")
+    if _options(ctx).json_output:
+        _echo_json(note.as_document())
+        return
+    typer.echo(f"network:      {note.network}")
+    typer.echo(f"token id:     {note.token_id}")
+    typer.echo(f"ticket:       {note.ticket if note.ticket else 'none'}")
+    typer.echo(f"name:         {note.name}")
+    typer.echo(f"approved:     {note.approved}")
+    if note.source:
+        typer.echo(f"source:       {note.source}")
+    typer.echo("description:")
+    for line in note.description.splitlines():
+        typer.echo(f"  {line}")
+
+
+@token_note_app.command("approve")
+def token_note_approve(
+    ctx: typer.Context,
+    reference: Annotated[str, typer.Argument(help="Token id, ticket or variant name.")],
+    node: Annotated[str | None, typer.Option("--node", help="Node to ask.")] = None,
+    description: Annotated[
+        str | None,
+        typer.Option("--description", help="Local description to store and show."),
+    ] = None,
+    source: Annotated[
+        str | None, typer.Option("--source", help="Where the description came from.")
+    ] = None,
+) -> None:
+    """Approve a node token for local display and store its description."""
+    encoded = quote(reference, safe="")
+    token = _node_document(node, f"/v1/tokens/{encoded}")
+    network = _check_token_network(ctx, token)
+    if description is None:
+        prose = token_prose(token, ())
+        if prose is not None and prose.reviewed:
+            description = prose.body
+            source = source or prose.source
+        else:
+            description = (
+                f"Locally approved {_document_text(token, 'display_name')} "
+                f"({_document_text(token, 'symbol')}); no description was supplied."
+            )
+    try:
+        note = remember_token_note(
+            token_notes_path(_options(ctx).data_dir),
+            network=network,
+            token=token,
+            description=description,
+            source=source,
+        )
+    except TokenNoteError as exc:
+        _fail(str(exc))
+    if _options(ctx).json_output:
+        _echo_json(note.as_document())
+        return
+    label = note.ticket or note.token_id
+    typer.echo(f"approved:     {label} ({note.name})")
+    typer.echo(f"network:      {note.network}")
+    typer.echo(f"stored in:    {token_notes_path(_options(ctx).data_dir)}")
+    if token.get("approved") is False:
+        typer.echo(
+            "warning:      the node has not approved this token, so its generic "
+            "warning stays in front of your note"
+        )
+
+
+@token_note_app.command("forget")
+def token_note_forget(
+    ctx: typer.Context,
+    reference: Annotated[str, typer.Argument(help="Token id, ticket or variant name.")],
+) -> None:
+    """Forget the local note one token reference resolves to."""
+    network = _resolve_network(ctx, None).network_id
+    try:
+        removed = forget_token_note(
+            token_notes_path(_options(ctx).data_dir),
+            network=network,
+            reference=reference,
+        )
+    except TokenNoteError as exc:
+        _fail(str(exc))
+    if not removed:
+        _fail(f"no local note for {reference!r} on {network}")
+    if _options(ctx).json_output:
+        _echo_json({"removed": True, "network": network, "reference": reference})
+        return
+    typer.echo(f"forgot:       {reference} on {network}")
+
+
+@node_app.command("tokens")
+def node_tokens(
+    ctx: typer.Context,
+    node: Annotated[str | None, typer.Option("--node", help="Node to ask.")] = None,
+) -> None:
+    """List every token the node serves and this machine's review status."""
+    document = _node_document(node, "/v1/tokens")
+    network = _resolve_network(ctx, None).network_id
+    tokens = _document_sequence(document, "tokens")
+    notes = _local_token_notes(ctx)
+    if _options(ctx).json_output:
+        _echo_json(document)
+        return
+    served = _document_text(document, "network")
+    if served != network:
+        _fail(f"node serves {served!r}, but this command is on {network!r}")
+    typer.echo(f"network:      {network}")
+    typer.echo(f"tokens:       {len(tokens)}")
+    for raw in tokens:
+        if not isinstance(raw, Mapping):
+            continue
+        approved = "approved" if raw.get("approved") is not False else "NOT APPROVED"
+        local = ", local note" if token_is_locally_approved(raw, notes) else ""
+        typer.echo(
+            f"  {raw.get('symbol')}: {raw.get('display_name')}  "
+            f"ticket {raw.get('ticket') or '-'}  {approved}{local}"
+        )
+
+
 @witness_app.command("run")
 def witness_run(
     ctx: typer.Context,
@@ -2226,7 +3455,7 @@ def miner_register(
                 variant=variant,
             )
         )
-    receipt = _submit_transaction(node or DEFAULT_NODE_URL, tx)
+    receipt = _submit_transaction(ctx, node or DEFAULT_NODE_URL, tx)
     payload = {
         "txid": txid(tx),
         "network": params.network_id,
@@ -2281,7 +3510,7 @@ def miner_availability(
                 max_games=max_games,
             )
         )
-    receipt = _submit_transaction(node or DEFAULT_NODE_URL, tx)
+    receipt = _submit_transaction(ctx, node or DEFAULT_NODE_URL, tx)
     target = tx.payload.get("epoch")
     if not isinstance(target, int):
         _fail("the availability transaction carries no target epoch")
@@ -2338,7 +3567,7 @@ def miner_reveal(
                 nonce_secret,
             )
         )
-    receipt = _submit_transaction(node or DEFAULT_NODE_URL, tx)
+    receipt = _submit_transaction(ctx, node or DEFAULT_NODE_URL, tx)
     payload = {
         "txid": txid(tx),
         "network": params.network_id,
@@ -2505,7 +3734,7 @@ def faucet_send(
             if accounts.chain_height == 0:
                 _warn_empty_chain(_options(ctx).data_dir / "chain.sqlite")
             _fail(str(exc))
-    receipt = _submit_transaction(node or DEFAULT_NODE_URL, tx)
+    receipt = _submit_transaction(ctx, node or DEFAULT_NODE_URL, tx)
     payload = {
         "txid": txid(tx),
         "network": params.network_id,
@@ -2766,7 +3995,7 @@ def dex_register_token(
                 fee=fee,
             )
         )
-    receipt = _submit_transaction(node or DEFAULT_NODE_URL, tx)
+    receipt = _submit_transaction(ctx, node or DEFAULT_NODE_URL, tx)
     control_payload = {
         "initial_ms": control.initial_ms,
         "increment_ms": control.increment_ms,
@@ -2948,7 +4177,7 @@ def dex_create_pool(
                 fee=fee,
             )
         )
-    receipt = _submit_transaction(node or DEFAULT_NODE_URL, tx)
+    receipt = _submit_transaction(ctx, node or DEFAULT_NODE_URL, tx)
     normalized_a, _, normalized_b, _ = dex.normalize_pair(
         _asset_id(params, asset_a), 1, _asset_id(params, asset_b), 1
     )
@@ -2989,7 +4218,7 @@ def dex_add_liquidity(
                 fee=fee,
             )
         )
-    receipt = _submit_transaction(node or DEFAULT_NODE_URL, tx)
+    receipt = _submit_transaction(ctx, node or DEFAULT_NODE_URL, tx)
     _report_transaction(ctx, tx, receipt, "added liquidity")
 
 
@@ -3017,7 +4246,7 @@ def dex_remove_liquidity(
                 fee=fee,
             )
         )
-    receipt = _submit_transaction(node or DEFAULT_NODE_URL, tx)
+    receipt = _submit_transaction(ctx, node or DEFAULT_NODE_URL, tx)
     _report_transaction(ctx, tx, receipt, "removed liquidity")
 
 
@@ -3088,7 +4317,7 @@ def dex_swap(
                 fee=fee,
             )
         )
-    receipt = _submit_transaction(node or DEFAULT_NODE_URL, tx)
+    receipt = _submit_transaction(ctx, node or DEFAULT_NODE_URL, tx)
     _report_transaction(
         ctx,
         tx,
@@ -3472,7 +4701,7 @@ def bridge_lock(
                 asset=asset,
             )
         )
-    receipt = _submit_transaction(node or DEFAULT_NODE_URL, tx)
+    receipt = _submit_transaction(ctx, node or DEFAULT_NODE_URL, tx)
     payload = {**_transaction_summary(tx, receipt), "htlc_id": htlc_id(tx.sender, tx.nonce)}
     if _options(ctx).json_output:
         _echo_json(payload)
@@ -3511,7 +4740,7 @@ def bridge_claim(
                 record=record,
             )
         )
-    receipt = _submit_transaction(node or DEFAULT_NODE_URL, tx)
+    receipt = _submit_transaction(ctx, node or DEFAULT_NODE_URL, tx)
     _report_transaction(ctx, tx, receipt, "claimed ZQWX and revealed the preimage")
 
 
@@ -3540,7 +4769,7 @@ def bridge_refund(
                 record=record,
             )
         )
-    receipt = _submit_transaction(node or DEFAULT_NODE_URL, tx)
+    receipt = _submit_transaction(ctx, node or DEFAULT_NODE_URL, tx)
     _report_transaction(ctx, tx, receipt, "refunded ZQWX")
 
 
