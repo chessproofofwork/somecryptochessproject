@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import os
 import stat
 import time
+import webbrowser
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -26,8 +28,16 @@ from sccp.protocol.transcript import (
     render_transcript_pgn,
     sign_result,
 )
+from sccp.token_notes import (
+    C960_DESCRIPTION,
+    UNAPPROVED_DESCRIPTION,
+    load_token_notes,
+    remember_token_note,
+    token_notes_path,
+)
 from sccp.transport import client_for
 from sccp.version import version_string
+from sccp.wallet.pending import PendingEntry, load_pending, pending_path, save_pending
 
 runner = CliRunner()
 FAST = ["--kdf-n", "1024", "--created-at", "1700000000"]
@@ -3020,3 +3030,680 @@ def test_bridge_eth_claim_and_refund_pass_the_local_key_through(
         assert kwargs["private_key"] == expected
         assert kwargs["sender"] == eth_address(expected)
         assert kwargs["confirmations"] == 2
+
+
+def _pending_entry(txid: str, network: str, nonce: int = 0) -> PendingEntry:
+    """One journal row with just enough detail to survive a load/store cycle."""
+    return PendingEntry(
+        txid=txid,
+        network=network,
+        sender="sccpt1sender",
+        type="transfer",
+        nonce=nonce,
+        fee=1000,
+        submitted_at=1_700_000_000.0,
+        label="transfer",
+        recipient="sccpt1recipient",
+        amount=1_000_000,
+    )
+
+
+def test_pending_forget_requires_a_txid_or_all(tmp_path: Path) -> None:
+    result = runner.invoke(
+        app,
+        ["--network", "devnet", "--data-dir", str(tmp_path), "wallet", "pending", "forget"],
+    )
+    assert result.exit_code == 2
+    assert "give a txid or --all" in result.stderr
+    assert not pending_path(tmp_path).exists()
+
+
+def test_pending_forget_refuses_a_txid_and_all_together(tmp_path: Path) -> None:
+    result = runner.invoke(
+        app,
+        [
+            "--network",
+            "devnet",
+            "--data-dir",
+            str(tmp_path),
+            "wallet",
+            "pending",
+            "forget",
+            "aa" * 32,
+            "--all",
+        ],
+    )
+    assert result.exit_code == 2
+    assert "not both" in result.stderr
+    assert not pending_path(tmp_path).exists()
+
+
+def test_pending_forget_drops_one_txid_on_one_network(tmp_path: Path) -> None:
+    path = pending_path(tmp_path)
+    save_pending(
+        path,
+        [
+            _pending_entry("aa" * 32, "devnet", nonce=0),
+            _pending_entry("bb" * 32, "devnet", nonce=1),
+            _pending_entry("cc" * 32, "testnet", nonce=0),
+        ],
+    )
+    result = runner.invoke(
+        app,
+        [
+            "--network",
+            "devnet",
+            "--data-dir",
+            str(tmp_path),
+            "wallet",
+            "pending",
+            "forget",
+            "aa" * 32,
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert "forgot:       1 pending transaction(s) on devnet" in result.stdout
+    assert [(entry.txid[:2], entry.network) for entry in load_pending(path)] == [
+        ("bb", "devnet"),
+        ("cc", "testnet"),
+    ]
+
+
+def test_pending_forget_all_is_scoped_to_the_selected_network(tmp_path: Path) -> None:
+    path = pending_path(tmp_path)
+    save_pending(
+        path,
+        [
+            _pending_entry("aa" * 32, "devnet", nonce=0),
+            _pending_entry("bb" * 32, "devnet", nonce=1),
+            _pending_entry("cc" * 32, "testnet", nonce=0),
+        ],
+    )
+    result = runner.invoke(
+        app,
+        [
+            "--network",
+            "devnet",
+            "--data-dir",
+            str(tmp_path),
+            "wallet",
+            "pending",
+            "forget",
+            "--all",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert "forgot:       2 pending transaction(s) on devnet" in result.stdout
+    remaining = load_pending(path)
+    assert [(entry.txid[:2], entry.network) for entry in remaining] == [("cc", "testnet")]
+
+
+def test_pending_forget_does_not_rewrite_when_nothing_matches(tmp_path: Path) -> None:
+    path = pending_path(tmp_path)
+    save_pending(path, [_pending_entry("aa" * 32, "devnet")])
+    stamp = 1_700_000_000_000_000_000
+    os.utime(path, ns=(stamp, stamp))
+    result = runner.invoke(
+        app,
+        [
+            "--network",
+            "devnet",
+            "--data-dir",
+            str(tmp_path),
+            "wallet",
+            "pending",
+            "forget",
+            "dd" * 32,
+        ],
+    )
+    assert result.exit_code == 1
+    assert f"no pending entry for {'dd' * 32!r} on devnet" in result.stderr
+    assert path.stat().st_mtime_ns == stamp
+    assert [entry.txid for entry in load_pending(path)] == ["aa" * 32]
+
+
+def test_pending_forget_all_names_the_network_when_it_is_empty(tmp_path: Path) -> None:
+    path = pending_path(tmp_path)
+    save_pending(path, [_pending_entry("cc" * 32, "testnet")])
+    result = runner.invoke(
+        app,
+        [
+            "--network",
+            "devnet",
+            "--data-dir",
+            str(tmp_path),
+            "wallet",
+            "pending",
+            "forget",
+            "--all",
+        ],
+    )
+    assert result.exit_code == 1
+    assert "no pending entry for any pending transaction on devnet" in result.stderr
+    assert [entry.txid for entry in load_pending(path)] == ["cc" * 32]
+
+
+def _token_document() -> dict[str, object]:
+    """A C960 token record with every field the CLI summary reads."""
+    return {
+        "network": "devnet",
+        "token_id": "ab" * 32,
+        "asset": "cd" * 32,
+        "symbol": "C960",
+        "display_name": "Chess960",
+        "ticket": "0960",
+        "name": "chess960",
+        "rules": "chess960",
+        "ruleset": "chess",
+        "start_fen": None,
+        "owner": "sccpt1owner",
+        "registered_at_height": 0,
+        "decimals": 2,
+        "subsidy": 100,
+        "initial_supply": 0,
+        "minted": 123456,
+        "max_supply": 21_000_000,
+        "halving_interval": 210_000,
+        "min_plies": 20,
+        "max_games_per_block": 1,
+        "opening_book": "none",
+        "time_control_initial_ms": 300_000,
+        "time_control_increment_ms": 2_000,
+        "time_control_delay_ms": 0,
+        "time_control_first_moves": 40,
+        "time_control_periods": [
+            {"moves": 20, "initial_ms": 1_800_000, "increment_ms": 30_000, "delay_ms": 0}
+        ],
+        "openings": ["1. e4 e5"],
+        "approved": True,
+    }
+
+
+def _token_overview_document() -> dict[str, object]:
+    """A token overview covering holders, every payload kind and miners."""
+    token = _token_document()
+    return {
+        "token": token,
+        "holder_count": 2,
+        "holders": [
+            {
+                "address": "sccpt1holder",
+                "total": 500,
+                "balance": 300,
+                "immature": 200,
+            }
+        ],
+        "transaction_total": 9,
+        "transactions": [
+            {
+                "height": 12,
+                "type": "transfer",
+                "txid": "tx-transfer",
+                "fee": 1000,
+                "sender": "sccpt1sender",
+                "payload": {"amount": 1250, "to": "sccpt1" + "a" * 40},
+            },
+            {
+                "height": 13,
+                "type": "htlc_lock",
+                "txid": "tx-lock",
+                "fee": 2000,
+                "sender": "sccpt1sender",
+                "payload": {"amount": 500, "timelock_height": 1234},
+            },
+            {
+                "height": 14,
+                "type": "htlc_claim",
+                "txid": "tx-claim",
+                "sender": "sccpt1sender",
+                "payload": {"htlc_id": "12" * 32},
+            },
+            {
+                "height": 15,
+                "type": "htlc_refund",
+                "txid": "tx-refund",
+                "sender": "sccpt1sender",
+                "payload": {"htlc_id": "34" * 32},
+            },
+            {
+                "height": 16,
+                "type": "remove_liquidity",
+                "txid": "tx-remove",
+                "sender": "sccpt1sender",
+                "payload": {"shares": 1500, "pool_id": "ab" * 32},
+            },
+            {
+                "height": 17,
+                "type": "swap",
+                "txid": "tx-sell",
+                "sender": "sccpt1sender",
+                "payload": {
+                    "asset_in": token["asset"],
+                    "amount_in": 700,
+                    "pool_id": "ab" * 32,
+                },
+            },
+            {
+                "height": 18,
+                "type": "create_pool",
+                "txid": "tx-pool",
+                "sender": "sccpt1sender",
+                "payload": {"asset_a": "aa" * 32, "asset_b": "bb" * 32},
+            },
+            {
+                "height": 19,
+                "type": "register_token",
+                "txid": "tx-register",
+                "sender": "sccpt1sender",
+                "payload": {},
+            },
+            {
+                "height": 20,
+                "type": "update_registration",
+                "txid": "tx-update",
+                "sender": "sccpt1sender",
+                "payload": {},
+            },
+        ],
+        "miners": [
+            {"address": "sccpt1miner", "proofs": 3, "wins": 2},
+        ],
+    }
+
+
+def test_token_overview_prints_the_record_amounts_clock_and_activities(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sccp.cli as cli
+
+    paths: list[str] = []
+
+    def fake_document(_node: str | None, path: str) -> dict[str, object]:
+        paths.append(path)
+        return _token_overview_document()
+
+    monkeypatch.setattr(cli, "_node_document", fake_document)
+    result = runner.invoke(
+        app,
+        [
+            "--network",
+            "devnet",
+            "--data-dir",
+            str(tmp_path),
+            "node",
+            "token",
+            "overview",
+            "0960",
+            "--transactions",
+            "9",
+            "--web",
+            "https://explore.test/app/",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert paths == ["/v1/tokens/0960/overview?transaction_limit=9"]
+
+    assert "C960 · Chess960" in result.stdout
+    assert "ticket:       0960" in result.stdout
+    assert "ruleset:      chess" in result.stdout
+    assert "start FEN:    ruleset default" in result.stdout
+    assert "registered:   genesis" in result.stdout
+    assert "decimals:     2" in result.stdout
+    assert "subsidy:      1.00" in result.stdout
+    assert "initial:      0.00" in result.stdout
+    assert "minted:       1234.56" in result.stdout
+    assert "max supply:   21000000.00" in result.stdout
+    assert "clock:        40/300+2:20/1800+30" in result.stdout
+    assert "openings:     1 certified lines" in result.stdout
+    assert "review:       approved" in result.stdout
+    assert "ZQWX settles it as an ordinary chain-registered token" in result.stdout
+    assert "source: ZQWX project documentation" in result.stdout
+
+    assert "holders:      2 in total" in result.stdout
+    assert "sccpt1holder  total 5.00  spendable 3.00  immature 2.00" in result.stdout
+    assert "transactions: 9 in total" in result.stdout
+    assert "12.50 C960 -> sccpt1aaaaaaaaaa…" in result.stdout
+    assert "5.00 C960 until height 1,234" in result.stdout
+    assert "claimed lock 12121212…" in result.stdout
+    assert "refunded lock 34343434…" in result.stdout
+    assert "redeemed 1,500 pool shares from abababab…" in result.stdout
+    assert "sold 7.00 C960 through pool abababab…" in result.stdout
+    assert "created a pool with aaaaaa… / bbbbbb…" in result.stdout
+    assert "registered the token" in result.stdout
+    assert "update registration" in result.stdout
+    assert "fee 0.00001000" in result.stdout
+    assert "fee ?" in result.stdout
+    assert "miners:       1 listed" in result.stdout
+    assert "sccpt1miner  proofs 3  wins 2" in result.stdout
+    assert "web: https://explore.test/app/#/tokens/0960" in result.stdout
+
+
+def test_token_note_approve_show_forget_round_trip(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sccp.cli as cli
+
+    monkeypatch.setattr(cli, "_node_document", lambda *_args: _token_document())
+    prefix = ["--network", "devnet", "--data-dir", str(tmp_path), "node", "token", "note"]
+
+    approved = runner.invoke(
+        app,
+        [
+            *prefix,
+            "approve",
+            "0960",
+            "--description",
+            "Reviewed by the local desk.",
+            "--source",
+            "desk review",
+        ],
+    )
+    assert approved.exit_code == 0, approved.output
+    assert "approved:     0960 (chess960)" in approved.stdout
+    assert "network:      devnet" in approved.stdout
+
+    path = token_notes_path(tmp_path)
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    notes = load_token_notes(path)
+    assert len(notes) == 1
+    assert notes[0].token_id == "ab" * 32
+    assert notes[0].description == "Reviewed by the local desk."
+    assert notes[0].source == "desk review"
+
+    shown = runner.invoke(app, [*prefix, "show", "chess960"])
+    assert shown.exit_code == 0, shown.output
+    assert "token id:     " + "ab" * 32 in shown.stdout
+    assert "name:         chess960" in shown.stdout
+    assert "source:       desk review" in shown.stdout
+    assert "  Reviewed by the local desk." in shown.stdout
+
+    forgotten = runner.invoke(app, [*prefix, "forget", "0960"])
+    assert forgotten.exit_code == 0, forgotten.output
+    assert "forgot:       0960 on devnet" in forgotten.stdout
+    assert load_token_notes(path) == []
+
+    missing = runner.invoke(app, [*prefix, "show", "0960"])
+    assert missing.exit_code == 1
+    assert "no local note for '0960' on devnet" in missing.stderr
+    assert "sccp node token note approve" in missing.stderr
+
+
+def test_token_note_approve_falls_back_to_the_builtin_description(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sccp.cli as cli
+
+    monkeypatch.setattr(cli, "_node_document", lambda *_args: _token_document())
+    result = runner.invoke(
+        app,
+        [
+            "--network",
+            "devnet",
+            "--data-dir",
+            str(tmp_path),
+            "node",
+            "token",
+            "note",
+            "approve",
+            "chess960",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    note = load_token_notes(token_notes_path(tmp_path))[0]
+    assert note.description == C960_DESCRIPTION
+    assert note.source == "ZQWX project documentation"
+
+
+def test_token_overview_prefers_a_local_note_but_never_hides_node_rejection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sccp.cli as cli
+
+    document = _token_overview_document()
+    monkeypatch.setattr(cli, "_node_document", lambda *_args: document)
+    remember_token_note(
+        token_notes_path(tmp_path),
+        network="devnet",
+        token=_token_document(),
+        description="A description this operator wrote.",
+        source="operator",
+    )
+    command = [
+        "--network",
+        "devnet",
+        "--data-dir",
+        str(tmp_path),
+        "node",
+        "token",
+        "overview",
+        "0960",
+    ]
+    approved = runner.invoke(app, command)
+    assert approved.exit_code == 0, approved.output
+    assert "review:       approved, locally approved" in approved.stdout
+    assert "A description this operator wrote." in approved.stdout
+    assert "source: operator (local note)" in approved.stdout
+    assert "ZQWX settles it" not in approved.stdout
+
+    token = document["token"]
+    assert isinstance(token, dict)
+    token["approved"] = False
+    rejected = runner.invoke(app, command)
+    assert rejected.exit_code == 0, rejected.output
+    assert "review:       NOT approved by the node, locally approved" in rejected.stdout
+    assert UNAPPROVED_DESCRIPTION in rejected.stdout
+    assert "A description this operator wrote." not in rejected.stdout
+
+
+def _account_document(address: str) -> dict[str, object]:
+    """One account document with every optional section the CLI prints."""
+    return {
+        "network": "devnet",
+        "address": address,
+        "balance": 2_500_000_000,
+        "immature": 0,
+        "bonded": 100_000_000,
+        "total": 2_600_000_000,
+        "nonce": 3,
+        "registered_until_epoch": 7,
+        "variant": "chess960",
+        "endpoint": "https://node.test/engine",
+        "engine": "stockfish",
+        "public_key": "ab" * 32,
+        "banned_until": 12,
+        "assets": {"cd" * 32: 123_456_789},
+        "immature_assets": {"ef" * 32: 50_000_000},
+        "htlcs": [
+            {
+                "htlc_id": "12" * 32,
+                "status": "locked",
+                "amount": 50_000_000,
+                "asset": "cd" * 32,
+                "beneficiary": "sccpt1beneficiary",
+                "timelock_height": 100,
+            }
+        ],
+    }
+
+
+def test_node_account_prints_balances_assets_htlcs_and_a_browser_url(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sccp.cli as cli
+
+    address = "sccpt1" + "1" * 50
+    paths: list[str] = []
+
+    def fake_document(_node: str | None, path: str) -> dict[str, object]:
+        paths.append(path)
+        return _account_document(address)
+
+    monkeypatch.setattr(cli, "_node_document", fake_document)
+    result = runner.invoke(
+        app,
+        [
+            "--network",
+            "devnet",
+            "--data-dir",
+            str(tmp_path),
+            "node",
+            "account",
+            address,
+            "--web",
+            "https://explore.test/",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert paths == [f"/v1/accounts/{address}"]
+    assert "network:      devnet" in result.stdout
+    assert f"address:      {address}" in result.stdout
+    assert "spendable:    25.00000000" in result.stdout
+    assert "immature:     0.00000000" in result.stdout
+    assert "bonded:       1.00000000" in result.stdout
+    assert "total:        26.00000000" in result.stdout
+    assert "nonce:        3" in result.stdout
+    assert "registered:   until epoch 7" in result.stdout
+    assert "variant:      chess960" in result.stdout
+    assert "endpoint:     https://node.test/engine" in result.stdout
+    assert "engine:       stockfish" in result.stdout
+    assert "public_key:   " + "ab" * 32 in result.stdout
+    assert "banned until: 12" in result.stdout
+    assert "  " + ("cd" * 8) + "…  1.23456789" in result.stdout
+    assert "  " + ("ef" * 8) + "…  0.50000000" in result.stdout
+    assert "htlcs:        1" in result.stdout
+    assert "1212121212121212" in result.stdout
+    assert "0.50000000 " + ("cd" * 8) + "…" in result.stdout
+    assert "beneficiary sccpt1beneficiary" in result.stdout
+    assert "until height 100" in result.stdout
+    assert f"web: https://explore.test/#/accounts/{address}" in result.stdout
+
+
+def test_node_account_open_uses_the_node_origin_by_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sccp.cli as cli
+
+    address = "sccpt1" + "2" * 50
+
+    def fake_document(_node: str | None, _path: str) -> dict[str, object]:
+        return _account_document(address)
+
+    opened: list[str] = []
+
+    def fake_open(url: str) -> bool:
+        opened.append(url)
+        return True
+
+    monkeypatch.setattr(cli, "_node_document", fake_document)
+    monkeypatch.setattr(webbrowser, "open", fake_open)
+
+    result = runner.invoke(
+        app,
+        ["--network", "devnet", "node", "account", address, "--node", "http://node.test", "--open"],
+    )
+    assert result.exit_code == 0, result.output
+    assert opened == [f"http://node.test/#/accounts/{address}"]
+    assert f"opened http://node.test/#/accounts/{address}" in result.stdout
+
+
+def test_node_ratings_prints_the_distribution_and_table(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sccp.cli as cli
+
+    paths: list[str] = []
+    document = {
+        "network": "devnet",
+        "height": 123,
+        "distribution": {
+            "rated": 2,
+            "mean": 1500.0,
+            "median": 1495.5,
+            "buckets": [{"label": "1500-1599", "count": 2}],
+        },
+        "miners": [
+            {
+                "rank": 1,
+                "address": "sccpt1first",
+                "rating": 1602.4,
+                "deviation": 42.2,
+                "provisional": False,
+            },
+            {
+                "rank": 2,
+                "address": "sccpt1second",
+                "rating": 1398.0,
+                "deviation": 88.0,
+                "provisional": True,
+            },
+        ],
+    }
+
+    def fake_document(_node: str | None, path: str) -> dict[str, object]:
+        paths.append(path)
+        return document
+
+    monkeypatch.setattr(cli, "_node_document", fake_document)
+    result = runner.invoke(
+        app,
+        [
+            "--network",
+            "devnet",
+            "node",
+            "ratings",
+            "--limit",
+            "2",
+            "--web",
+            "https://explore.test",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert paths == ["/v1/ratings?limit=2"]
+    assert "rated:        2" in result.stdout
+    assert "mean:         1500.0" in result.stdout
+    assert "median:       1495.5" in result.stdout
+    assert "  1500-1599: 2" in result.stdout
+    assert "miners:       2" in result.stdout
+    assert "  1  sccpt1first  1602 ± 42" in result.stdout
+    assert "  2  sccpt1second  1398 ± 88 (provisional)" in result.stdout
+    assert "web: https://explore.test/#/ratings" in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("arguments", "message"),
+    [
+        (["node", "ratings", "--limit", "0"], "--limit must be between 1 and 1000"),
+        (["node", "ratings", "--limit", "1001"], "--limit must be between 1 and 1000"),
+        (
+            ["node", "token", "overview", "0960", "--transactions", "0"],
+            "--transactions must be between 1 and 200",
+        ),
+        (
+            ["node", "token", "overview", "0960", "--transactions", "201"],
+            "--transactions must be between 1 and 200",
+        ),
+        (
+            ["node", "token", "transactions", "0960", "--limit", "0"],
+            "--limit must be between 1 and 200",
+        ),
+        (
+            ["node", "token", "transactions", "0960", "--limit", "201"],
+            "--limit must be between 1 and 200",
+        ),
+    ],
+)
+def test_explorer_limit_ranges_are_validated_before_any_request(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, arguments: list[str], message: str
+) -> None:
+    import sccp.cli as cli
+
+    def unexpected(*_args: Any, **_kwargs: Any) -> dict[str, object]:
+        raise AssertionError("a rejected limit must not reach the node")
+
+    monkeypatch.setattr(cli, "_node_document", unexpected)
+    result = runner.invoke(
+        app,
+        ["--network", "devnet", "--data-dir", str(tmp_path), *arguments],
+    )
+    assert result.exit_code == 2
+    assert message in result.stderr

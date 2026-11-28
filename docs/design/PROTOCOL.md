@@ -1060,18 +1060,16 @@ run` and `sccp devnet up` check `pq_available()` at startup.
 
 **Browsers.** `src/web` re-implements canonical JSON, bech32 (version 1), both
 halves of the hybrid key, addresses, tx bodies/txids and the commitment fold. It
-can therefore create and derive an account, play moves (the Ed25519 half is
-HMAC-derived from the same master seed), verify every stream signature, verify a
+can therefore create and derive an account, verify every stream signature and a
 result's `move_commitment`, and *produce* hybrid signatures: `keys.ts` derives
 ML-DSA-65 through `@noble/post-quantum`, whose FIPS 204 key generation is
 byte-identical to `cryptography`'s for the same sub-seed, so the bytes the tab
-registers and signs are the bytes the node and the relay verify. Ledger
-transactions (`signTransaction`), certificate start signatures
-(`signCertificate`) and result co-signatures are all hybrid; moves stay Ed25519
-because section 8.5 keeps that stream classical. `verifyProof` runs the two
-hybrid signature rules against the roster's keys rather than skipping them, and
-`sccp wallet sign-result --payload <hex>` remains an alternative for a key that
-is not in a browser.
+signs are the bytes the node and the relay verify. Ledger transactions
+(`signTransaction`) are hybrid; moves stay Ed25519 because section 8.5 keeps that
+stream classical. The hidden legacy Play view still contains proof-verification
+and result co-signing code, but Play is unsupported. `sccp wallet sign-result
+--payload <hex>` remains an alternative when a match client hands you a result
+payload and the key is outside the browser.
 
 ### 10.6 Liquidity pools
 

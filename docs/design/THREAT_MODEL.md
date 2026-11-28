@@ -168,7 +168,7 @@ cases. None of them concerns move quality: that layer was removed, and
 Goal: a coinbase for a game nobody played
 ├── Forge a proof
 │   ├── No certificate → rejected: verify_win_proof needs both seat signatures
-│   ├── Certificate from real seats, PGN from elsewhere
+│   ├── Certificate from participants, PGN from elsewhere
 │   │   ├── Opening is not the beacon's pick → rejected
 │   │   ├── PGN does not replay / wrong game_hash / wrong ply count → rejected
 │   │   └── Two seats co-sign a lie → self-play, not fabrication

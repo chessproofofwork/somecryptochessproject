@@ -1,9 +1,9 @@
 # Explore the chain
 
-`src/web` is the browser client: a block explorer and a table that is one real
-seat in a real match. It is React Native for Web rendered through Material Design,
-built with Vite, and it talks to the node's `/v1` JSON API and, from `#/play`, to
-the matchmaking relay — every number on the page is a field one of them sent.
+`src/web` is the browser client: a block explorer, an in-tab wallet, a DEX and a
+bridge. It is React Native for Web rendered through Material Design, built with
+Vite, and it talks only to the node's `/v1` JSON API — every number on the page
+is a field the node sent.
 
 For the day-to-day commands — `npm ci`, `npm run dev` against a node, port and
 proxy variables, troubleshooting — see [`src/web/README.md`](../../src/web/README.md).
@@ -37,17 +37,15 @@ SCCP_NODE=http://127.0.0.1:8645 npm run dev   # http://localhost:5173
 ```
 
 The dev server proxies `/v1` to `SCCP_NODE` (default `http://127.0.0.1:8645`).
-`VITE_SCCP_API` sets the API base in a build and `VITE_SCCP_RELAY` sets where
-`#/play` looks for the relay; both are baked in at build time:
+`VITE_SCCP_API` sets the API base in a build and is baked in at build time:
 
 ```bash
-VITE_SCCP_API="" VITE_SCCP_RELAY=/relay npm run build
+VITE_SCCP_API="" npm run build
 ```
 
-An empty API base and a relative relay path are what a hosted build uses, because
-the node sends no CORS headers: `/v1` and `/relay` have to be paths on the origin
-that served the page, which means a reverse proxy in front of the same host. The
-deploy that does exactly this is
+An empty API base is what a hosted build uses, because the node sends no CORS
+headers: `/v1` has to be a path on the origin that served the page, which means a
+reverse proxy in front of the same host. The deploy that does exactly this is
 [`EXPLORER_DEPLOYMENT.md`](../setup/EXPLORER_DEPLOYMENT.md).
 
 ## What the pages show
@@ -94,63 +92,33 @@ deploy that does exactly this is
   that its creator-supplied name and ticker are not endorsed.
 - **An account** — spendable, immature and bonded balances, the next nonce, miner
   registration and the games this node lists with that seat.
+- **Wallet** — create or restore a hybrid post-quantum key in the tab, receive
+  test coins, send transfers and track pending transactions. The decrypted key
+  stays in the page's memory; only the encrypted keyfile is stored in the
+  browser, and the passphrase never leaves the tab.
+- **DEX** — swap, provide liquidity and create pools in the native AMM.
+- **Bridge** — move value between Sepolia and the testnet through an HTLC.
 
-## The table (`#/play`)
+## Supported routes
 
-The page has no network switch: the address it derives, the epoch it counts and
-the network it signs into are the node's (`/v1/status` and `/v1/params`), and the
-header prints that id. Change the chain by changing the node — and keep the relay
-on the same one, because a beacon, a certificate and a proof each name a network.
-`devnet` is the chain to click through first (one-block, one-second epochs, zero
-bond); `testnet` is the same flow on the shared chain and a much slower clock.
+The page has no network switch: every address it derives, epoch it counts and
+payload it signs comes from the node at its API origin (`/v1/status` and
+`/v1/params`), and the header prints that id. Change the chain by changing the
+node.
 
-The page holds one seat, not two. It registers that key with a signed `register`
-transaction (bond, endpoint, engine fingerprint), commits availability for the
-epoch two ahead, reveals the committed nonce in the epoch before it opens, and
-then waits: the chain puts the address on the epoch's roster and the relay pairs
-that roster from the beacon with `pair()`.
-
-Paired, the page is the client a Stockfish miner is:
-
-1. it signs the certificate the relay built (`sccp/v1/certificate`), which is the
-   start signature that lets both clocks run;
-2. it publishes each move with its ply and signature (`sccp/v1/move`) — the relay
-   replays it, charges the mover's clock and signs a receipt;
-3. it co-signs the result automatically (`sccp/v1/result`), which is what makes
-   the transcript available to either seat.
-
-When the game is over the page builds the `WinProof` from that co-signed
-transcript (`build_win_proof`'s exact shape: opening ref, PGN, both result
-signatures, `low_ply`, the proof id) and verifies it in the browser against the
-epoch's real beacon and roster. The rules it runs are the ones in
-`sccp/protocol/verification.py` that need nothing else: network and epoch
-binding, certificate consistency, the match id, the colour draw, the token's
-declared clock control, the opening hash, the PGN replay and result, the
-canonical game hash, both start signatures, both result signatures, `low_ply`
-and the proof id. If every rule passes, the proof goes to `POST /v1/proofs`; the
-node's settlement miner (`node run --mine`) puts it in a block.
-
-What it cannot do is as important: a browser cannot open a trusted clock, so a
-flag settles through the winner's bonded `timeout_claim` and the relay's witness
-receipts, not from the page. Nothing else is missing: a proof carries no quality
-claim, because the protocol does not arbitrate how well a game was played. The
-reference implementation of the same flow in one process is
-`python scripts/play_miner.py --on-chain`.
-
-The move count, the SAN list, every hash and every signature match the Python
-implementation; the TypeScript ports in `src/web/src/lib` are pinned to it by
-generated vectors:
-
-```bash
-python scripts/make_web_vectors.py            # regenerate src/web/src/lib/vectors.json
-python -m pytest tests/unit/test_web_vectors.py
-cd src/web && npm test                        # vitest: canonical, keys, tx, proofs, verifier
-```
+The supported views are the explorer, the wallet, the DEX and the bridge. The
+legacy Play route (`#/play`, and the old `#/wallet/play` alias) is hidden and
+unsupported: it resolves for old bookmarks but is not linked from the menu or the
+landing page, and it is not part of the feature set. Use `sccp miner run` for the
+protocol-side game flow; the web app is the reader for the resulting matches,
+proofs, accounts and tokens.
 
 ## Limits
 
-- The explorer never imports a wallet: the table's key lives in the tab's memory,
-  so a refresh forgets it, and nothing else on the site signs anything.
+- The site is read-only except for the wallet, DEX and bridge views, which sign
+  in the tab. A reload forgets an unlocked key; only the encrypted keyfile
+  remains in the browser's storage, and the passphrase and decrypted key never
+  leave the tab.
 - Routes live in the hash (`#/blocks/12`), so the bundle works from any static
   path without a server-side rewrite.
 - A tab left open across a network switch keeps showing the documents it fetched;

@@ -65,6 +65,18 @@ formats and the block rules are untouched, and the one new domain,
 - **The HTLC contract has a test suite.** `contracts/test/EthHtlc.t.sol` runs
   against a pinned forge-std submodule and covers lock, claim, refund and the
   timelock cap.
+- **The node and explorer are readable from the CLI.** `sccp node status`,
+  `mempool`, `difficulty`, `epoch`, `peers`, `account`, `block`, `tx`, `match`,
+  `ratings`, `miner-rating`, `tokens` and `token` print the same documents the
+  explorer renders; `--web` prints the matching explorer URL and `--open` opens
+  it in the browser. The token views print the full record, holders, token
+  transactions and miners, while `sccp node token note approve|show|forget`
+  keeps this machine's description and approval under `--data-dir` without
+  hiding a node's own rejection. `sccp wallet pending list|forget` reads and
+  trims the local submission journal -- one transaction or `--all` on the
+  selected network -- so a rejected or replaced transaction can be dropped
+  without editing JSON by hand. The pending journal and token notes are local
+  state; neither is gossiped.
 
 
 ### Changed

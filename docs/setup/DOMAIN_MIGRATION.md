@@ -26,7 +26,7 @@ page, web routing, Caddyfile, docs) are in the same commit as this page.
 | --- | --- | --- |
 | Application origin | `https://explorer.chessproofofwork.com`, `https://wallet.chessproofofwork.com`, `https://play.chessproofofwork.com`, `https://dex.…`, `https://bridge.…` | `https://app.proofofchess.com` |
 | Project overview | none | `https://proofofchess.com` |
-| View selection | hostname (`siteForHostname`) | hash route: `#/`, `#/wallet`, `#/play`, `#/dex`, `#/bridge` on the app origin |
+| View selection | hostname (`siteForHostname`) | hash route: `#/`, `#/wallet`, `#/dex`, `#/bridge` on the app origin (`#/play` is hidden and unsupported) |
 | Certificates | one per name, five ACME orders | two: the apex landing page and the app |
 | DNS | five `A` records in `chessproofofwork-com` | two `A` records in `proofofchess-com` |
 | Node API | `http://testnet.chessproofofwork.com:8645` | `http://app.proofofchess.com:8645`, plus `https://app.proofofchess.com/v1` through nginx |
@@ -210,9 +210,11 @@ the same document. Open each one in a browser and confirm the view:
 | `https://proofofchess.com/` | project overview, with links into the app |
 | `https://app.proofofchess.com/#/` | explorer dashboard |
 | `https://app.proofofchess.com/#/wallet` | wallet overview (or the unlock form) |
-| `https://app.proofofchess.com/#/play` | Play, with the wallet gate |
 | `https://app.proofofchess.com/#/dex` | DEX swap view |
 | `https://app.proofofchess.com/#/bridge` | bridge buy view |
+
+The legacy `#/play` route is hidden and unsupported and is not part of this
+migration checklist.
 
 On the VM, `docker compose ps` should show every service healthy in both
 `/opt/sccp-testnet` and `/opt/sccp-explorer`, and the `tls` log should say the

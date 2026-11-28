@@ -38,8 +38,9 @@ curl -fsSI https://app.proofofchess.com/ | head -1   # Caddy TLS + app
 curl -fsSI https://proofofchess.com/ | head -1      # Caddy TLS + landing
 ```
 
-The hash routes (`#/wallet`, `#/play`, `#/dex`, `#/bridge`) are client-side, so
-open them in a browser; `curl` always returns the same document.
+The hash routes (`#/wallet`, `#/dex`, `#/bridge`) are client-side, so open them
+in a browser; `curl` always returns the same document. `#/play` is a hidden,
+unsupported legacy route and is not part of the health check.
 
 Healthy after a deploy means:
 
