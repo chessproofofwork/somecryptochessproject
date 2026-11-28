@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -11,11 +12,13 @@ import pytest
 from sccp.bridge.config import EthEnvironment
 from sccp.bridge.eth import (
     LOCKED_TOPIC,
+    MAX_ETH_TIMELOCK,
     EthBridgeError,
     EthLock,
     assert_environment,
     block_number,
     chain_id,
+    check_eth_timelock,
     claim_eth,
     encode_claim,
     encode_get_lock,
@@ -24,11 +27,19 @@ from sccp.bridge.eth import (
     get_lock,
     lock_eth,
     lock_id_from_receipt,
+    read_private_key_file,
     receipt,
     refund_eth,
     send_transaction,
     verify_lock,
     wait_for_receipt,
+)
+from sccp.bridge.evm import (
+    LegacyTransaction,
+    eth_address,
+    keccak256,
+    parse_private_key,
+    sign_legacy,
 )
 from sccp.bridge.orders import OrderError, sccp_timelock_height
 
@@ -379,8 +390,13 @@ def test_get_lock_refuses_answers_that_are_not_seven_abi_words(
     monkeypatch.setattr("sccp.bridge.eth._rpc", lambda *args, **kwargs: None)
     with pytest.raises(EthBridgeError, match="no ABI data"):
         get_lock("http://anvil", CONTRACT, "ab" * 32)
-    monkeypatch.setattr("sccp.bridge.eth._rpc", lambda *args, **kwargs: "0x" + "00" * 64)
-    with pytest.raises(EthBridgeError, match="fewer than seven"):
+    monkeypatch.setattr("sccp.bridge.eth._rpc", lambda *args, **kwargs: "0x" + "00" * 32)
+    with pytest.raises(EthBridgeError, match="exactly seven ABI words, not 1"):
+        get_lock("http://anvil", CONTRACT, "ab" * 32)
+    # A surplus word means the endpoint answered from a different ABI, so it is
+    # refused as firmly as a short answer.
+    monkeypatch.setattr("sccp.bridge.eth._rpc", lambda *args, **kwargs: "0x" + "00" * 256)
+    with pytest.raises(EthBridgeError, match="exactly seven ABI words, not 8"):
         get_lock("http://anvil", CONTRACT, "ab" * 32)
     monkeypatch.setattr("sccp.bridge.eth._rpc", lambda *args, **kwargs: "0x" + "gg" * 224)
     with pytest.raises(EthBridgeError, match="non-hex"):
@@ -458,8 +474,11 @@ def test_transaction_wrappers_send_wait_and_extract_the_lock_id(
         calls.append({"url": url, **fields})
         return tx_hash
 
-    def fake_wait(url: str, found_hash: str, confirmations: int) -> dict[str, object]:
+    def fake_wait(
+        url: str, found_hash: str, confirmations: int, **checks: object
+    ) -> dict[str, object]:
         assert (url, found_hash, confirmations) == ("http://anvil", tx_hash, 2)
+        assert checks == {"contract": CONTRACT, "sender": CONTRACT}
         return {"logs": []}
 
     monkeypatch.setattr("sccp.bridge.eth.send_transaction", fake_send)
@@ -475,6 +494,7 @@ def test_transaction_wrappers_send_wait_and_extract_the_lock_id(
         beneficiary=CONTRACT,
         value=5,
         confirmations=2,
+        now=1_700_000_000,
     ) == (tx_hash, "cd" * 32)
     assert (
         claim_eth(
@@ -500,3 +520,218 @@ def test_transaction_wrappers_send_wait_and_extract_the_lock_id(
     assert calls[0]["value"] == 5
     assert calls[1]["data"] == encode_claim("cd" * 32, PREIMAGE)
     assert calls[2]["data"] == encode_refund("cd" * 32)
+    assert all(call["private_key"] is None for call in calls)
+
+
+def test_a_lock_is_refused_before_it_is_sent_when_its_timelock_is_out_of_bounds() -> None:
+    now = 1_700_000_000
+    check_eth_timelock(now + 1, now)
+    check_eth_timelock(now + MAX_ETH_TIMELOCK, now)
+    assert MAX_ETH_TIMELOCK == 7 * 24 * 60 * 60
+    with pytest.raises(EthBridgeError, match="not in the future"):
+        check_eth_timelock(now, now)
+    with pytest.raises(EthBridgeError, match="not in the future"):
+        check_eth_timelock(now - 1, now)
+    with pytest.raises(EthBridgeError, match="more than 604800 seconds"):
+        check_eth_timelock(now + MAX_ETH_TIMELOCK + 1, now)
+
+
+def test_lock_eth_checks_the_timelock_before_spending_gas(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def refuse(*args: object, **kwargs: object) -> str:
+        raise AssertionError("nothing may be sent for an out-of-bounds timelock")
+
+    monkeypatch.setattr("sccp.bridge.eth.send_transaction", refuse)
+    with pytest.raises(EthBridgeError, match="more than 604800 seconds"):
+        lock_eth(
+            "http://anvil",
+            CONTRACT,
+            sender=CONTRACT,
+            hashlock=HASHLOCK,
+            timelock=1_700_000_000 + 8 * 24 * 60 * 60,
+            beneficiary=CONTRACT,
+            value=5,
+            confirmations=2,
+            now=1_700_000_000,
+        )
+
+
+def test_wait_for_receipt_refuses_a_receipt_for_another_transaction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    found = {
+        "blockNumber": "0x5",
+        "status": "0x1",
+        "transactionHash": "0x" + "AB" * 32,
+        "from": CONTRACT,
+        "to": CONTRACT,
+    }
+    monkeypatch.setattr("sccp.bridge.eth.receipt", lambda *args, **kwargs: found)
+    monkeypatch.setattr("sccp.bridge.eth.block_number", lambda url: 5)
+    assert wait_for_receipt("http://anvil", "ab" * 32, 1) == found
+    assert wait_for_receipt("http://anvil", "ab" * 32, 1, contract=CONTRACT) == found
+    assert wait_for_receipt("http://anvil", "ab" * 32, 1, sender=CONTRACT) == found
+
+    other = "0x" + "99" * 20
+    with pytest.raises(EthBridgeError, match="the receipt is for 0xabab"):
+        wait_for_receipt("http://anvil", "cd" * 32, 1)
+    with pytest.raises(EthBridgeError, match=f"not {other}"):
+        wait_for_receipt("http://anvil", "ab" * 32, 1, contract=other)
+    with pytest.raises(EthBridgeError, match=f"not {other}"):
+        wait_for_receipt("http://anvil", "ab" * 32, 1, sender=other)
+
+
+def test_wait_for_receipt_refuses_a_block_ahead_of_the_tip(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    found = {"blockNumber": "0x5", "status": "0x1"}
+    monkeypatch.setattr("sccp.bridge.eth.receipt", lambda *args, **kwargs: found)
+    monkeypatch.setattr("sccp.bridge.eth.block_number", lambda url: 4)
+    with pytest.raises(EthBridgeError, match="claims block 5 but the endpoint's tip is 4"):
+        wait_for_receipt("http://anvil", "ab" * 32, 1)
+
+
+def test_wait_for_receipt_needs_the_fields_it_is_asked_to_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("sccp.bridge.eth.receipt", lambda *args, **kwargs: {"blockNumber": "0x5"})
+    monkeypatch.setattr("sccp.bridge.eth.block_number", lambda url: 5)
+    with pytest.raises(EthBridgeError, match="no 'to' address"):
+        wait_for_receipt("http://anvil", "ab" * 32, 1, contract=CONTRACT)
+    with pytest.raises(EthBridgeError, match="no 'from' address"):
+        wait_for_receipt("http://anvil", "ab" * 32, 1, sender=CONTRACT)
+
+
+def test_the_key_file_must_be_private_and_hold_one_key(tmp_path: Path) -> None:
+    target = tmp_path / "eth.key"
+    target.write_text("46" * 32 + "\n", encoding="utf-8")
+    target.chmod(0o600)
+    assert read_private_key_file(target) == parse_private_key("46" * 32)
+    assert read_private_key_file(str(target)) == parse_private_key("46" * 32)
+
+    target.chmod(0o644)
+    with pytest.raises(EthBridgeError, match="chmod 600"):
+        read_private_key_file(target)
+
+    target.chmod(0o600)
+    target.write_text("not a key", encoding="utf-8")
+    with pytest.raises(EthBridgeError, match="32 bytes of hex"):
+        read_private_key_file(target)
+
+    with pytest.raises(EthBridgeError, match="cannot read Ethereum key file"):
+        read_private_key_file(tmp_path / "missing.key")
+
+
+def _signing_rpc(seen: dict[str, list[object]]) -> object:
+    """A JSON-RPC stand-in for the calls a locally signed transaction makes."""
+
+    def fake_rpc(url: str, method: str, params: list[object], **kwargs: object) -> object:
+        seen[method] = params
+        if method == "eth_chainId":
+            return "0x1"
+        if method == "eth_getTransactionCount":
+            return "0x7"
+        if method == "eth_gasPrice":
+            return hex(20 * 10**9)
+        if method == "eth_estimateGas":
+            return hex(50_000)
+        if method == "eth_sendRawTransaction":
+            raw = str(params[0])
+            return "0x" + keccak256(bytes.fromhex(raw[2:])).hex()
+        raise AssertionError(f"unexpected RPC {method}")
+
+    return fake_rpc
+
+
+def test_a_local_key_signs_an_eip155_transaction_and_skips_unlocked_accounts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    key = parse_private_key("46" * 32)
+    sender = eth_address(key)
+    seen: dict[str, list[object]] = {}
+    monkeypatch.setattr("sccp.bridge.eth._rpc", _signing_rpc(seen))
+
+    tx_hash = send_transaction(
+        "http://anvil",
+        sender=sender,
+        contract=CONTRACT,
+        data=encode_refund("ab" * 32),
+        private_key=key,
+    )
+
+    expected = sign_legacy(
+        LegacyTransaction(
+            chain_id=1,
+            nonce=7,
+            gas_price=20 * 10**9,
+            gas=60_000,
+            to=CONTRACT,
+            value=0,
+            data=bytes.fromhex(encode_refund("ab" * 32)[2:]),
+        ),
+        key,
+    )
+    assert seen["eth_sendRawTransaction"] == [expected.raw]
+    assert "eth_sendTransaction" not in seen
+    assert seen["eth_getTransactionCount"] == [sender, "pending"]
+    assert seen["eth_estimateGas"] == [
+        {"from": sender, "to": CONTRACT, "data": encode_refund("ab" * 32), "value": "0x0"}
+    ]
+    assert tx_hash == expected.hash
+
+
+def test_local_signing_refuses_a_key_that_does_not_match_the_sender(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: dict[str, list[object]] = {}
+    monkeypatch.setattr("sccp.bridge.eth._rpc", _signing_rpc(seen))
+    with pytest.raises(EthBridgeError, match="key file controls 0x9d8a"):
+        send_transaction(
+            "http://anvil",
+            sender=CONTRACT,
+            contract=CONTRACT,
+            data="0x",
+            private_key=parse_private_key("46" * 32),
+        )
+    assert "eth_sendRawTransaction" not in seen
+
+
+def test_local_signing_refuses_a_hash_the_signer_did_not_produce(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    key = parse_private_key("46" * 32)
+
+    def lying_rpc(url: str, method: str, params: list[object], **kwargs: object) -> object:
+        if method == "eth_sendRawTransaction":
+            return "0x" + "7e" * 32
+        return _signing_rpc({})(url, method, params, **kwargs)
+
+    monkeypatch.setattr("sccp.bridge.eth._rpc", lying_rpc)
+    with pytest.raises(EthBridgeError, match="accepted a different transaction"):
+        send_transaction(
+            "http://anvil",
+            sender=eth_address(key),
+            contract=CONTRACT,
+            data="0x",
+            private_key=key,
+        )
+
+
+def test_local_signing_needs_a_hash_back(monkeypatch: pytest.MonkeyPatch) -> None:
+    key = parse_private_key("46" * 32)
+
+    def silent_rpc(url: str, method: str, params: list[object], **kwargs: object) -> object:
+        if method == "eth_sendRawTransaction":
+            return None
+        return _signing_rpc({})(url, method, params, **kwargs)
+
+    monkeypatch.setattr("sccp.bridge.eth._rpc", silent_rpc)
+    with pytest.raises(EthBridgeError, match="eth_sendRawTransaction returned no transaction"):
+        send_transaction(
+            "http://anvil",
+            sender=eth_address(key),
+            contract=CONTRACT,
+            data="0x",
+            private_key=key,
+        )

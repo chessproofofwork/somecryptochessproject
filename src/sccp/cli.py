@@ -35,16 +35,20 @@ from sccp.bridge import (
     OrderError,
     bridge_environment,
     sccp_timelock_height,
+    sign_cancel,
     sign_order,
     sign_take,
 )
 from sccp.bridge.eth import (
     assert_environment,
+    check_eth_timelock,
     claim_eth,
     get_lock,
     lock_eth,
+    read_private_key_file,
     refund_eth,
 )
+from sccp.bridge.evm import eth_address as derive_eth_address
 from sccp.chain import dex
 from sccp.chain.genesis import faucet_keypair
 from sccp.chain.state import HtlcRecord, reveal_deadline_tip
@@ -88,6 +92,7 @@ from sccp.miner.epoch_follower import EpochFollower, _token_variants
 from sccp.miner.heartbeat import Heartbeat
 from sccp.miner.matchmaker import Matchmaker
 from sccp.miner.matchmaker import create_app as create_matchmaker_app
+from sccp.node.abuse import forwarded_allow_ips, trust_proxy_enabled
 from sccp.node.app import create_app as create_node_app
 from sccp.node.app import web_dist_root
 from sccp.node.miner import NodeMiner, proof_summary
@@ -576,6 +581,14 @@ def _document_int(document: Mapping[str, object], key: str) -> int:
     return value
 
 
+def _document_number(document: Mapping[str, object], key: str) -> float:
+    """Read a number field from a node document (an integer is a number)."""
+    value = document.get(key)
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        _fail(f"the node document has no {key!r} number")
+    return float(value)
+
+
 def _wallet_for(ctx: typer.Context, key: Path, network: str | None) -> Wallet:
     """Read a keyfile's header, check its network and unlock it."""
     header = _run(lambda: read_header(key))
@@ -701,6 +714,26 @@ def _eth_endpoint(
     )
     assert_environment(environment, url=resolved_rpc)
     return environment, resolved_rpc, resolved_contract, resolved_confirmations
+
+
+def _eth_signer(key_file: Path | None, sender: str | None) -> tuple[int | None, str]:
+    """Resolve who pays for an ETH transaction and return ``(private_key, address)``.
+
+    ``--eth-key-file`` signs locally, so the RPC never needs an unlocked
+    account; the address then comes from the key, and a ``--from`` that names
+    anything else is refused rather than silently ignored. Without a key file
+    the endpoint signs from an account it has unlocked, and ``--from`` is
+    required because the CLI cannot know which one that is.
+    """
+    if key_file is None:
+        if sender is None:
+            _fail("pass --from (an unlocked RPC account) or --eth-key-file", code=2)
+        return None, sender
+    private_key = _run(lambda: read_private_key_file(key_file))
+    derived = derive_eth_address(private_key)
+    if sender is not None and sender.lower() != derived:
+        _fail(f"{key_file} controls {derived}, not --from {sender}", code=2)
+    return private_key, derived
 
 
 def _transaction_summary(tx: Transaction, receipt: Mapping[str, object]) -> dict[str, object]:
@@ -1493,6 +1526,53 @@ def node_run(
             help="Serve the built explorer (src/web/dist) at / next to the JSON API.",
         ),
     ] = False,
+    mempool_bytes: Annotated[
+        int | None,
+        typer.Option(
+            "--mempool-bytes",
+            help=(
+                "Cap the canonical size of pending transactions (0 means unbounded, "
+                "default keeps the built-in 16 MiB)."
+            ),
+        ),
+    ] = None,
+    proof_bytes: Annotated[
+        int | None,
+        typer.Option(
+            "--max-proof-bytes",
+            help=(
+                "Cap the canonical size of pending proofs (0 means unbounded, default "
+                "keeps the built-in 16 MiB)."
+            ),
+        ),
+    ] = None,
+    max_pending_per_sender: Annotated[
+        int | None,
+        typer.Option(
+            "--max-pending-per-sender",
+            help="How many transactions one sender may keep pending (default 128).",
+        ),
+    ] = None,
+    fee_per_byte: Annotated[
+        int | None,
+        typer.Option(
+            "--fee-per-byte",
+            help=(
+                "Refuse transactions paying less than this per canonical byte, on top "
+                "of the consensus minimum (default 0)."
+            ),
+        ),
+    ] = None,
+    trust_proxy: Annotated[
+        bool | None,
+        typer.Option(
+            "--trust-proxy/--no-trust-proxy",
+            help=(
+                "Believe X-Forwarded-For from the reverse proxy in front of this node, "
+                "for per-client limits (default: SCCP_TRUST_PROXY, else off)."
+            ),
+        ),
+    ] = None,
 ) -> None:
     """Serve the node API over HTTP, replaying the chain in ``--data-dir``."""
     params = _resolve_network(ctx, network)
@@ -1500,6 +1580,14 @@ def node_run(
         _fail("--peer-poll-seconds cannot be negative", code=2)
     if peer_poll_seconds > 0 and not peer:
         _fail("--peer-poll-seconds needs --peer", code=2)
+    if mempool_bytes is not None and mempool_bytes < 0:
+        _fail("--mempool-bytes cannot be negative", code=2)
+    if proof_bytes is not None and proof_bytes < 0:
+        _fail("--max-proof-bytes cannot be negative", code=2)
+    if max_pending_per_sender is not None and max_pending_per_sender < 0:
+        _fail("--max-pending-per-sender cannot be negative", code=2)
+    if fee_per_byte is not None and fee_per_byte < 0:
+        _fail("--fee-per-byte cannot be negative", code=2)
     if mine:
         if miner_address is None:
             _fail("--mine needs --miner-address", code=2)
@@ -1535,7 +1623,23 @@ def node_run(
     try:
         if no_faucet:
             service.faucet = None
+        if mempool_bytes is not None:
+            service.mempool.max_bytes = mempool_bytes
+        if proof_bytes is not None:
+            service.mempool.max_proof_bytes = proof_bytes
+        if max_pending_per_sender is not None:
+            service.mempool.max_per_sender = max_pending_per_sender
+        if fee_per_byte is not None:
+            service.mempool.fee_per_byte = fee_per_byte
         _run(service.check_startup)
+        for url in peer or ():
+            # An operator-named peer is trusted: it may live at a private address,
+            # it is never aged out, and it is the only kind of peer gossip is
+            # relayed to. A URL learned from gossip is never dialled.
+            try:
+                service.add_peer(url, trusted=True)
+            except SccpError as exc:
+                _fail(f"--peer {url}: {exc}", code=2)
         reports = sync_peers(service, tuple(peer or ()))
         status = service.status()
         synced = {report.peer for report in reports}
@@ -1607,7 +1711,19 @@ def node_run(
 
         import uvicorn
 
-        uvicorn.run(create_node_app(service, web_root=web_root), host=host, port=port)
+        # The proxy headers are an explicit decision, not a default: without
+        # --trust-proxy the client address is the socket's peer, which is what
+        # the write guard and the faucet key on. With it, uvicorn rewrites
+        # request.client from X-Forwarded-For, and only for a connection from a
+        # trusted proxy -- so a direct caller cannot pick its own bucket.
+        believe_proxy = trust_proxy_enabled() if trust_proxy is None else trust_proxy
+        uvicorn.run(
+            create_node_app(service, web_root=web_root),
+            host=host,
+            port=port,
+            proxy_headers=believe_proxy,
+            forwarded_allow_ips=",".join(forwarded_allow_ips()),
+        )
     finally:
         if stop is not None:
             stop.set()
@@ -1618,6 +1734,34 @@ def node_run(
         if peer_thread is not None:
             peer_thread.join(timeout=5)
         service.close()
+
+
+@node_app.command("policy")
+def node_policy(
+    ctx: typer.Context,
+    node: Annotated[str | None, typer.Option("--node", help="Node to ask.")] = None,
+) -> None:
+    """Print this node's admission policy, which is not consensus.
+
+    ``sccp params`` prints the network's consensus constants; these numbers are
+    one node's choices about what to hold and how fast to accept it. Reading them
+    first is how a wallet sizes a transaction or a proof instead of learning the
+    bound from a ``413`` or a ``429``.
+    """
+    document = _node_document(node, "/v1/policy")
+    if _options(ctx).json_output:
+        _echo_json(document)
+        return
+    rate = _document_number(document, "write_rate_per_second")
+    typer.echo(f"network:             {_document_text(document, 'network')}")
+    typer.echo(f"consensus min fee:   {_document_int(document, 'min_fee')}")
+    typer.echo(f"fee per byte:        {_document_int(document, 'fee_per_byte')}")
+    typer.echo(f"mempool bytes:       {_document_int(document, 'max_mempool_bytes')}")
+    typer.echo(f"proof bytes:         {_document_int(document, 'max_proof_bytes')}")
+    typer.echo(f"pending per sender:  {_document_int(document, 'max_pending_per_sender')}")
+    typer.echo(f"largest body:        {_document_int(document, 'max_request_bytes')} bytes")
+    typer.echo(f"writes per second:   {rate:g}")
+    typer.echo(f"write burst:         {_document_int(document, 'write_burst')}")
 
 
 @witness_app.command("run")
@@ -3156,7 +3300,14 @@ def bridge_take(
     eth_address: Annotated[str, typer.Option("--eth-address", help="Taker's Ethereum address.")],
     hashlock: Annotated[str, typer.Option("--hashlock", help="SHA-256 of the shared preimage.")],
     eth_timelock: Annotated[
-        int, typer.Option("--eth-timelock", help="ETH unlock time, Unix seconds.")
+        int,
+        typer.Option(
+            "--eth-timelock",
+            help=(
+                "ETH unlock time, Unix seconds. Must be in the future and at most "
+                "seven days away: EthHtlc, the order book and this command all cap it."
+            ),
+        ),
     ],
     eth_tx_hash: Annotated[str, typer.Option("--eth-tx-hash", help="The lock transaction hash.")],
     sccp_timelock: Annotated[
@@ -3172,6 +3323,15 @@ def bridge_take(
 ) -> None:
     """Publish the take after locking the ETH leg."""
     params = _resolve_network(ctx, network)
+    # The node refuses a take whose ETH leg is past the cap, and there is nothing
+    # to sign in that case: check first, as `bridge eth-lock` does, so a lock made
+    # from a stale plan fails before a document is built. The node re-checks the
+    # same bound, because a lock near the ceiling can cross it while the taker
+    # waits for confirmations.
+    try:
+        check_eth_timelock(eth_timelock, int(time.time()))
+    except SccpError as exc:
+        _fail(str(exc))
     wallet = _wallet_for(ctx, key, network)
     detail = _node_document(node, f"/v1/orders/{order_id}")
     order = detail.get("order")
@@ -3211,6 +3371,41 @@ def bridge_take(
         return
     typer.echo(f"published take {_document_text(accepted, 'take_id')}")
     typer.echo(f"  SCCP timelock height {sccp_timelock}; ETH timelock {eth_timelock}")
+
+
+@bridge_app.command("cancel")
+def bridge_cancel(
+    ctx: typer.Context,
+    key: Annotated[Path, typer.Option("--key", help="Maker's SCCP keyfile.")],
+    order: Annotated[str, typer.Option("--order-id", help="Order to withdraw.")],
+    node: Annotated[
+        str | None, typer.Option("--node", help="Node that accepts the cancel.")
+    ] = None,
+    network: Annotated[str | None, typer.Option("--network", help="Require this network.")] = None,
+) -> None:
+    """Withdraw an untaken order with the maker's own signature.
+
+    The node needs no operator credential: a cancel is signed by the same hybrid
+    key that signed the order. A taken order cannot be withdrawn, because the
+    taker's ETH is locked against it; that swap runs to its claim or timelock.
+    """
+    params = _resolve_network(ctx, network)
+    wallet = _wallet_for(ctx, key, network)
+    detail = _node_document(node, f"/v1/orders/{order}")
+    open_order = detail.get("order")
+    if not isinstance(open_order, Mapping):
+        _fail(f"order {order} is not open")
+    if open_order.get("maker_sccp") != wallet.address:
+        _fail(f"{wallet.address} is not the maker of order {order}")
+    cancel = _run(lambda: sign_cancel(wallet.signer, params, order=order))
+    accepted = _node_document(node, f"/v1/orders/{order}/cancels", cancel.model_dump(mode="json"))
+    if _options(ctx).json_output:
+        _echo_json({**accepted, "cancel": cancel.model_dump(mode="json")})
+        return
+    if accepted.get("removed") is True:
+        typer.echo(f"withdrew order {order}")
+    else:
+        typer.echo(f"order {order} was already gone; nothing to withdraw")
 
 
 @bridge_app.command("htlc")
@@ -3352,15 +3547,20 @@ def bridge_refund(
 @bridge_app.command("eth-lock")
 def bridge_eth_lock(
     ctx: typer.Context,
-    sender: Annotated[
-        str, typer.Option("--from", help="Unlocked Ethereum account that locks ETH.")
-    ],
     hashlock: Annotated[str, typer.Option("--hashlock", help="SHA-256 of the shared preimage.")],
     timelock: Annotated[int, typer.Option("--timelock", help="ETH unlock time, Unix seconds.")],
     beneficiary: Annotated[
         str, typer.Option("--beneficiary", help="Maker's Ethereum address that may claim.")
     ],
     value_wei: Annotated[int, typer.Option("--value-wei", help="ETH to lock, in wei.")],
+    sender: Annotated[
+        str | None,
+        typer.Option("--from", help="Unlocked RPC account that locks ETH (not needed with a key)."),
+    ] = None,
+    key_file: Annotated[
+        Path | None,
+        typer.Option("--eth-key-file", help="Mode-600 file holding the depositor's private key."),
+    ] = None,
     rpc_url: Annotated[
         str | None, typer.Option("--rpc-url", help="Override the bridge RPC.")
     ] = None,
@@ -3377,11 +3577,13 @@ def bridge_eth_lock(
 ) -> None:
     """Lock ETH through the node's configured EthHtlc contract.
 
-    The JSON-RPC node must have ``--from`` unlocked. That is the default on
-    Anvil; on a production network use the Bridge page and an EIP-1193 wallet.
+    Pass ``--eth-key-file`` to sign the transaction here; otherwise the JSON-RPC
+    node must have ``--from`` unlocked, which is the default on Anvil. A
+    production network needs no browser wallet either way.
     """
     if value_wei <= 0:
         _fail("--value-wei must be positive", code=2)
+    private_key, depositor = _eth_signer(key_file, sender)
     _, rpc, address, depth = _eth_endpoint(
         ctx,
         node=node,
@@ -3394,12 +3596,14 @@ def bridge_eth_lock(
         lambda: lock_eth(
             rpc,
             address,
-            sender=sender,
+            sender=depositor,
             hashlock=hashlock,
             timelock=timelock,
             beneficiary=beneficiary,
             value=value_wei,
             confirmations=depth,
+            private_key=private_key,
+            now=int(time.time()),
         )
     )
     payload = {"tx_hash": tx_hash, "lock_id": lock_id, "value_wei": value_wei}
@@ -3414,9 +3618,15 @@ def bridge_eth_lock(
 @bridge_app.command("eth-claim")
 def bridge_eth_claim(
     ctx: typer.Context,
-    sender: Annotated[str, typer.Option("--from", help="Unlocked maker account that claims.")],
     lock_id: Annotated[str, typer.Option("--lock-id", help="Ethereum lock id.")],
     preimage: Annotated[str, typer.Option("--preimage", help="Revealed 32-byte secret.")],
+    sender: Annotated[
+        str | None, typer.Option("--from", help="Unlocked RPC account that claims.")
+    ] = None,
+    key_file: Annotated[
+        Path | None,
+        typer.Option("--eth-key-file", help="Mode-600 file holding the claimant's private key."),
+    ] = None,
     rpc_url: Annotated[
         str | None, typer.Option("--rpc-url", help="Override the bridge RPC.")
     ] = None,
@@ -3432,6 +3642,7 @@ def bridge_eth_claim(
     network: Annotated[str | None, typer.Option("--network", help="Require this network.")] = None,
 ) -> None:
     """Claim the ETH leg with the preimage the ZQWX claim revealed."""
+    private_key, claimant = _eth_signer(key_file, sender)
     _, rpc, address, depth = _eth_endpoint(
         ctx,
         node=node,
@@ -3444,10 +3655,11 @@ def bridge_eth_claim(
         lambda: claim_eth(
             rpc,
             address,
-            sender=sender,
+            sender=claimant,
             lock_id=lock_id,
             preimage=preimage,
             confirmations=depth,
+            private_key=private_key,
         )
     )
     if _options(ctx).json_output:
@@ -3460,8 +3672,14 @@ def bridge_eth_claim(
 @bridge_app.command("eth-refund")
 def bridge_eth_refund(
     ctx: typer.Context,
-    sender: Annotated[str, typer.Option("--from", help="Unlocked depositor account.")],
     lock_id: Annotated[str, typer.Option("--lock-id", help="Ethereum lock id.")],
+    sender: Annotated[
+        str | None, typer.Option("--from", help="Unlocked RPC account that refunds.")
+    ] = None,
+    key_file: Annotated[
+        Path | None,
+        typer.Option("--eth-key-file", help="Mode-600 file holding the depositor's private key."),
+    ] = None,
     rpc_url: Annotated[
         str | None, typer.Option("--rpc-url", help="Override the bridge RPC.")
     ] = None,
@@ -3477,6 +3695,7 @@ def bridge_eth_refund(
     network: Annotated[str | None, typer.Option("--network", help="Require this network.")] = None,
 ) -> None:
     """Refund an expired ETH lock to the account that deposited it."""
+    private_key, depositor = _eth_signer(key_file, sender)
     _, rpc, address, depth = _eth_endpoint(
         ctx,
         node=node,
@@ -3489,9 +3708,10 @@ def bridge_eth_refund(
         lambda: refund_eth(
             rpc,
             address,
-            sender=sender,
+            sender=depositor,
             lock_id=lock_id,
             confirmations=depth,
+            private_key=private_key,
         )
     )
     if _options(ctx).json_output:

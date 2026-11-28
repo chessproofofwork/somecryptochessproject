@@ -709,13 +709,25 @@ cast call "$SCCP_ETH_HTLC_CONTRACT" \
   --rpc-url "$SEPOLIA_RPC_URL"
 ```
 
-### Why `bridge eth-lock` and `bridge eth-claim` are not the testnet path
+### Signing ETH transactions: local key or unlocked account
 
-Those two CLI commands send from an account the JSON-RPC node has **unlocked**.
-That is exactly how Anvil works on devnet. A Sepolia provider does not hold
-private keys, so the supported public-testnet path is the Bridge page and
-MetaMask. For automation, sign locally with a dedicated test key and submit with
-`cast send`; never unlock a funded account on a shared RPC.
+`bridge eth-lock`, `bridge eth-claim` and `bridge eth-refund` need a sender. Two
+ways to give them one:
+
+- `--eth-key-file ~/.config/sccp/sepolia-test.key` signs the transaction **in the
+  CLI** and sends the raw bytes with `eth_sendRawTransaction`. The file holds one
+  32-byte hex private key, must be mode `600`, and the address is derived from it,
+  so `--from` is optional and, if given, must match. This is the supported path
+  for any real network: the RPC only broadcasts, it never holds the key and never
+  unlocks an account.
+- `--from 0x...` with no key file sends `eth_sendTransaction` and relies on the
+  JSON-RPC node having that account unlocked. That is how Anvil works on devnet,
+  and it is the only way to use a node-managed account.
+
+A Sepolia provider does not hold private keys, so `--from` alone will fail there;
+use `--eth-key-file`, or the Bridge page and MetaMask. For automation, the key
+file is the same dedicated test key `cast send` would use. Never unlock a funded
+account on a shared RPC.
 
 The order book is off-consensus and in the node's memory. A node restart drops
 the book (orders can be re-posted), but a taken swap's SCCP HTLC remains in

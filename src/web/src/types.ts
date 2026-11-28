@@ -555,6 +555,44 @@ export interface TakeAccepted {
   accepted: boolean;
 }
 
+/** A maker's signed withdrawal; the maker's hybrid key is the authority. */
+export interface CancelView {
+  network: string;
+  order_id: string;
+  maker_sccp: string;
+  public_key: string;
+  signature: string;
+}
+
+/** `POST /v1/orders/{order_id}/cancels`: whether this node still held the order. */
+export interface OrderCancelled {
+  network: string;
+  order_id: string;
+  /** `false` when the order was already gone; the cancel is still a success. */
+  removed: boolean;
+}
+
+/** `GET /v1/policy`: this node's admission policy, which is not consensus. */
+export interface NodePolicy {
+  network: string;
+  /** The consensus minimum fee, from `/v1/params`. */
+  min_fee: number;
+  /** This node's own floor per canonical byte; 0 means only `min_fee` applies. */
+  fee_per_byte: number;
+  /** Cap on pending transactions in canonical bytes; 0 means unbounded. */
+  max_mempool_bytes: number;
+  /** Cap on pending proofs in canonical bytes; 0 means unbounded. */
+  max_proof_bytes: number;
+  /** How many transactions one sender may keep pending; 0 means unbounded. */
+  max_pending_per_sender: number;
+  /** Largest request body any route accepts. */
+  max_request_bytes: number;
+  /** Sustained writes per second per client on the expensive routes. */
+  write_rate_per_second: number;
+  /** Writes one client may make back-to-back before the rate applies. */
+  write_burst: number;
+}
+
 /** One constant-product liquidity pool (`GET /v1/pools`). */
 export interface PoolView {
   pool_id: string;

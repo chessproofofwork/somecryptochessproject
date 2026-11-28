@@ -7,9 +7,9 @@ from typing import Any
 import pytest
 
 from sccp.chain.genesis import faucet_keypair
-from sccp.chain.mempool import Mempool
+from sccp.chain.mempool import Mempool, proof_size
 from sccp.chain.state import epoch_end_height
-from sccp.chain.tx import txid
+from sccp.chain.tx import tx_size, txid
 from sccp.crypto.address import encode_address
 from sccp.errors import MempoolError
 from sccp.wallet.service import WalletService
@@ -388,3 +388,143 @@ def test_a_payload_mutated_into_an_unencodable_value_is_dropped(
     assert len(selecting) == 0
     resetting.reset(chain.state)
     assert len(resetting) == 0
+
+
+# --- node policy: the pool is bounded ---------------------------------------
+
+
+def test_the_byte_cap_refuses_a_transaction_the_pool_cannot_hold(
+    devnet_chain: Any, protocol_accounts: Any
+) -> None:
+    chain = devnet_chain
+    first = _transfer(chain, protocol_accounts["alice"].address)
+    faucet = faucet_keypair("devnet")
+    pool = Mempool(
+        params=chain.params,
+        tip_state=chain.state,
+        book=chain.book,
+        max_bytes=tx_size(first),
+    )
+    pool.add_transaction(first)
+    assert pool.transaction_bytes == tx_size(first)
+    # The pending transaction has the same sender, and a sender's queue is never
+    # split: evicting it would orphan the new one's nonce, so the pool refuses.
+    second = WalletService(chain.params, pool.projection).build_transfer(
+        faucet, protocol_accounts["bob"].address, 1 * COINS
+    )
+    with pytest.raises(MempoolError, match="mempool is full"):
+        pool.add_transaction(second)
+    assert len(pool) == 1
+
+
+def test_pool_pressure_evicts_the_cheapest_whole_queue_and_then_stops(live_chain: Any) -> None:
+    """A sender queueing cheap transactions must not cost more than its own queue.
+
+    Eviction is by fee per byte and a victim's whole queue goes, because dropping
+    one of a sender's transactions would orphan the rest on its nonce. The pass
+    also has to stop as soon as the newcomer fits: evicting a sender that was not
+    needed would let a flood of cheap transactions push better-paying ones out.
+    """
+    chain = live_chain.chain
+    params = chain.params
+    faucet = faucet_keypair("devnet")
+    alice = live_chain.accounts["alice"]
+    bob = live_chain.accounts["bob"]
+    to = live_chain.accounts["carol"].address
+
+    def build(pool: Mempool, keypair: Any, fee: int) -> Any:
+        return WalletService(params, pool.projection).build_transfer(
+            keypair, to, 1 * COINS, fee=fee
+        )
+
+    # Build and size the three queues in a scratch pool: the cheap one holds two
+    # chained transactions, the other two hold one each at a higher fee.
+    probe = Mempool(params=params, tip_state=chain.state, book=chain.book)
+    cheap_one = build(probe, faucet, params.min_fee)
+    probe.add_transaction(cheap_one)
+    cheap_two = build(probe, faucet, params.min_fee)
+    probe.add_transaction(cheap_two)
+    middle = build(probe, alice.keypair, params.min_fee * 4)
+    probe.add_transaction(middle)
+    rich = build(probe, bob.keypair, params.min_fee * 8)
+
+    cap = tx_size(cheap_one) + tx_size(cheap_two) + tx_size(middle)
+    pool = Mempool(params=params, tip_state=chain.state, book=chain.book, max_bytes=cap)
+    for tx in (cheap_one, cheap_two, middle):
+        pool.add_transaction(tx)
+    assert pool.transaction_bytes == cap
+
+    pool.add_transaction(rich)
+    assert txid(rich) in pool.transactions
+    # The two cheap transactions left together, so no orphaned nonce remains,
+    # and the mid-fee sender was kept because the pool already fit.
+    assert sorted(entry.tx.sender for entry in pool.transactions.values()) == sorted(
+        [alice.address, bob.address]
+    )
+
+
+def test_a_zero_byte_cap_means_unbounded(devnet_chain: Any, protocol_accounts: Any) -> None:
+    chain = devnet_chain
+    pool = Mempool(params=chain.params, tip_state=chain.state, book=chain.book, max_bytes=0)
+    pool.add_transaction(_transfer(chain, protocol_accounts["alice"].address))
+    assert pool.transaction_bytes > 0
+
+
+def test_one_sender_cannot_keep_more_than_its_share_pending(
+    devnet_chain: Any, protocol_accounts: Any
+) -> None:
+    chain = devnet_chain
+    faucet = faucet_keypair("devnet")
+    pool = Mempool(params=chain.params, tip_state=chain.state, book=chain.book, max_per_sender=1)
+    pool.add_transaction(_transfer(chain, protocol_accounts["alice"].address))
+    queued = WalletService(chain.params, pool.projection).build_transfer(
+        faucet, protocol_accounts["bob"].address, 1 * COINS
+    )
+    with pytest.raises(MempoolError, match="already has 1 transactions pending"):
+        pool.add_transaction(queued)
+    assert len(pool) == 1
+
+
+def test_the_node_fee_floor_is_above_the_consensus_minimum(
+    devnet_chain: Any, protocol_accounts: Any
+) -> None:
+    chain = devnet_chain
+    tx = _transfer(chain, protocol_accounts["alice"].address, fee=chain.params.min_fee)
+    pool = Mempool(
+        params=chain.params,
+        tip_state=chain.state,
+        book=chain.book,
+        fee_per_byte=chain.params.min_fee,
+    )
+    with pytest.raises(MempoolError, match="below this node's policy"):
+        pool.add_transaction(tx)
+    assert len(pool) == 0
+    generous = Mempool(params=chain.params, tip_state=chain.state, book=chain.book, fee_per_byte=0)
+    assert generous.add_transaction(tx) == txid(tx)
+
+
+def test_the_proof_pool_is_bounded_and_accounts_for_removals(
+    live_chain: Any, chain_match: Any
+) -> None:
+    chain = live_chain.chain
+    proof = chain_match(chain, epoch=3).proof
+    size = proof_size(proof)
+    assert size > 0
+    pool = Mempool(
+        params=chain.params,
+        tip_state=chain.state,
+        book=chain.book,
+        max_proof_bytes=size - 1,
+    )
+    with pytest.raises(MempoolError, match="proof pool is full"):
+        pool.add_proof(proof)
+    roomy = Mempool(
+        params=chain.params, tip_state=chain.state, book=chain.book, max_proof_bytes=size
+    )
+    roomy.add_proof(proof)
+    assert roomy.proof_bytes == size
+    roomy.remove_proof(proof.proof_id)
+    assert roomy.proof_bytes == 0
+    roomy.add_proof(proof)
+    roomy.reset(chain.state.copy())
+    assert roomy.proof_bytes == sum(proof_size(item) for item in roomy.proofs.values())

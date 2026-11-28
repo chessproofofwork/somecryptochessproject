@@ -124,6 +124,7 @@ class Domain(StrEnum):
     MOVE = "sccp/v1/move"
     OPENING = "sccp/v1/opening"
     ORDER = "sccp/v1/order"
+    ORDER_CANCEL = "sccp/v1/order-cancel"
     PAIR = "sccp/v1/pair"
     POOL = "sccp/v1/pool"
     PROOF = "sccp/v1/proof"

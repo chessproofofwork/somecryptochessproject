@@ -1,17 +1,26 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  cancelId,
   hashlockOf,
   orderId,
   parseEthToWei,
   formatWei,
+  signBridgeCancel,
   signBridgeOrder,
   signBridgeTake,
   sccpTimelockHeight,
   takeId,
 } from "./bridge";
 import { fromHex } from "./canonical";
-import { LOCKED_TOPIC, encodeLock, lockIdFromReceipt, type EthReceipt } from "./eth";
+import {
+  LOCKED_TOPIC,
+  MAX_ETH_TIMELOCK,
+  checkEthTimelock,
+  encodeLock,
+  lockIdFromReceipt,
+  type EthReceipt,
+} from "./eth";
 import { hybridKeypairFromSeed, hybridVerify } from "./keys";
 
 const PREIMAGE = "11".repeat(32);
@@ -53,6 +62,26 @@ describe("bridge order vectors", () => {
       "ba1e30c43e2abc77a2e5d99f2d81059d54afa1e82162fca62bbb3c7d5822ce1f",
     );
     expect(hybridVerify(take.public_key, fromHex(takeId(take)), take.signature)).toBe(true);
+  });
+
+  it("matches the Python signer for a cancel", () => {
+    const keypair = hybridKeypairFromSeed(new Uint8Array(32).fill(1));
+    const cancel = signBridgeCancel(keypair, {
+      network: "devnet",
+      orderId: "f9077f6fd8c0b0c6a734d9573d129305a9d07473618e9f1a0a9b171001ba28ef",
+      makerSccp: "sccpt1q9ejahp48496x4zw7d6qsj020kq3l9tly9tgt5el4km824nnjpzmwddqavq",
+    });
+    expect(cancelId(cancel)).toBe(
+      "1ba32faee828ce399e9b443c49cc9659ece558d4a674db1ea496b67916e0c2ce",
+    );
+    expect(hybridVerify(cancel.public_key, fromHex(cancelId(cancel)), cancel.signature)).toBe(true);
+    expect(() =>
+      signBridgeCancel(keypair, {
+        network: "devnet",
+        orderId: "not-a-digest",
+        makerSccp: "sccpt1q9ejahp48496x4zw7d6qsj020kq3l9tly9tgt5el4km824nnjpzmwddqavq",
+      }),
+    ).toThrow("32-byte lowercase hex");
   });
 });
 
@@ -100,5 +129,27 @@ describe("EthHtlc calldata", () => {
       ],
     };
     expect(lockIdFromReceipt(receipt, contract)).toBe(id);
+  });
+});
+
+describe("ETH timelock bounds", () => {
+  const NOW = 1_700_000_000;
+
+  it("accepts a lock inside the week and refuses both edges", () => {
+    expect(() => checkEthTimelock(NOW + 3_600, NOW)).not.toThrow();
+    expect(() => checkEthTimelock(NOW + MAX_ETH_TIMELOCK, NOW)).not.toThrow();
+    expect(() => checkEthTimelock(NOW, NOW)).toThrow("not in the future");
+    expect(() => checkEthTimelock(NOW - 1, NOW)).toThrow("not in the future");
+    expect(() => checkEthTimelock(NOW + MAX_ETH_TIMELOCK + 1, NOW)).toThrow("more than");
+    expect(() => checkEthTimelock(Number.NaN, NOW)).toThrow("positive Unix time");
+  });
+
+  it("keeps the calldata encoder free of the clock", () => {
+    // `lockEth` applies the cap; `encodeLock` only encodes, which is what lets a
+    // vector name a fixed timestamp and still be comparable with the contract.
+    const contract = `0x${"12".repeat(20)}`;
+    expect(encodeLock(HASHLOCK, NOW + 10 * MAX_ETH_TIMELOCK, contract).length).toBe(
+      2 + 8 + 64 * 3,
+    );
   });
 });

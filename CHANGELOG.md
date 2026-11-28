@@ -5,6 +5,121 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
+## [0.42.0] - 2026-11-28
+
+The 2026-11-28 audit (`docs/audits/DEEPSEEK_AUDIT_11_28_26.md`) is remediated
+here: F-01 to F-09 and F-11 to F-13 each have a fix, and most are pinned by a test;
+F-10's one actionable note -- a lock with no timelock cap -- is capped in the
+contract as well as in the order book. F-10's other notes are informational and
+stay as written. None of this changes consensus: the hash domains, the transaction
+formats and the block rules are untouched, and the one new domain,
+`sccp/v1/order-cancel`, covers an off-consensus message.
+
+### Added
+
+- **A maker can withdraw an own order; nobody else can.** `POST
+  /v1/orders/{order_id}/cancels` takes a `Cancel` hybrid-signed over
+  `H("sccp/v1/order-cancel", {network, order_id, maker_sccp})`, so withdrawing
+  needs the order's own key and no operator credential. The route refuses a cancel
+  signed by anyone but the maker, one that names a different order than its URL,
+  and one for an order that already has a taker -- that taker's ETH is locked
+  against the order, so the swap must run to its claim or its timelock. A cancel
+  this node cannot apply is a success with `removed: false`, so a retry and a
+  relayed copy are idempotent. Cancels gossip as a new `cancel` kind; its object
+  id hashes the body digest *with* the signature, because an id derived from the
+  public body alone could be burnt by any relayer holding a garbage signature, and
+  the maker's real cancel would then be dropped as a duplicate.
+  `sccp bridge cancel --order-id` signs and posts one, and so does the explorer's
+  `#/bridge → Sell ZQWX → My orders → Withdraw order`, which signs with the
+  unlocked wallet's own key: withdrawing needs a terminal in neither client.
+- **Ethereum transactions can be signed locally.** `bridge/evm.py` adds
+  Keccak-256, secp256k1 ECDSA with deterministic nonces, RLP and the EIP-155
+  signing payload, so `sccp bridge eth-lock`, `eth-claim` and `eth-refund` accept
+  `--eth-key-file` (a file holding one 32-byte key, refused unless it is `0600`)
+  and submit the signed bytes with `eth_sendRawTransaction`. `--from` stays for an
+  unlocked node account, which is how Anvil works; beside a key file it is
+  optional and must match. No new dependency: the primitives are pinned to the
+  EIP-155 worked example, the contract's selectors and its `Locked` topic rather
+  than to themselves.
+- **Expensive writes are rate-limited per client, and bodies are capped.** A token
+  bucket (20 writes/s, burst 100) now guards `/v1/tx`, `/v1/proofs`, `/v1/blocks`,
+  `/v1/faucet`, `/v1/orders`, takes and cancels, and a pure-ASGI middleware
+  refuses an oversized body before a route parses it: 32 KiB for a transaction or
+  an order action, 4 KiB for a faucet request, 384 KiB for a proof, 2 MiB for a
+  block or a gossip batch. A node behind a proxy opts in with `sccp node run
+  --trust-proxy`, and only the rightmost `X-Forwarded-For` entry is read, and only
+  from `SCCP_FORWARDED_ALLOW_IPS`. `GET /v1/policy` publishes every limit, so a
+  wallet can read them instead of discovering them through a rejection.
+- **The mempool is bounded, priced and evicts by queue.** Pending transactions are
+  capped by bytes and per sender, pending proofs by bytes, and a transaction below
+  the node's own fee per canonical byte is refused even when it clears the
+  consensus minimum. Under pressure the pool ranks the other senders' queues once
+  and drops the cheapest *whole* queue: a sender's transactions are only valid in
+  nonce order, so evicting one of them would orphan the rest, and a flood of cheap
+  transactions now costs its sender its own queue and nothing more.
+- **A node's admission policy is readable from both clients.** `sccp node policy`
+  prints `GET /v1/policy` (the mempool and proof caps, the fee floor, the body cap
+  and the per-client write rate), and the explorer's dashboard shows the same
+  numbers, so a wallet can size a proof or a transaction instead of learning the
+  bound from a `413` or a `429`.
+- **The HTLC contract has a test suite.** `contracts/test/EthHtlc.t.sol` runs
+  against a pinned forge-std submodule and covers lock, claim, refund and the
+  timelock cap.
+
+
+### Changed
+
+- **Both clients check a bridge timelock the way the node does.** `sccp bridge
+  take` refuses an `--eth-timelock` that is not in the future or is more than
+  `MAX_ETH_TIMELOCK` (seven days) away before it asks the node anything, as
+  `sccp bridge eth-lock` already did, and its help now names the cap. The
+  explorer's `lockEth` calls a new `checkEthTimelock`, pinned against the same
+  boundaries, so a browser cannot sign a lock the contract would revert.
+  `--max-proof-bytes` joins `--mempool-bytes` on `sccp node run`, and the mempool
+  flag's help now says `0` means unbounded, which is what the pool does.
+- **A gossiped peer URL is a hint, never an instruction.** A `peer` envelope is
+  applied only from a sender whose key this node can verify; the URL must be
+  `http`/`https` with no credentials, query, fragment or private, loopback or
+  link-local literal, unless an operator named the peer; untrusted entries age out
+  first and are evicted before trusted ones; and a URL learned from gossip is
+  never a fanout target. The dedupe cache keeps one 4096-id bound per gossip kind
+  instead of one shared set, so a transaction flood cannot make a block or proof
+  id look new again.
+- **The deploy stack enforces the same limits at nginx.** The explorer's
+  `nginx.conf` gains `limit_req`/`limit_conn` on the node's write routes,
+  `client_max_body_size 2m`, and a loopback `real_ip` setup so the node sees the
+  visitor's address; the Compose node sets `SCCP_TRUST_PROXY` with loopback
+  `SCCP_FORWARDED_ALLOW_IPS`, so a direct caller on :8645 still cannot choose its
+  own bucket. `docs/setup/EXPLORER_DEPLOYMENT.md` documents the pairing.
+
+### Fixed
+
+- **The browser port knew one hash domain fewer than the node.** `canonical.ts`
+  was missing `sccp/v1/asset`, so a browser that had to hash an asset id refused a
+  domain the node accepts. A test now compares the TypeScript registry with
+  `sccp.serialization.Domain` in both directions.
+
+### Security
+
+- **Neither leg of a swap can be locked for years.** `EthHtlc.lock` rejects a
+  timelock more than `MAX_TIMELOCK` (7 days) away, and `verify_take` applies the
+  same week to the ETH leg of a take, so a taker can no longer name a ten-year
+  lock to strand a maker or kill an order through `take_for`.
+- **Transcripts and the relay store are private to the service account.** Both
+  writers create their temporary file `0600` inside a `0700` directory and rename
+  it into place (`protocol/transcript.py`, `miner/matchmaker.py`), so another
+  local user cannot rewrite a signed game between the read that validated it and
+  the replay that pays for it.
+- **A receipt is checked against what the endpoint itself reports.**
+  `bridge/eth.py` refuses a receipt whose transaction hash, `to`, `from` or status
+  disagrees with the request and a block ahead of the endpoint's own tip, and
+  counts confirmations from that tip -- an endpoint that invents a receipt must
+  not produce a bridge proof of payment.
+- **The audit itself is checked in.** `docs/audits/DEEPSEEK_AUDIT_11_28_26.md`
+  records the review, and `docs/design/THREAT_MODEL.md` gained rows for the
+  timelock cap, order withdrawal, peer-URL handling and mempool pressure, each
+  naming the test that pins it.
+
 ## [0.41.0] - 2026-11-28
 
 ### Added

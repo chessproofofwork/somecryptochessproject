@@ -16,6 +16,7 @@ export type Json = null | boolean | number | bigint | string | Json[] | { [key: 
 /** Hash domains from `sccp.serialization.Domain` (docs/design/PROTOCOL.md section 1). */
 export const DOMAINS = {
   ADDRESS: "sccp/v1/address",
+  ASSET: "sccp/v1/asset",
   BEACON: "sccp/v1/beacon",
   BEACON_COMMIT: "sccp/v1/beacon-commit",
   BLOCK: "sccp/v1/block",
@@ -30,6 +31,7 @@ export const DOMAINS = {
   MOVE: "sccp/v1/move",
   OPENING: "sccp/v1/opening",
   ORDER: "sccp/v1/order",
+  ORDER_CANCEL: "sccp/v1/order-cancel",
   PAIR: "sccp/v1/pair",
   POOL: "sccp/v1/pool",
   PROOF: "sccp/v1/proof",

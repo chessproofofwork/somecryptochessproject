@@ -2,13 +2,14 @@ import { useState, type ReactNode } from "react";
 import { View } from "react-native";
 import { Button, HelperText, Text, TextInput } from "react-native-paper";
 
-import { fetchHtlcs, fetchOrder, submitOrder } from "../../api";
+import { fetchHtlcs, fetchOrder, submitCancel, submitOrder } from "../../api";
 import { EmptyState, KeyValue, Section, StatusPill } from "../../components/Chrome";
 import { useNotice } from "../../components/Notices";
 import {
   formatWei,
   orderPrice,
   parseEthToWei,
+  signBridgeCancel,
   signBridgeOrder,
 } from "../../lib/bridge";
 import {
@@ -136,7 +137,8 @@ export function SellPanel(context: BridgeContext): ReactNode {
         <HelperText type="info" visible>
           The order is whole-order and signed with the wallet's hybrid key. Your ETH address is bound
           into the signature, so nobody can redirect the ETH leg. Nothing is escrowed until a taker
-          locks ETH and you verify that lock.
+          locks ETH and you verify that lock. An untaken order can be withdrawn from My orders; once
+          taken, it runs to its claim or its timelock.
         </HelperText>
         {error !== null && (
           <HelperText type="error" visible>
@@ -171,6 +173,7 @@ function MakerOrder({ context, orderId }: { context: BridgeContext; orderId: str
   const [error, setError] = useState<Error | null>(null);
   const [ethLockId, setEthLockId] = useState<string | null>(null);
   const [claimSent, setClaimSent] = useState(false);
+  const [withdrawn, setWithdrawn] = useState(false);
   const detail = useResource((signal) => fetchOrder(orderId, signal), [orderId], { pollMs: 5000 });
   const order: OrderView | undefined = detail.data?.order;
   const take = detail.data?.take ?? null;
@@ -191,7 +194,12 @@ function MakerOrder({ context, orderId }: { context: BridgeContext; orderId: str
   if (detail.error !== undefined) {
     return (
       <View style={styles.block}>
-        <Text variant="bodyMedium">Order {shortHash(orderId, 8)} is no longer available.</Text>
+        <Text variant="bodyMedium">
+          Order {shortHash(orderId, 8)}{" "}
+          {withdrawn
+            ? "was withdrawn."
+            : "is no longer open: it expired, was filled, or was withdrawn."}
+        </Text>
       </View>
     );
   }
@@ -218,6 +226,22 @@ function MakerOrder({ context, orderId }: { context: BridgeContext; orderId: str
     });
     setEthLockId(id);
     return id;
+  };
+
+  const withdraw = async (): Promise<void> => {
+    setBusy(true);
+    setError(null);
+    try {
+      const signed = signBridgeCancel(keypair, { network, orderId, makerSccp: address });
+      const accepted = await submitCancel(orderId, signed);
+      setWithdrawn(true);
+      notify(accepted.removed ? "order withdrawn" : "the order was already gone");
+      context.reload();
+    } catch (failure) {
+      setError(failure instanceof Error ? failure : new Error(String(failure)));
+    } finally {
+      setBusy(false);
+    }
   };
 
   const lockSccp = async (): Promise<void> => {
@@ -372,6 +396,12 @@ function MakerOrder({ context, orderId }: { context: BridgeContext; orderId: str
           ZQWX was refunded after the timelock; this order is finished.
         </HelperText>
       )}
+      {withdrawn && (
+        <HelperText type="info" visible>
+          Order withdrawn. Relays carry the signed cancel, so the nodes that saw this order drop
+          it too.
+        </HelperText>
+      )}
       {error !== null && (
         <HelperText type="error" visible>
           {error.message}
@@ -396,6 +426,16 @@ function MakerOrder({ context, orderId }: { context: BridgeContext; orderId: str
         {record?.status === "locked" && status.height >= record.timelock_height && (
           <Button mode="outlined" loading={busy} disabled={busy} onPress={() => void refundSccp()}>
             Refund ZQWX
+          </Button>
+        )}
+        {take === null && (
+          <Button
+            mode="outlined"
+            loading={busy}
+            disabled={busy || withdrawn}
+            onPress={() => void withdraw()}
+          >
+            Withdraw order
           </Button>
         )}
       </View>

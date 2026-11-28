@@ -2,7 +2,7 @@
 
 ## Chess as proof of work
 
-**Whitepaper for protocol v1 · reference implementation 0.41.0 · November 2026**
+**Whitepaper for protocol v1 · reference implementation 0.42.0 · November 2026**
 
 > **Scope.** This document explains how the current reference implementation
 > works end to end: identity, chess proofs, matchmaking, the ledger, consensus,
@@ -1694,6 +1694,7 @@ contract (snapshotted in `tests/fixtures/openapi.json`):
 | `GET /v1/difficulty` | Current and next difficulty, with retarget history |
 | `GET /v1/accounts/{address}` | Native and per-asset balances, bond, nonce and registration |
 | `GET /v1/mempool` | Pending transaction and proof ids |
+| `GET /v1/policy` | This node's mempool bounds, fee floor and per-client write limits (policy, not consensus) |
 | `GET /v1/transactions/{txid}` | Transaction status |
 | `POST /v1/tx` | Submit a signed transaction |
 | `POST /v1/proofs` | Submit a win proof |
@@ -1718,6 +1719,7 @@ contract (snapshotted in `tests/fixtures/openapi.json`):
 | `GET /v1/orders/{order_id}` | One order and its take, if any |
 | `POST /v1/orders` | Publish a signed order |
 | `POST /v1/orders/{order_id}/takes` | Attach a signed take after the ETH leg is locked |
+| `POST /v1/orders/{order_id}/cancels` | Withdraw an untaken order with the maker's signature |
 | `GET /v1/faucet` | Faucet status and limits (test networks) |
 | `POST /v1/faucet` | Request testnet/devnet coins |
 | `GET /v1/peers` | Known peers and scores |

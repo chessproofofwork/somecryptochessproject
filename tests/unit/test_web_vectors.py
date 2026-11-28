@@ -40,6 +40,12 @@ from sccp.serialization import Domain, canonical_json, domain_hex
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "make_web_vectors.py"
 """The generator whose output is checked in."""
 
+CANONICAL_TS = Path(__file__).resolve().parents[2] / "src" / "web" / "src" / "lib" / "canonical.ts"
+"""The TypeScript port of canonical JSON, which carries its own domain registry."""
+
+DOMAIN_ENTRY = re.compile(r'^\s*([A-Z][A-Z0-9_]*): "(sccp/v1/[a-z0-9-]+)",$', re.MULTILINE)
+"""One ``NAME: "sccp/v1/name",`` line inside the ``DOMAINS`` object."""
+
 
 @pytest.fixture(scope="module")
 def generator() -> ModuleType:
@@ -84,6 +90,20 @@ def test_checked_in_vectors_match_the_generator(generator: ModuleType) -> None:
     expected = _stable(generator.build_vectors())
     actual = _stable(json.loads(generator.target_path().read_text(encoding="utf-8")))
     assert actual == expected, "run python scripts/make_web_vectors.py"
+
+
+def test_the_web_domain_registry_matches_this_library() -> None:
+    """``canonical.ts`` must know every domain ``sccp`` can hash, and no others.
+
+    The web app refuses a domain it has not registered, so a domain missing from
+    the port is a signature the browser cannot make or check; one present only
+    in the port is a document the node would call an unknown hash domain. Both
+    are silent until the route that needs it is used, so they are pinned here
+    next to the rest of the vectors.
+    """
+    source = CANONICAL_TS.read_text(encoding="utf-8")
+    block = source.split("export const DOMAINS = {", 1)[1].split("} as const", 1)[0]
+    assert dict(DOMAIN_ENTRY.findall(block)) == {domain.name: domain.value for domain in Domain}
 
 
 def test_canonical_vectors_describe_this_implementation(vectors: dict[str, object]) -> None:

@@ -23,6 +23,21 @@ from sccp.chess.openings import OpeningBook
 from sccp.config import NetworkParams
 from sccp.errors import LedgerError, MempoolError, SerializationError, TxValidationError
 from sccp.protocol.models import BlockHeader, Transaction, WinProof
+from sccp.serialization import canonical_json
+
+DEFAULT_MAX_BYTES = 16 * 1024 * 1024
+"""Default cap on the canonical size of the pending transactions, in bytes."""
+
+DEFAULT_MAX_PROOF_BYTES = 16 * 1024 * 1024
+"""Default cap on the canonical size of the pending proofs, in bytes."""
+
+DEFAULT_MAX_PER_SENDER = 128
+"""Default cap on how many transactions one sender may keep pending."""
+
+
+def proof_size(proof: WinProof) -> int:
+    """Canonical byte size of ``proof``, used for the pool's size cap."""
+    return len(canonical_json(proof.model_dump(mode="json")))
 
 
 def _settleable(proof: WinProof, *, height: int, params: NetworkParams) -> bool:
@@ -67,13 +82,29 @@ def _current_txid(tx: Transaction) -> str | None:
 
 @dataclass(slots=True)
 class Mempool:
-    """Pending transactions and proofs for one chain tip."""
+    """Pending transactions and proofs for one chain tip.
+
+    The pool is bounded. ``max_bytes``, ``max_proof_bytes`` and
+    ``max_per_sender`` are node policy, not consensus: two nodes on one network
+    accept the same blocks, but an operator decides how much unconfirmed work
+    this one holds. When the byte cap is reached the cheapest transaction per
+    byte is dropped first, so pressure removes what a miner would leave last.
+    """
 
     params: NetworkParams
     tip_state: State
     book: OpeningBook | None = None
+    max_bytes: int = DEFAULT_MAX_BYTES
+    """Cap on the canonical size of pending transactions (0: unbounded)."""
+    max_proof_bytes: int = DEFAULT_MAX_PROOF_BYTES
+    """Cap on the canonical size of pending proofs (0: unbounded)."""
+    max_per_sender: int = DEFAULT_MAX_PER_SENDER
+    """Cap on one sender's pending transactions (0: unbounded)."""
+    fee_per_byte: int = 0
+    """Node floor above the consensus minimum, per canonical byte (0: none)."""
     transactions: dict[str, MempoolEntry] = field(default_factory=dict)
     proofs: dict[str, WinProof] = field(default_factory=dict)
+    _proof_sizes: dict[str, int] = field(default_factory=dict)
     _game_hashes: set[str] = field(default_factory=set)
     _nonces: dict[tuple[str, int], str] = field(default_factory=dict)
     _projection: State | None = None
@@ -82,6 +113,7 @@ class Mempool:
         self._projection = self.tip_state.copy()
         for digest, entry in self.transactions.items():
             self._nonces[(entry.tx.sender, entry.tx.nonce)] = digest
+        self._proof_sizes = {proof_id: proof_size(proof) for proof_id, proof in self.proofs.items()}
 
     @property
     def projection(self) -> State:
@@ -108,6 +140,66 @@ class Mempool:
     def pending_transaction_count(self) -> int:
         """How many transactions wait in the pool (proofs are counted apart)."""
         return len(self.transactions)
+
+    @property
+    def transaction_bytes(self) -> int:
+        """Canonical size of the pending transactions, in bytes."""
+        return sum(entry.size for entry in self.transactions.values())
+
+    @property
+    def proof_bytes(self) -> int:
+        """Canonical size of the pending proofs, in bytes."""
+        return sum(self._proof_sizes.values())
+
+    def _sender_count(self, sender: str) -> int:
+        """How many of ``sender``'s transactions are pending."""
+        return sum(1 for entry in self.transactions.values() if entry.tx.sender == sender)
+
+    def _evict_for(self, size: int, sender: str) -> None:
+        """Make room for ``size`` bytes from ``sender``'s queue.
+
+        Eviction is by fee per canonical byte, lowest first with the txid as the
+        tie-break, so a pool under pressure keeps what a builder would pick
+        first. A victim is always a *different* sender and its whole queue goes:
+        a sender's transactions are only valid in nonce order, so dropping one of
+        them would orphan the rest and leave the projection disagreeing with the
+        pool. Proofs are not evicted here; they have their own bound and cannot be
+        re-created cheaply.
+
+        The candidates are ranked once, before anything is removed, because the
+        ranking cannot change: evicting one sender leaves every other sender's fee
+        per byte intact, and ``sender``'s own queue is never a candidate.
+        """
+        if self.max_bytes <= 0:
+            return
+        total = self.transaction_bytes
+        if total + size <= self.max_bytes:
+            return
+        queues: dict[str, list[tuple[float, str, int]]] = {}
+        for entry in self.transactions.values():
+            if entry.tx.sender == sender:
+                continue
+            per_byte = entry.tx.fee / max(1, entry.size)
+            queues.setdefault(entry.tx.sender, []).append((per_byte, entry.txid, entry.size))
+        ranked: list[tuple[float, str, int, tuple[str, ...]]] = []
+        for entries in queues.values():
+            per_byte, txid = min((item[0], item[1]) for item in entries)
+            ranked.append(
+                (per_byte, txid, sum(item[2] for item in entries), tuple(i[1] for i in entries))
+            )
+        for _, _, queued, txids in sorted(ranked):
+            if total + size <= self.max_bytes:
+                break
+            total -= queued
+            # A full re-projection is the price of eviction; it is only paid when
+            # the pool is actually over its cap.
+            for victim in txids:
+                self.remove_transaction(victim)
+        if total + size > self.max_bytes:
+            raise MempoolError(
+                f"mempool is full: {self.transaction_bytes} of {self.max_bytes} bytes "
+                f"are pending and this transaction needs {size}"
+            )
 
     # -- transactions -------------------------------------------------------
 
@@ -139,6 +231,23 @@ class Mempool:
             raise MempoolError(
                 f"{tx.sender} already has a pending transaction with nonce {tx.nonce}"
             )
+        if size is None:
+            size = tx_size(tx)
+        if self.max_per_sender > 0 and self._sender_count(tx.sender) >= self.max_per_sender:
+            raise MempoolError(
+                f"{tx.sender} already has {self.max_per_sender} transactions pending; "
+                "wait for a block before sending more"
+            )
+        if self.fee_per_byte > 0:
+            floor = self.fee_per_byte * size
+            if tx.fee < floor:
+                raise MempoolError(
+                    f"transaction fee {tx.fee} is below this node's policy of "
+                    f"{self.fee_per_byte} per byte ({floor} for {size} bytes)"
+                )
+        # Evict before validating: the projection has to be the one this
+        # transaction will actually be applied to, and eviction rebuilds it.
+        self._evict_for(size, tx.sender)
         try:
             validate_transaction(
                 tx,
@@ -151,8 +260,6 @@ class Mempool:
             )
         except TxValidationError as exc:
             raise MempoolError(f"transaction rejected ({exc.reason}): {exc}") from exc
-        if size is None:
-            size = tx_size(tx)
         self.transactions[digest] = MempoolEntry(tx=tx, txid=digest, added_height=height, size=size)
         self._nonces[key] = digest
         apply_transaction(self.projection, tx, height=height)
@@ -186,6 +293,13 @@ class Mempool:
             raise MempoolError(f"proof {proof.proof_id} is already in the mempool")
         if proof.game_hash in self._game_hashes:
             raise MempoolError(f"game {proof.game_hash} already has a pending proof")
+        size = proof_size(proof)
+        if self.max_proof_bytes > 0 and self.proof_bytes + size > self.max_proof_bytes:
+            raise MempoolError(
+                f"the proof pool is full: {self.proof_bytes} of {self.max_proof_bytes} "
+                f"bytes are pending and this proof needs {size}"
+            )
+
         # A block applies its transactions before its proofs, so a token
         # registered by a pending transaction is already part of the state a
         # proof in the same block is checked against. Mirror that here: using
@@ -193,6 +307,7 @@ class Mempool:
         # ``register_token`` is waiting in this pool.
         self._check_proof(proof, self.projection)
         self.proofs[proof.proof_id] = proof
+        self._proof_sizes[proof.proof_id] = size
         self._game_hashes.add(proof.game_hash)
         return proof.proof_id
 
@@ -255,11 +370,18 @@ class Mempool:
         except LedgerError as exc:
             raise MempoolError(f"proof rejected: {exc}") from exc
 
+    def _drop_proof(self, proof_id: str) -> WinProof | None:
+        """Remove one proof and its byte accounting."""
+        proof = self.proofs.pop(proof_id, None)
+        if proof is None:
+            return None
+        self._proof_sizes.pop(proof_id, None)
+        self._game_hashes.discard(proof.game_hash)
+        return proof
+
     def remove_proof(self, proof_id: str) -> None:
         """Drop a proof by id."""
-        proof = self.proofs.pop(proof_id, None)
-        if proof is not None:
-            self._game_hashes.discard(proof.game_hash)
+        self._drop_proof(proof_id)
 
     def has_proof(self, proof_id: str) -> bool:
         """Whether this proof id is pending."""
@@ -397,7 +519,7 @@ class Mempool:
             if not _settleable(proof, height=next_height, params=self.params)
         ]
         for proof_id in stale:
-            self.proofs.pop(proof_id, None)
+            self._drop_proof(proof_id)
         self._game_hashes = {proof.game_hash for proof in self.proofs.values()}
         self._projection = tip_state.copy()
         for entry in survivors:
@@ -474,8 +596,14 @@ class Mempool:
             try:
                 self._check_proof(proof, projection)
             except MempoolError:
-                self.proofs.pop(proof_id, None)
-                self._game_hashes.discard(proof.game_hash)
+                self._drop_proof(proof_id)
 
 
-__all__ = ["Mempool", "MempoolEntry"]
+__all__ = [
+    "DEFAULT_MAX_BYTES",
+    "DEFAULT_MAX_PER_SENDER",
+    "DEFAULT_MAX_PROOF_BYTES",
+    "Mempool",
+    "MempoolEntry",
+    "proof_size",
+]

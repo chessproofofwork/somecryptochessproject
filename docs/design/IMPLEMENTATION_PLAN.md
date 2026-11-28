@@ -1,6 +1,6 @@
 # Next steps and improvement areas
 
-> Status: protocol v1 through release 0.41.0 is implemented -- the chain, the
+> Status: protocol v1 through release 0.42.0 is implemented -- the chain, the
 > relay, the engine miner, the hybrid wallet, the browser wallet and explorer,
 > variant assets, the native DEX and the HTLC bridge. This is a forward-looking
 > engineering document. It lists the work still needed, in priority order, and
@@ -102,7 +102,7 @@ operator can trust without looking.
 | **Populate roster diversity fields** | `funder`, `subnet` and `asn` exist on the roster but nothing fills them, so pairing diversity is a heuristic over empty data. | Registration or the node's roster projection carries real provenance, and a pairing test shows two same-funder accounts are separated. |
 | **Pin engine artefacts completely** | The binary SHA-256 is committed, but NNUE networks are not pinned. | Engine profiles pin every network file; a mismatch is visible in the certificate and rejected by the documented policy. |
 | **Add storage lifecycle controls** | The node keeps the full chain and every stored PGN. Long-running networks need pruning, snapshots and restore procedures. | Operators can prune old block bodies/PGNs with a documented retention policy, verify state from a snapshot and restore within a rehearsed target. |
-| **Harden peer networking** | HTTP gossip has no discovery, encryption, authentication or transport rate limiting. | Discovery or a documented static-peer process, TLS/proxy guidance, per-peer rate limits and DoS tests are in place. |
+| **Harden peer networking** | HTTP gossip has no discovery and no encryption, and the pre-mainnet audit (`docs/audits/DEEPSEEK_AUDIT_11_28_26.md`, F-01/F-02/F-03/F-05/F-06/F-07) found that a single oversized body, an unverified `peer` envelope or a full peer table could stop the node doing anything else. The resource-exhaustion half is now closed: per-route body caps, per-client write limits, two-at-a-time proof replay, bounded mempool, validated peer URLs, trusted-only fanout and an expiring peer table with eviction (`node/app.py`, `node/abuse.py`, `chain/mempool.py`, `node/p2p.py`). | Discovery or a documented static-peer process and TLS/proxy guidance (`deploy/explorer/nginx.conf` covers the proxy side, including the opt-in `--trust-proxy`); the DoS behaviour above is covered by `tests/unit/test_api.py`, `tests/unit/test_gossip.py` and `tests/unit/test_chain_mempool.py`. |
 | **Improve miner and relay resilience** | A miner reconnects, retries and handles multiple relays only as far as current tests cover. | Long-running tests cover relay restarts, stale sessions, clock corrections, duplicate results and multiple relay endpoints. |
 | **Expand adversarial and property tests** | The suite is strong on protocol edges but light on multi-node timing and resource exhaustion. | New property and stochastic tests cover reorg/mempool interactions, receipt replay and bounded resource use. |
 

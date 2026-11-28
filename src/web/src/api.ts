@@ -14,6 +14,7 @@ import type {
   BlockList,
   BlockView,
   BridgeView,
+  CancelView,
   DifficultyView,
   EpochView,
   FaucetView,
@@ -26,8 +27,10 @@ import type {
   MempoolView,
   MinerRatingDetail,
   NetworkParams,
+  NodePolicy,
   NodeStatus,
   OrderAccepted,
+  OrderCancelled,
   OrderDetail,
   OrderList,
   OrderView,
@@ -299,6 +302,24 @@ export function submitTake(
     body: take,
     signal,
   });
+}
+
+/** `POST /v1/orders/{order_id}/cancels`: withdraw an untaken order. */
+export function submitCancel(
+  orderId: string,
+  cancel: CancelView,
+  signal?: AbortSignal,
+): Promise<OrderCancelled> {
+  return request<OrderCancelled>(`/v1/orders/${encodeURIComponent(orderId)}/cancels`, {
+    method: "POST",
+    body: cancel,
+    signal,
+  });
+}
+
+/** `GET /v1/policy`: this node's mempool bounds, fee floor and write limits. */
+export function fetchPolicy(signal?: AbortSignal): Promise<NodePolicy> {
+  return request<NodePolicy>("/v1/policy", { signal });
 }
 
 /** `GET /v1/difficulty`: the current target and its retarget history. */

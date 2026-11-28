@@ -12,7 +12,7 @@
 import { keccak_256 } from "@noble/hashes/sha3.js";
 import { sha256 } from "@noble/hashes/sha2.js";
 
-import type { OrderView, TakeView } from "../types";
+import type { CancelView, OrderView, TakeView } from "../types";
 import { DOMAINS, domainHex, fromHex, toHex } from "./canonical";
 import { hybridPublicKeyHex, hybridSign, type HybridKeypair } from "./keys";
 
@@ -241,6 +241,51 @@ export function signBridgeTake(
     nonce: fields.nonce,
   };
   const digest = takeId(body);
+  return {
+    ...body,
+    public_key: hybridPublicKeyHex(keypair),
+    signature: hybridSign(keypair, fromHex(digest)),
+  };
+}
+
+interface CancelBody {
+  network: string;
+  order_id: string;
+  maker_sccp: string;
+}
+
+export function cancelId(body: CancelBody | CancelView): string {
+  return domainHex(DOMAINS.ORDER_CANCEL, {
+    network: body.network,
+    order_id: body.order_id,
+    maker_sccp: body.maker_sccp,
+  });
+}
+
+export interface CancelFields {
+  network: string;
+  orderId: string;
+  makerSccp: string;
+}
+
+/**
+ * A maker's withdrawal, signed over `H("sccp/v1/order-cancel", body)`.
+ *
+ * The body is determined by the order and its maker, so a maker has exactly one
+ * cancel per order: the node treats a repeat as a success, and the gossip cache
+ * deduplicates a relayed copy. The node refuses a cancel whose key does not
+ * derive `maker_sccp`, so `makerSccp` must be the wallet's own address.
+ */
+export function signBridgeCancel(keypair: HybridKeypair, fields: CancelFields): CancelView {
+  if (!DIGEST.test(fields.orderId)) {
+    throw new BridgeError("the order id must be 32-byte lowercase hex");
+  }
+  const body: CancelBody = {
+    network: fields.network,
+    order_id: fields.orderId,
+    maker_sccp: fields.makerSccp,
+  };
+  const digest = cancelId(body);
   return {
     ...body,
     public_key: hybridPublicKeyHex(keypair),

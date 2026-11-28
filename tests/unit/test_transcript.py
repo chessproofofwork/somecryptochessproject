@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import stat
 from pathlib import Path
 
 import pytest
@@ -338,6 +339,9 @@ def test_transcript_storage_round_trips(signed_match, tmp_path: Path) -> None:
     assert loaded == transcript
     document = json.loads(path.read_text(encoding="utf-8"))
     assert document["certificate"]["match_id"] == signed_match.certificate.match_id
+    # Another local user must not be able to rewrite a game this process trusts.
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert stat.S_IMODE(path.parent.stat().st_mode) == 0o700
 
 
 def test_transcript_loading_rejects_bad_files(tmp_path: Path) -> None:

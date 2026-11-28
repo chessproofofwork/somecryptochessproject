@@ -12,13 +12,13 @@ import type { ReactNode } from "react";
 import { StyleSheet, useWindowDimensions, View } from "react-native";
 import { Divider, Text } from "react-native-paper";
 
-import { fetchBlocks, fetchGames } from "../api";
+import { fetchBlocks, fetchGames, fetchPolicy } from "../api";
 import { BlockTable, StatCard } from "../components/BlockTable";
-import { FailureNotice, Loading, Section } from "../components/Chrome";
+import { FailureNotice, KeyValue, Loading, Section } from "../components/Chrome";
 import { GameTable } from "../components/GameTable";
 import { TokenLookup } from "../components/TokenLookup";
 import { TokenTable } from "../components/TokenTable";
-import { formatAge, formatAmount, formatInteger } from "../lib/format";
+import { formatAge, formatAmount, formatBytes, formatInteger } from "../lib/format";
 import { useNode } from "../node";
 import { useTokenRegistry } from "../useTokenRegistry";
 import { useNow, useResource } from "../useResource";
@@ -28,6 +28,7 @@ export function Dashboard(): ReactNode {
   const registry = useTokenRegistry();
   const blocks = useResource((signal) => fetchBlocks({ limit: 6, signal }), [], { pollMs: 5000 });
   const games = useResource((signal) => fetchGames({ signal }), [], { pollMs: 8000 });
+  const policy = useResource((signal) => fetchPolicy(signal), []);
   const now = useNow(1000);
   const { width } = useWindowDimensions();
   const wide = width >= 720;
@@ -136,8 +137,45 @@ export function Dashboard(): ReactNode {
           <GameTable games={games.data.games.slice(0, 6)} />
         )}
       </Section>
+
+      <Section
+        title="This node's policy"
+        subtitle="what it holds and how fast it accepts writes -- policy, not consensus"
+      >
+        {policy.error !== undefined ? (
+          <FailureNotice error={policy.error} />
+        ) : policy.data === undefined ? (
+          <Loading />
+        ) : (
+          <>
+            <KeyValue label="Pending transactions">{cap(policy.data.max_mempool_bytes)}</KeyValue>
+            <KeyValue label="Pending proofs">{cap(policy.data.max_proof_bytes)}</KeyValue>
+            <KeyValue label="One sender may queue">
+              {policy.data.max_pending_per_sender <= 0
+                ? "unbounded pending transactions"
+                : `${formatInteger(policy.data.max_pending_per_sender)} transactions`}
+            </KeyValue>
+            <KeyValue label="Fee floor">
+              {policy.data.fee_per_byte === 0
+                ? `${formatAmount(policy.data.min_fee)} (consensus minimum)`
+                : `${policy.data.fee_per_byte} per byte, on top of ${formatAmount(policy.data.min_fee)}`}
+            </KeyValue>
+            <KeyValue label="Largest request body">
+              {formatBytes(policy.data.max_request_bytes)}
+            </KeyValue>
+            <KeyValue label="Writes per client">
+              {`${policy.data.write_rate_per_second}/s, burst ${formatInteger(policy.data.write_burst)}`}
+            </KeyValue>
+          </>
+        )}
+      </Section>
     </>
   );
+}
+
+/** A pool cap, or "unbounded" for the node's `0`. */
+function cap(value: number): string {
+  return value <= 0 ? "unbounded" : formatBytes(value);
 }
 
 const styles = StyleSheet.create({

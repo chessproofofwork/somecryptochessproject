@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 
+from sccp.bridge import cancel_id, sign_cancel
 from sccp.chain.block import block_hash
 from sccp.chain.genesis import faucet_keypair
 from sccp.chain.tx import txid
@@ -18,6 +19,7 @@ from sccp.node.app import create_app
 from sccp.node.p2p import (
     BAN_SECONDS,
     MAX_PEER_FAILURES,
+    MAX_PEER_IDLE_SECONDS,
     GossipCache,
     GossipKind,
     PeerRecord,
@@ -26,6 +28,7 @@ from sccp.node.p2p import (
     envelope_payload,
     object_id_of,
     sign_envelope,
+    validate_peer_url,
     verify_envelope,
 )
 from sccp.node.service import NodeService
@@ -119,6 +122,41 @@ def test_object_id_rejects_malformed_payloads() -> None:
         object_id_of(GossipKind.PEER, {})
     with pytest.raises(GossipError, match="cannot compute"):
         object_id_of(GossipKind.TRANSACTION, {"transaction": {"nope": True}})
+    with pytest.raises(GossipError, match="cannot compute"):
+        object_id_of(GossipKind.CANCEL, {"cancel": {"nope": True}})
+
+
+def test_a_cancel_id_binds_the_signature_so_a_forger_cannot_burn_it() -> None:
+    """The body of a cancel is public, so the relayed id has to cover the signature.
+
+    ``cancel_id`` is only the digest the maker signs; the gossip object id is
+    that digest hashed with the signature. If it were the digest alone, any
+    relayer could post a cancel with a garbage signature, burn the id in every
+    peer's dedupe cache, and have the maker's real cancel dropped as a duplicate.
+    """
+    cancel = sign_cancel(BOB, DEVNET, order="ab" * 32)
+    genuine = object_id_of(GossipKind.CANCEL, {"cancel": cancel.model_dump(mode="json")})
+    # Same shape and length, different bytes: only the signature could be forged.
+    forged = cancel.model_copy(update={"signature": "00" * (len(cancel.signature) // 2)})
+    burnt = object_id_of(GossipKind.CANCEL, {"cancel": forged.model_dump(mode="json")})
+    assert genuine != burnt
+    assert genuine != cancel_id(cancel)
+    # A retry of the maker's own cancel is the same id, so it still dedupes.
+    assert object_id_of(GossipKind.CANCEL, {"cancel": cancel.model_dump(mode="json")}) == genuine
+
+
+def test_a_relayed_cancel_that_cannot_apply_is_a_no_op() -> None:
+    """One bad relayed cancel must not raise and cost the rest of a batch."""
+    service = _node()
+    try:
+        unknown = sign_cancel(BOB, DEVNET, order="cd" * 32)
+        assert service.apply_cancel(unknown) is False
+        # A cancel from the wrong key for an order this node does hold is
+        # refused by the book, not by an exception out of apply_cancel.
+        other = sign_cancel(MINER, DEVNET, order="cd" * 32)
+        assert service.apply_cancel(other) is False
+    finally:
+        service.close()
 
 
 def test_peer_table_add_and_refresh() -> None:
@@ -145,13 +183,52 @@ def test_peer_table_rejects_empty_url_and_overflows() -> None:
         table.add("http://b")
 
 
+def test_peer_urls_are_validated_before_they_reach_the_table() -> None:
+    assert validate_peer_url("https://node.example.org") == "https://node.example.org"
+    assert validate_peer_url("http://node.example.org:8645/") == "http://node.example.org:8645"
+    assert validate_peer_url("http://127.0.0.1:8645", allow_private=True) == (
+        "http://127.0.0.1:8645"
+    )
+    cases: list[tuple[str, str]] = [
+        ("", "empty"),
+        ("node.example.org", "http or https"),
+        ("file:///etc/passwd", "http or https"),
+        ("http://", "names no host"),
+        ("http://user:pass@node.example.org", "credentials"),
+        ("http://node.example.org/?x=1", "query"),
+        ("http://node.example.org/#frag", "fragment"),
+        ("http://node.example.org:99999", "bad port"),
+        ("http://node .example.org", "whitespace"),
+        ("http://" + "a" * 300, "longer than"),
+        # The classic SSRF targets: a gossiped URL must not be an internal one.
+        ("http://169.254.169.254/latest/meta-data/", "private address"),
+        ("http://127.0.0.1:8645", "private address"),
+        ("http://10.0.0.5:8645", "private address"),
+        ("http://[::1]:8645", "private address"),
+        ("http://localhost:8645", "private address"),
+    ]
+    for url, message in cases:
+        with pytest.raises(GossipError, match=message):
+            validate_peer_url(url)
+
+
+def test_a_gossiped_peer_url_is_refused_but_an_operators_is_not() -> None:
+    table = PeerTable()
+    with pytest.raises(GossipError, match="private address"):
+        table.add("http://169.254.169.254/latest/meta-data/", now=1)
+    assert len(table) == 0
+    record = table.add("http://127.0.0.1:8645/", now=1, trusted=True)
+    assert record.url == "http://127.0.0.1:8645" and record.trusted
+
+
 def test_failures_ban_a_peer_until_the_ban_expires() -> None:
     table = PeerTable()
-    table.add("http://a")
+    table.add("http://a", trusted=True)
     for attempt in range(MAX_PEER_FAILURES - 1):
         table.record_failure("http://a", now=attempt)
     assert not table.is_banned("http://a", now=0)
     record = table.record_failure("http://a", now=10)
+    assert record is not None
     assert record.banned_until == 10 + BAN_SECONDS
     assert table.is_banned("http://a", now=10 + BAN_SECONDS - 1)
     assert not table.is_banned("http://a", now=10 + BAN_SECONDS)
@@ -161,15 +238,65 @@ def test_failures_ban_a_peer_until_the_ban_expires() -> None:
     assert record.failures == 0 and record.banned_until == 0 and record.height == 4
 
 
-def test_gossip_cache_remembers_and_evicts() -> None:
+def test_record_failure_survives_a_full_table() -> None:
+    table = PeerTable(max_peers=2)
+    table.add("http://trusted", trusted=True, now=10)
+    table.add("http://junk", now=10)
+    # A failure for an unknown peer must still be counted: the table makes room by
+    # evicting the untrusted entry (never the one the operator named).
+    record = table.record_failure("http://elsewhere", now=10)
+    assert record is not None and record.failures == 1
+    assert "http://elsewhere" in table
+    assert "http://trusted" in table
+    assert "http://junk" not in table
+
+
+def test_a_table_full_of_trusted_peers_gives_up_instead_of_raising() -> None:
+    table = PeerTable(max_peers=1)
+    table.add("http://trusted", trusted=True, now=10)
+    assert table.record_failure("http://elsewhere", now=10) is None
+    assert table.record_success("http://elsewhere", now=10) is None
+    assert [record.url for record in table.records.values()] == ["http://trusted"]
+
+
+def test_idle_peers_are_forgotten_but_trusted_ones_are_not() -> None:
+    table = PeerTable()
+    table.add("http://gossiped", now=10)
+    table.add("http://trusted", now=10, trusted=True)
+    later = 10 + MAX_PEER_IDLE_SECONDS + 1
+    assert table.forget_idle(now=later) == ("http://gossiped",)
+    assert "http://trusted" in table
+    assert [record.url for record in table.eligible(now=later)] == ["http://trusted"]
+    # Room freed by the sweep is room a new peer can take.
+    table.add("http://fresh", now=later)
+    assert "http://fresh" in table
+
+
+def test_only_trusted_peers_receive_fanout() -> None:
+    table = PeerTable()
+    table.add("http://gossiped", now=10)
+    table.add("http://trusted", now=10, trusted=True)
+    assert [record.url for record in table.eligible(now=10)] == ["http://trusted"]
+
+
+def test_gossip_cache_remembers_and_evicts_per_kind() -> None:
     cache = GossipCache(max_entries=2)
     assert cache.check_and_add(GossipKind.PEER, "a", now=1)
     assert not cache.check_and_add(GossipKind.PEER, "a", now=2)
     assert cache.check_and_add(GossipKind.PEER, "b")
     assert cache.check_and_add(GossipKind.BLOCK, "a")
-    assert len(cache) == 2
-    assert cache.check_and_add(GossipKind.PROOF, "c")
-    assert GossipKind.PEER not in {kind for kind, _ in cache.seen}
+    assert len(cache) == 3
+    # A flood of peer urls cannot evict a block id: each kind has its own bound.
+    assert cache.check_and_add(GossipKind.PEER, "c")
+    assert set(cache.seen["peer"]) == {"b", "c"}
+    assert cache.check_and_add(GossipKind.BLOCK, "a") is False
+    # Seeing an id again refreshes it, so the least recently seen entry goes first.
+    fresh = GossipCache(max_entries=2)
+    fresh.check_and_add(GossipKind.BLOCK, "a", now=1)
+    fresh.check_and_add(GossipKind.BLOCK, "b", now=2)
+    fresh.check_and_add(GossipKind.BLOCK, "a", now=3)
+    fresh.check_and_add(GossipKind.BLOCK, "c", now=4)
+    assert set(fresh.seen["block"]) == {"a", "c"}
 
 
 def test_fanout_excludes_the_sender_and_samples() -> None:
@@ -197,9 +324,9 @@ def test_envelopes_cannot_be_replayed_on_another_network() -> None:
 def test_gossip_peer_envelopes_dedupe_and_apply() -> None:
     service = _node()
     for index in range(3):
-        service.peers.add(f"http://peer-{index}")
+        service.peers.add(f"http://peer-{index}", trusted=True)
     envelope = sign_envelope(
-        MINER, network="devnet", kind=GossipKind.PEER, payload={"url": "http://new"}
+        FAUCET, network="devnet", kind=GossipKind.PEER, payload={"url": "http://new.example"}
     )
     with client_for(create_app(service)) as client:
         first = client.post("/v1/gossip", json=envelope.model_dump(mode="json"))
@@ -207,15 +334,49 @@ def test_gossip_peer_envelopes_dedupe_and_apply() -> None:
     assert first.status_code == 200, first.text
     body = first.json()
     assert body["duplicate"] is False
-    assert body["object_id"] == "http://new"
-    assert set(body["fanout"]) <= {*(f"http://peer-{index}" for index in range(3)), "http://new"}
+    assert body["object_id"] == "http://new.example"
+    # Only the operator-named peers are relayed to; the gossiped URL is not.
+    assert tuple(body["fanout"]) == ("http://peer-0", "http://peer-1", "http://peer-2")
     assert second.json()["duplicate"] is True
-    assert "http://new" in service.peers
+    assert "http://new.example" in service.peers
+    assert service.peers.get("http://new.example").trusted is False  # type: ignore[union-attr]
     excluded = service.handle_gossip(
-        sign_envelope(MINER, network="devnet", kind=GossipKind.PEER, payload={"url": "http://z"}),
+        sign_envelope(
+            FAUCET, network="devnet", kind=GossipKind.PEER, payload={"url": "http://z.example"}
+        ),
         peer="http://peer-1",
     )
     assert "http://peer-1" not in excluded.fanout
+    service.close()
+
+
+def test_a_peer_envelope_from_an_unknown_sender_is_refused() -> None:
+    service = _node()
+    service.peers.add("http://peer-0", trusted=True)
+    envelope = sign_envelope(
+        MINER, network="devnet", kind=GossipKind.PEER, payload={"url": "http://junk.example"}
+    )
+    with client_for(create_app(service)) as client:
+        refused = client.post("/v1/gossip", json=envelope.model_dump(mode="json"))
+    assert refused.status_code == 400
+    assert "no public key" in refused.json()["detail"]
+    assert "http://junk.example" not in service.peers
+    service.close()
+
+
+def test_a_peer_envelope_may_advertise_a_private_host_only_from_an_operator() -> None:
+    service = _node()
+    envelope = sign_envelope(
+        FAUCET,
+        network="devnet",
+        kind=GossipKind.PEER,
+        payload={"url": "http://169.254.169.254/latest/meta-data/"},
+    )
+    with client_for(create_app(service)) as client:
+        refused = client.post("/v1/gossip", json=envelope.model_dump(mode="json"))
+    assert refused.status_code == 400
+    assert "private address" in refused.json()["detail"]
+    assert len(service.peers) == 0
     service.close()
 
 

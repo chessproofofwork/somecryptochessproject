@@ -1165,6 +1165,7 @@ What a passing run shows:
 | ZQWX/C960 balances | `#/wallet` | separate token rows, immature amounts called out |
 | ZQWX/C960 send | `#/wallet/send` | token picker, review screen, accepted txid, History row |
 | Bridge maker | `#/bridge → Sell ZQWX` | published order under **My orders**; `Anvil devnet ready` |
+| Bridge maker withdraw | `#/bridge → Sell ZQWX → My orders` | **Withdraw order** on an untaken order; it leaves the book |
 | Bridge taker | `#/bridge → Buy ZQWX` | ETH lock and take; ZQWX lock appears; claim button |
 | Bridge maker claim | `#/bridge → Sell ZQWX → My orders` | **Verify ETH lock and lock ZQWX**, then **Claim ETH with preimage** |
 | DEX pool | `#/dex → Create pool` | ZQWX/C960 pool, LP shares, review and accepted tx |
@@ -1232,6 +1233,7 @@ sccp --network devnet --passphrase-file .devnet-stack/passphrase miner run \
 | Create wallet | `sccp --network devnet wallet new --out alice.key` | `#/wallet → Create a wallet` |
 | ZQWX faucet | `sccp --network devnet faucet send --to ...` | `#/wallet/faucet → Request testnet funds` |
 | Bridge order | `sccp bridge sell ...` | `#/bridge → Sell ZQWX → Publish sell order` |
+| Withdraw order | `sccp bridge cancel --order-id ...` | `#/bridge → Sell ZQWX → My orders → Withdraw order` |
 | Lock ETH | `sccp bridge eth-lock ...` | `#/bridge → Buy ZQWX → Lock ETH and take order` |
 | Take order | `sccp bridge take ...` | same Buy screen (the lock publishes the take) |
 | Lock ZQWX | `sccp bridge lock ...` | `#/bridge → Sell ZQWX → My orders → Verify ETH lock and lock ZQWX` |

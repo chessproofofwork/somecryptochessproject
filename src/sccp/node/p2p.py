@@ -13,7 +13,7 @@ Design rules:
   ``sccp/v1/gossip`` domain, so an envelope cannot be replayed on another
   network or re-labelled as another kind.
 - Objects are deduplicated by their *content* id (txid, proof id, block hash,
-  peer URL), never by anything the sender chooses.
+  order-cancel id, peer URL), never by anything the sender chooses.
 - Fanout goes to a random subset of eligible peers (default four) and never
   back to the sender.
 - Failures raise the peer's abuse score; enough failures ban it for a while.
@@ -21,14 +21,18 @@ Design rules:
 
 from __future__ import annotations
 
+import ipaddress
 import random
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
+from hashlib import sha256
 from typing import Protocol
+from urllib.parse import urlsplit
 
 from pydantic import Field
 
+from sccp.bridge.orders import Cancel, cancel_id
 from sccp.chain.block import block_hash
 from sccp.chain.tx import txid
 from sccp.crypto.address import encode_address
@@ -55,7 +59,80 @@ BAN_SECONDS = 300
 """How long a banned peer is ignored."""
 
 MAX_SEEN_OBJECTS = 4096
-"""Dedupe cache bound; the oldest entry is evicted first."""
+"""Dedupe cache bound per gossip kind; the least recently seen entry goes first."""
+
+MAX_PEER_IDLE_SECONDS = 3_600
+"""How long a gossiped peer may go unheard from before it is forgotten."""
+
+PEER_URL_MAX_LENGTH = 256
+"""Longest peer base URL this node will store."""
+
+PEER_SCHEMES = frozenset({"http", "https"})
+"""Transports a peer URL may name."""
+
+
+def validate_peer_url(url: str, *, allow_private: bool = False) -> str:
+    """Check that ``url`` is a peer base URL and return it normalised.
+
+    A peer URL is fetched by this node, so it is a request the node makes on
+    somebody else's behalf: the shape is restricted to ``http``/``https`` with a
+    host and no credentials, query or fragment, and a literal address that is
+    not globally routable (loopback, RFC 1918, link-local -- the cloud metadata
+    endpoint is the one that matters -- CGNAT, multicast) is refused. Names are
+    not resolved here: this is the "cannot be talked into fetching an internal
+    endpoint" half of the check, and the dialer re-checks the same shape.
+
+    ``allow_private`` is for a URL the operator named (``sccp node run --peer
+    http://127.0.0.1:8645``): a local replica is a legitimate peer, an
+    advertised one must be reachable from the internet. A trailing slash is
+    dropped so the same peer cannot occupy two table slots.
+
+    Raises :class:`GossipError` for anything that is not a peer base URL.
+    """
+    if not isinstance(url, str) or not url:
+        raise GossipError("a peer url cannot be empty")
+    if len(url) > PEER_URL_MAX_LENGTH:
+        raise GossipError(f"peer url is longer than {PEER_URL_MAX_LENGTH} characters")
+    if any(character.isspace() or not character.isprintable() for character in url):
+        raise GossipError("peer url contains whitespace or control characters")
+    try:
+        parts = urlsplit(url)
+    except ValueError as exc:
+        raise GossipError(f"peer url {url!r} cannot be parsed: {exc}") from exc
+    if parts.scheme.lower() not in PEER_SCHEMES:
+        raise GossipError(
+            f"peer url {url!r} must be http or https, not {parts.scheme or 'nothing'!r}"
+        )
+    if not parts.hostname:
+        raise GossipError(f"peer url {url!r} names no host")
+    if parts.username is not None or parts.password is not None:
+        raise GossipError("peer url must not carry credentials")
+    if parts.query or parts.fragment:
+        raise GossipError("peer url must not carry a query or a fragment")
+    try:
+        port = parts.port
+    except ValueError as exc:
+        raise GossipError(f"peer url {url!r} has a bad port: {exc}") from exc
+    if port is not None and not 1 <= port <= 65_535:  # pragma: no cover - urlsplit checks
+        raise GossipError(f"peer url {url!r} has a port outside 1-65535")
+    if not allow_private and _private_host(parts.hostname):
+        raise GossipError(
+            f"peer url {url!r} points at a private address; gossip may only advertise "
+            "hosts reachable from the internet"
+        )
+    return url.rstrip("/")
+
+
+def _private_host(host: str) -> bool:
+    """Whether ``host`` is a loopback, private, link-local or otherwise local name."""
+    lowered = host.lower().rstrip(".")
+    if lowered == "localhost" or lowered.endswith(".localhost"):
+        return True
+    try:
+        address = ipaddress.ip_address(lowered)
+    except ValueError:
+        return False
+    return not address.is_global
 
 
 class GossipKind(StrEnum):
@@ -65,6 +142,7 @@ class GossipKind(StrEnum):
     PROOF = "proof"
     BLOCK = "block"
     PEER = "peer"
+    CANCEL = "cancel"
 
 
 class GossipEnvelope(ProtocolModel):
@@ -158,6 +236,15 @@ def object_id_of(kind: GossipKind, payload: Mapping[str, object]) -> str:
         if kind is GossipKind.BLOCK:
             block = Block.model_validate(payload.get("block"))
             return block_hash(block.header)
+        if kind is GossipKind.CANCEL:
+            cancel = Cancel.model_validate(payload.get("cancel"))
+            # The id covers the signature, not just the body. A cancel's body --
+            # network, order id, maker address -- is public, so an id derived
+            # from it alone could be burnt by any relayer with a forged
+            # signature, and the maker's real cancel would then be dropped as a
+            # duplicate. Hashing the body digest with the signature keeps that
+            # power with the maker's key.
+            return sha256(bytes.fromhex(cancel_id(cancel) + cancel.signature)).hexdigest()
         if kind is GossipKind.PEER:
             url = payload.get("url")
             if not isinstance(url, str) or not url:
@@ -178,13 +265,17 @@ class PeerRecord:
     failures: int = 0
     banned_until: int = 0
     last_seen: int = 0
+    trusted: bool = False
+    """Nominated by the operator (``--peer``) rather than learned from gossip."""
 
 
 @dataclass(slots=True)
 class PeerTable:
-    """A bounded table of peers, with failure-based banning."""
+    """A bounded table of peers, with failure-based banning and idle expiry."""
 
     max_peers: int = 64
+    idle_seconds: int = MAX_PEER_IDLE_SECONDS
+    """How long an untrusted peer survives without being heard from (0: forever)."""
     records: dict[str, PeerRecord] = field(default_factory=dict)
 
     def __len__(self) -> int:
@@ -205,16 +296,32 @@ class PeerTable:
         address: str | None = None,
         height: int = 0,
         now: int = 0,
+        trusted: bool = False,
     ) -> PeerRecord:
-        """Add (or refresh) a peer. Refuses to grow past ``max_peers``."""
+        """Add (or refresh) a peer. Refuses to grow past ``max_peers``.
+
+        ``trusted`` marks a peer the operator named: it is exempt from the
+        private-address rule and from idle expiry, and it is the only kind of
+        peer gossip is relayed to. Everything else has to pass
+        :func:`validate_peer_url` and may be displaced by a later arrival.
+
+        A table with no room first forgets peers nobody has heard from for
+        ``idle_seconds``; if it is still full the caller gets a
+        :class:`GossipError`, which for a gossiped peer is the honest answer: an
+        attacker cannot keep a slot by keeping the table full of junk.
+        """
         if not url:
             raise GossipError("a peer url cannot be empty")
+        url = validate_peer_url(url, allow_private=trusted)
         record = self.records.get(url)
         if record is None:
+            if len(self.records) >= self.max_peers:
+                self.forget_idle(now=now)
             if len(self.records) >= self.max_peers:
                 raise GossipError(f"peer table is full ({self.max_peers} peers)")
             record = PeerRecord(url=url)
             self.records[url] = record
+        record.trusted = record.trusted or trusted
         if address is not None:
             record.address = address
         record.height = max(record.height, height)
@@ -225,18 +332,48 @@ class PeerTable:
         """Forget one peer."""
         self.records.pop(url, None)
 
-    def record_success(self, url: str, *, height: int | None = None, now: int = 0) -> PeerRecord:
-        """Clear accumulated failures for a responsive peer."""
-        record = self.add(url, height=height or 0, now=now)
+    def forget_idle(self, *, now: int) -> tuple[str, ...]:
+        """Drop untrusted peers nobody has heard from for ``idle_seconds``.
+
+        Returns the URLs removed, so a caller can log them. A trusted peer is
+        never expired: the operator named it and only the operator can take it
+        away.
+        """
+        if self.idle_seconds <= 0:
+            return ()
+        stale = tuple(
+            url
+            for url, record in self.records.items()
+            if not record.trusted and self._idle(record, now=now)
+        )
+        for url in stale:
+            del self.records[url]
+        return stale
+
+    def record_success(
+        self, url: str, *, height: int | None = None, now: int = 0
+    ) -> PeerRecord | None:
+        """Clear accumulated failures for a responsive peer.
+
+        ``None`` means the table has no room and every slot is held by a trusted
+        peer. Recording a success must never be the thing that raises: a node
+        that cannot score a peer cannot ban it either.
+        """
+        record = self._admit(url, now=now)
+        if record is None:
+            return None
         record.failures = 0
         record.banned_until = 0
+        record.last_seen = max(record.last_seen, now)
         if height is not None:
             record.height = height
         return record
 
-    def record_failure(self, url: str, *, now: int) -> PeerRecord:
+    def record_failure(self, url: str, *, now: int) -> PeerRecord | None:
         """Count one failure, banning the peer once ``MAX_PEER_FAILURES`` is hit."""
-        record = self.add(url)
+        record = self._admit(url, now=now)
+        if record is None:
+            return None
         record.failures += 1
         if record.failures >= MAX_PEER_FAILURES:
             record.banned_until = max(record.banned_until, now + BAN_SECONDS)
@@ -248,32 +385,91 @@ class PeerTable:
         return record is not None and record.banned_until > now
 
     def eligible(self, *, now: int) -> list[PeerRecord]:
-        """Every peer that is not banned, sorted by URL for determinism."""
-        return [record for _, record in sorted(self.records.items()) if record.banned_until <= now]
+        """Every trusted, unbanned, recently seen peer, sorted by URL.
+
+        Only a peer the operator named is relayed to. A URL learned from gossip
+        is used for pull-sync and scoring, never as a fanout target, so an
+        attacker cannot make this node push traffic at a third party.
+        """
+        return [
+            record
+            for _, record in sorted(self.records.items())
+            if record.trusted and record.banned_until <= now and not self._idle(record, now=now)
+        ]
+
+    def _idle(self, record: PeerRecord, *, now: int) -> bool:
+        """Whether ``record`` has gone unheard from for longer than the TTL."""
+        if record.trusted or self.idle_seconds <= 0:
+            return False
+        return record.last_seen + self.idle_seconds < now
+
+    def _weakest(self) -> str | None:
+        """The URL to evict first: untrusted, least recently seen.
+
+        A trusted peer is never a victim, so an empty answer means every slot is
+        held by one and the caller has to give up instead of dropping it.
+        """
+        candidates = [
+            (record.last_seen, url) for url, record in self.records.items() if not record.trusted
+        ]
+        if not candidates:
+            return None
+        return min(candidates)[1]
+
+    def _admit(self, url: str, *, now: int) -> PeerRecord | None:
+        """The record for ``url``, making room by eviction when the table is full.
+
+        Failure accounting has to work for a peer this table has never seen --
+        that is the case a ban exists for -- so unlike :meth:`add` this never
+        raises: it drops the weakest record (untrusted before trusted, then least
+        recently seen) and gives up, returning ``None``, only when every slot is
+        held by a trusted peer.
+        """
+        record = self.records.get(url)
+        if record is not None:
+            return record
+        if len(self.records) >= self.max_peers:
+            self.forget_idle(now=now)
+        if len(self.records) >= self.max_peers:
+            victim = self._weakest()
+            if victim is None:
+                return None
+            del self.records[victim]
+        try:
+            return self.add(url, now=now)
+        except GossipError:
+            return None
 
 
 @dataclass(slots=True)
 class GossipCache:
-    """A bounded, insertion-ordered set of object ids for deduplication."""
+    """A bounded set of object ids per kind, for deduplication.
+
+    Each kind has its own bound and its own eviction order, so a flood of one
+    cheap kind (unique peer URLs, say) cannot evict the ids that stop this node
+    re-validating expensive blocks and proofs, and an id that is seen again is
+    refreshed rather than left at the head of the eviction queue.
+    """
 
     max_entries: int = MAX_SEEN_OBJECTS
-    seen: dict[tuple[str, str], int] = field(default_factory=dict)
+    """Bound per kind: the cache holds at most four times this in total."""
+    seen: dict[str, dict[str, int]] = field(default_factory=dict)
 
     def __len__(self) -> int:
-        """How many ids are remembered."""
-        return len(self.seen)
+        """How many ids are remembered, across every kind."""
+        return sum(len(ids) for ids in self.seen.values())
 
     def check_and_add(self, kind: GossipKind | str, object_id: str, *, now: int = 0) -> bool:
         """Record ``object_id`` and return ``True`` only the first time it is seen."""
-        key = (str(kind), object_id)
-        if key in self.seen:
-            self.seen[key] = now
-            return False
-        self.seen[key] = now
-        while len(self.seen) > self.max_entries:
-            oldest = next(iter(self.seen))
-            del self.seen[oldest]
-        return True
+        ids = self.seen.setdefault(str(kind), {})
+        first = object_id not in ids
+        # Re-inserting moves the id to the back, so eviction is least-recently-seen
+        # rather than first-in: a block that keeps being re-gossiped stays known.
+        ids.pop(object_id, None)
+        ids[object_id] = now
+        while len(ids) > self.max_entries:
+            del ids[next(iter(ids))]
+        return first
 
 
 def choose_fanout(
@@ -337,7 +533,9 @@ __all__ = [
     "BAN_SECONDS",
     "MAX_FANOUT",
     "MAX_PEER_FAILURES",
+    "MAX_PEER_IDLE_SECONDS",
     "MAX_SEEN_OBJECTS",
+    "PEER_URL_MAX_LENGTH",
     "GossipCache",
     "GossipEnvelope",
     "GossipKind",
@@ -350,5 +548,6 @@ __all__ = [
     "object_id_of",
     "plan_sync",
     "sign_envelope",
+    "validate_peer_url",
     "verify_envelope",
 ]

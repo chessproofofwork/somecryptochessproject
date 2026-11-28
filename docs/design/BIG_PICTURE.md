@@ -1,6 +1,6 @@
 # The big picture: a wallet, a bridge and a DEX
 
-> **Status (tree at 0.41.0).** Implemented except for the optional `wETH`
+> **Status (tree at 0.42.0).** Implemented except for the optional `wETH`
 > federation and the items marked **not built**. The browser wallet (section 4),
 > variant assets (section 5), the native DEX (section 6) and the trustless
 > ETH<->SCCP HTLC bridge (section 7) are in the tree; the bridge contract is
@@ -41,7 +41,7 @@ That gives four deliverables, in dependency order:
 | Native DEX | pools, LP positions and swaps between on-chain assets | new transaction types, `pools` in state | 0.24.0, shipped |
 | ETH<->ZQWX bridge | HTLC atomic swaps; no custodian, no wrapped peg | new transaction types, `htlcs` in state, one Ethereum contract | 0.24.0, shipped |
 
-All four shipped between 0.22.0 and 0.24.0, and the tree is at 0.41.0. The
+All four shipped between 0.22.0 and 0.24.0, and the tree is at 0.42.0. The
 `sccp/v2` fork this document assumed did not happen: `PROTOCOL_VERSION` is still
 1, the domains stayed `sccp/v1/...`, and `PROTOCOL.md` documents the new
 transaction types as part of v1 (section 5.1).
@@ -785,11 +785,23 @@ Operational rules that keep it safe:
 The maker signs `H("sccp/v1/order", body)` with the hybrid key, so an order is
 verified with the same code path as a transfer and cannot be forged or
 tampered with. The node exposes `POST /v1/orders`, `GET /v1/orders` (filter by
-pair), `GET /v1/orders/{order_id}` and `POST /v1/orders/{order_id}/takes`; a take
-is signed by the taker and is recorded once, so an order can be taken exactly once
-and the record of who took it is what the two sides show each other. There is **no
-cancel endpoint**: an order lives until `expiry`, and a maker who wants out simply
-stops advertising it and lets it lapse. The order book is **not consensus**: it
+pair), `GET /v1/orders/{order_id}`, `POST /v1/orders/{order_id}/takes` and
+`POST /v1/orders/{order_id}/cancels`; a take is signed by the taker and is
+recorded once, so an order can be taken exactly once and the record of who took
+it is what the two sides show each other. A cancel is signed by the **maker's own
+hybrid key** over `H("sccp/v1/order-cancel", {network, order_id, maker_sccp})`,
+so withdrawing needs no operator credential and no unlocked node account:
+whoever holds the order's key can withdraw it, and nobody else can. A cancel is
+refused once a take is attached, because the taker's ETH is already locked
+against that order; that swap runs to its claim or its timelock. A cancel
+against an order this node does not hold is still a success (`removed: false`),
+so a retry or a relayed copy is idempotent, and the cancel id the gossip cache
+keys on hashes the signature too, so a relayer cannot burn the id with a garbage
+signature and suppress the maker's real cancel. `sccp bridge cancel --order-id`
+signs and posts one, and so does `#/bridge → Sell ZQWX → My orders → Withdraw
+order` in the explorer, which signs with the unlocked wallet's own key: a
+withdrawal needs no operator credential in either client. The order book is
+**not consensus**: it
 holds no funds, it can be mirrored by anyone, and losing it costs nothing but a
 re-post. A restart loses the in-memory book and every maker re-posts.
 
@@ -800,7 +812,10 @@ because 18 decimals exceed JavaScript's safe integer range; ZQWX amounts stay
 JSON integers. `expiry` is Unix seconds and `min_sccp_timelock` is an SCCP block
 height, because the two chains share no clock: `sccp_timelock_height` turns the ETH
 timestamp into the latest safe height using `target_block_seconds` and
-`sccp_margin`, and both the browser and the node refuse a take below it. Orders are
+`sccp_margin`, and both the browser and the node refuse a take below it. The node
+also refuses a take whose ETH leg is more than `MAX_ETH_TIMELOCK` (seven days)
+away: the SCCP height is derived from that timestamp, so an unbounded ETH leg is
+an unbounded ZQWX lock for the maker. Orders are
 whole-order: one take, one fill. A maker bot re-quotes rather than tracking partial
 fills, which keeps the book a list of firm quotes instead of a second, un-audited
 matching engine.

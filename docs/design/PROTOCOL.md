@@ -35,7 +35,8 @@ rules; forward work is tracked in [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN
   defines one more non-`H` construction, the stream fold, byte for byte.
 - **Domains.** Every domain starts with `sccp/v1/`. Chess uses `game` and
   `opening`; matchmaking uses `beacon`, `beacon-commit`, `pair`, `match`,
-  `certificate`, `result` and `proof`; evidence uses `commitment`.
+  `certificate`, `result` and `proof`; evidence uses `commitment`; the bridge
+  order book uses `order`, `take` and `order-cancel`.
 - **Digests.** Lowercase hex, 32 bytes (64 characters).
 - **Signatures.** Two encodings, one scheme, and **no union type at runtime**:
 
@@ -1432,6 +1433,7 @@ an orphan block on `POST /v1/blocks` → 202.
 | GET | `/v1/orders/{order_id}` | `OrderDetail`: one order and its take, if any |
 | POST | `/v1/orders` | `OrderAccepted`: publish a signed order in the off-consensus book |
 | POST | `/v1/orders/{order_id}/takes` | `TakeAccepted`: attach a signed take after the ETH leg is locked |
+| POST | `/v1/orders/{order_id}/cancels` | `OrderCancelled`: withdraw an untaken order with the maker's signature (`removed` says whether this node still held it) |
 | GET | `/v1/epochs/{epoch}` | `EpochView`: beacon, roster, availability, quotas, matchable flag |
 | GET | `/v1/epochs/{epoch}/beacon` | `Beacon` (404 when the chain has none) |
 | GET | `/v1/difficulty` | `DifficultyView`: network, current `wins_required`/`seal_bits` and retarget history |
@@ -1443,17 +1445,57 @@ an orphan block on `POST /v1/blocks` → 202.
 | GET | `/v1/matches/{match_id}` | `MatchInfo`: epoch, round, seats, variant, certificate, transcript |
 | GET | `/v1/matches/{match_id}/transcript` | `Transcript` |
 | GET | `/v1/mempool` | `MempoolView`: pending txids and proof ids |
+| GET | `/v1/policy` | `NodePolicy`: this node's mempool bounds, fee floor and write limits (policy, not consensus -- see below) |
 | GET | `/v1/transactions/{txid}` | `TransactionRecord`: type, height, block hash, mempool flag |
 | POST | `/v1/tx` | `TxAccepted`: the recomputed txid |
 | POST | `/v1/proofs` | `ProofAccepted`: the proof id |
 | POST | `/v1/gossip` | `GossipResult`: object id, duplicate flag, fanout |
-| GET | `/v1/peers` | `PeerView[]`: network, url, address, height, failures, ban and last-seen times |
+| GET | `/v1/peers` | `PeerView[]`: network, url, address, height, failures, ban and last-seen times, trusted flag |
 
 `POST /v1/tx` and `POST /v1/proofs` run the same checks a block would, so an
 invalid object never reaches the mempool; a duplicate `(sender, nonce)` or proof
 id is rejected instead of replacing the pending one. `POST /v1/blocks` is
 idempotent for a block the node already has and returns 202 for an unknown
 parent so a peer can retry once it receives the ancestor.
+
+The order book is the one part of this surface that is **not consensus**: an
+`Order`, a `Take` and a `Cancel` are hybrid-signed objects a node keeps in memory
+and relays, and the chain never sees them. A take is signed over
+`H("sccp/v1/take", {network, order_id, taker_sccp, taker_eth, hashlock,
+eth_timelock, sccp_timelock_height, eth_tx_hash, nonce})`, and the node refuses
+one whose `eth_timelock` is not in the future or is more than
+`MAX_ETH_TIMELOCK` (seven days) away, one whose `sccp_timelock_height` is not
+after the tip, and one that leaves fewer than the bridge's `sccp_margin` SCCP
+blocks between that height and the ETH unlock. The bounds are what keep a take
+from locking the maker's ZQWX past the point where the taker's ETH is at risk;
+the same week is enforced by `EthHtlc.lock` and by both clients before a lock is
+submitted.
+
+**What a node will hold is policy, not consensus.** The ledger decides whether a
+transaction or proof is valid; a node decides how much unconfirmed work it keeps
+and how fast it accepts writes. Four limits are therefore local, published on
+`GET /v1/policy` and never in `/v1/params`:
+
+- A body-size cap per write route (`413` above it): 32 KiB for `/v1/tx`,
+  `/v1/orders` and a take or a cancel, 4 KiB for `/v1/faucet`, 384 KiB for
+  `/v1/proofs`, and 2 MiB for `/v1/blocks` and `/v1/gossip` -- each at least
+  twice the largest object the protocol lets that route carry.
+- A token bucket per client in front of `/v1/tx`, `/v1/proofs`, `/v1/blocks`,
+  `/v1/faucet`, `/v1/orders`, `/v1/orders/{id}/takes` and
+  `/v1/orders/{id}/cancels` (`429` with `Retry-After` above it; default 20
+  writes/second with a burst of 100).
+- Mempool bounds: bytes of pending transactions, bytes of pending proofs, and a
+  per-sender count. A pool under pressure drops another sender's cheapest queue
+  (by fee per canonical byte) to make room; it never splits a sender's nonce
+  chain. A transaction below this node's own fee-per-byte floor is refused even
+  when it clears the consensus minimum.
+- Proof replays run two at a time; everything else keeps answering meanwhile.
+
+The client a limit is keyed on is the socket's peer address. A node behind a
+reverse proxy has to opt in (`SCCP_TRUST_PROXY=1` or `sccp node run
+--trust-proxy`) before `X-Forwarded-For` is believed, and then only its
+rightmost entry -- the one the proxy appended -- is used, because the leftmost
+entries are whatever the caller wrote.
 
 The generated OpenAPI schema is part of the contract: prose and the package
 version are stripped and the rest is snapshotted in
@@ -1470,7 +1512,7 @@ from a CDN; a client that cannot reach one should read `/openapi.json` instead.
 
 ```json
 {"network": "testnet",
- "kind": "transaction" | "proof" | "block" | "peer",
+ "kind": "transaction" | "proof" | "block" | "peer" | "cancel",
  "payload": {"transaction": {...}},
  "sender": "sccpt1...",
  "signature": "128 hex chars"}
@@ -1481,16 +1523,34 @@ The signature covers the canonical JSON of
 envelope cannot be replayed on another network or relabelled as another kind.
 `verify_envelope` checks the network id and the signature whenever the sender's
 public key is known — passed by the caller or registered in the ledger. An
-unknown sender may still relay blocks, proofs and transactions because those
-carry their own signatures and are revalidated by the ledger; its identity only
-feeds the abuse score.
+unknown sender may still relay blocks, proofs, transactions and order cancels
+because those carry their own signatures and are revalidated by the ledger; its
+identity only feeds the abuse score. A `peer` envelope is the exception: its
+payload is a URL and nothing else, so it is applied only when the node can
+verify the sender — either a key the transport supplied or one the ledger
+registered. An unverifiable `peer` envelope is a `400` and adds nothing to the
+peer table.
+
+A `cancel` payload is the maker's hybrid-signed withdrawal, `Cancel
+{network, order_id, maker_sccp, public_key, signature}` over
+`H("sccp/v1/order-cancel", {network, order_id, maker_sccp})`. It is applied only
+when that key is the order's maker and the order has no take; a relayed copy with
+a forged signature is dropped without touching the book, so relaying a cancel is
+a favour to the maker and never a lever against it.
 
 Object ids are recomputed from content, never taken from the sender: the txid,
-the proof id, the block hash, or the peer URL. The dedupe cache is a bounded,
-insertion-ordered set of `(kind, object_id)` pairs (4096 entries; the oldest is
-evicted first). A duplicate is acknowledged with `duplicate: true` and is not
-applied again. Fanout picks up to four eligible peers at random and never
-includes the peer the envelope arrived from.
+the proof id, the block hash, the peer URL, or a cancel id hashed together with
+its signature. The dedupe cache is bounded *per kind* — 4096 ids each for
+`transaction`, `proof`, `block`, `peer` and `cancel` — and evicts the least
+recently seen id, so a flood of one cheap kind cannot make a block or proof look
+new again. Binding the signature into a cancel id is what keeps that cache from
+becoming a lever: the body of a cancel is public, so an id derived from the body
+alone could be burnt by any relayer with a garbage signature, and the maker's
+genuine cancel would then be discarded as a duplicate. A duplicate is
+acknowledged with `duplicate: true` and is not applied again. Fanout picks up to
+four eligible peers at random and never includes the peer the envelope arrived
+from; only peers the operator named (`sccp node run --peer`) are eligible, so a
+gossiped URL is never a target this node pushes traffic at.
 
 ### 14.3 Peer scoring and pull-sync
 
@@ -1498,6 +1558,23 @@ A peer starts with zero failures. Each failed sync or malformed block response
 adds one; three consecutive failures ban the peer for 300 seconds, and any
 successful response clears the score. Unknown-parent blocks are *not* failures:
 gossip order is not a promise.
+
+The table is a cache with rules, not a list that only grows:
+
+- A peer the operator named (`--peer`) is **trusted**. It may live at a private
+  address, it is never aged out, and it is the only kind of peer gossip is
+  relayed to. Everything else is learned from gossip and is untrusted.
+- An untrusted peer nobody has heard from for an hour is forgotten, and its
+  socket slot is free for the next one. A gossiped URL has to be `http`/`https`
+  with a host and no credentials, query or fragment, and a literal loopback,
+  private, link-local (the cloud metadata endpoint) or multicast address is
+  refused outright — the node will not be talked into fetching an internal
+  endpoint.
+- Scoring a peer never needs a free slot. A failure for a URL the table has not
+  seen evicts the least recently seen untrusted peer and records it; only a table
+  whose every slot is held by a trusted peer gives up (and then returns no
+  record, rather than raising). A ban therefore keeps working when the table is
+  full, which is exactly when it matters.
 
 Pull-sync asks the peer for `/v1/status`, refuses a peer on another network,
 then requests heights `local_height + 1 .. min(remote_height, local_height +
@@ -1509,9 +1586,11 @@ blocks already accepted. A block that cannot be connected (its parent is still
 missing) is counted as `orphaned` and retried by a later sync.
 
 `sccp node run --peer URL` runs this once per URL before serving, through
-`sccp.node.service.sync_peers`. A peer that cannot be reached at all is recorded
-as one failure and skipped: startup must not depend on a peer being up, and the
-peer table bans an address that keeps failing.
+`sccp.node.service.sync_peers`, after adding the URL as a trusted peer. A peer
+that cannot be reached at all is recorded as one failure and skipped: startup
+must not depend on a peer being up, and the peer table bans an address that keeps
+failing. Only an operator-named URL is ever dialled — `HttpPeerClient` re-checks
+its shape at construction, and no gossiped URL reaches it.
 
 ### 14.4 Derived miner ratings (Elo)
 

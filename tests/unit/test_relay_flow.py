@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import stat
 from pathlib import Path
 
 import pytest
@@ -249,6 +250,8 @@ def test_relay_restart_preserves_pending_matches_and_transcripts(
 
     restarted = _relay(signed_match, store=store)
     second = TestClient(create_app(restarted))
+    # The store carries live sessions and receipts: private to the service account.
+    assert stat.S_IMODE(store.stat().st_mode) == 0o600
     pending = second.get(f"/v1/matches/{match_id}").json()
     assert pending["status"] == SessionStatus.PENDING.value
     assert set(pending["certificate"]["start_signatures"]) == {"white"}
