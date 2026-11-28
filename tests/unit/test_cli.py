@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import stat
+import time
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -2725,6 +2726,155 @@ def test_bridge_cancel_refuses_an_order_someone_else_made(
     assert result.exit_code == 1
     assert "is not the maker of order" in result.stderr
     assert posted == []
+
+
+def test_bridge_take_refuses_an_eth_lock_past_the_cap(
+    tmp_path: Path, env: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A lock the node would refuse is refused before anything is signed or sent."""
+    import sccp.cli as cli
+    from sccp.bridge.orders import MAX_ETH_TIMELOCK
+
+    created = _new(tmp_path, env, "--network", "devnet")
+    assert created.exit_code == 0, created.output
+    key = tmp_path / "wallet.key"
+    asked: list[str] = []
+
+    def fake_node(node: str | None, path: str, document: Any = None) -> dict[str, Any]:
+        asked.append(path)
+        return {}
+
+    monkeypatch.setattr(cli, "_node_document", fake_node)
+    result = runner.invoke(
+        app,
+        [
+            "bridge",
+            "take",
+            "--key",
+            str(key),
+            "--order-id",
+            "ab" * 32,
+            "--eth-address",
+            f"0x{'12' * 20}",
+            "--hashlock",
+            "11" * 32,
+            "--eth-timelock",
+            str(int(time.time()) + MAX_ETH_TIMELOCK + 60),
+            "--eth-tx-hash",
+            f"0x{'34' * 32}",
+            "--network",
+            "devnet",
+        ],
+        env=env,
+    )
+    assert result.exit_code == 1
+    assert "more than" in result.stderr
+    assert str(MAX_ETH_TIMELOCK) in result.stderr
+    assert asked == []
+
+
+def test_bridge_take_posts_one_inside_the_cap(
+    tmp_path: Path, env: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The cap check rejects only what the node would: a lock inside it goes out."""
+    import sccp.cli as cli
+
+    created = _new(tmp_path, env, "--network", "devnet")
+    assert created.exit_code == 0, created.output
+    key = tmp_path / "wallet.key"
+    order = "ab" * 32
+    posted: list[str] = []
+
+    def fake_node(node: str | None, path: str, document: Any = None) -> dict[str, Any]:
+        if document is not None:
+            posted.append(path)
+            return {"network": "devnet", "take_id": "cd" * 32, "accepted": True}
+        if path.endswith("/status"):
+            return {"network": "devnet", "height": 50}
+        return {
+            "network": "devnet",
+            "order": {"order_id": order, "maker_sccp": "sccpt1other", "min_sccp_timelock": 0},
+        }
+
+    monkeypatch.setattr(cli, "_node_document", fake_node)
+    result = runner.invoke(
+        app,
+        [
+            "bridge",
+            "take",
+            "--key",
+            str(key),
+            "--order-id",
+            order,
+            "--eth-address",
+            f"0x{'12' * 20}",
+            "--hashlock",
+            "11" * 32,
+            "--eth-timelock",
+            str(int(time.time()) + 3_600),
+            "--eth-tx-hash",
+            f"0x{'34' * 32}",
+            "--network",
+            "devnet",
+        ],
+        env=env,
+    )
+    assert result.exit_code == 0, result.output
+    assert posted == [f"/v1/orders/{order}/takes"]
+
+
+def test_node_policy_prints_what_this_node_holds(
+    env: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The policy is the node's, not consensus: read it instead of guessing."""
+    import sccp.cli as cli
+
+    document = {
+        "network": "devnet",
+        "min_fee": 1,
+        "fee_per_byte": 0,
+        "max_mempool_bytes": 16 * 1024 * 1024,
+        "max_proof_bytes": 4 * 1024 * 1024,
+        "max_pending_per_sender": 128,
+        "max_request_bytes": 2 * 1024 * 1024,
+        "write_rate_per_second": 20.0,
+        "write_burst": 100,
+    }
+    asked: list[str] = []
+
+    def fake_node(node: str | None, path: str, payload: Any = None) -> dict[str, Any]:
+        asked.append(path)
+        return document
+
+    monkeypatch.setattr(cli, "_node_document", fake_node)
+    result = runner.invoke(app, ["node", "policy", "--node", "http://node.test:8645"], env=env)
+    assert result.exit_code == 0, result.output
+    assert asked == ["/v1/policy"]
+    assert "proof bytes:         4194304" in result.stdout
+    assert "pending per sender:  128" in result.stdout
+    assert "writes per second:   20" in result.stdout
+
+    machine = runner.invoke(app, ["--json", "node", "policy"], env=env)
+    assert machine.exit_code == 0, machine.output
+    assert json.loads(machine.stdout) == document
+
+
+def test_node_run_refuses_a_negative_proof_pool_cap(tmp_path: Path, env: dict[str, str]) -> None:
+    result = runner.invoke(
+        app,
+        [
+            "--data-dir",
+            str(tmp_path / "chain"),
+            "node",
+            "run",
+            "--network",
+            "devnet",
+            "--max-proof-bytes=-1",
+        ],
+        env=env,
+    )
+    assert result.exit_code == 2
+    assert "--max-proof-bytes cannot be negative" in result.stderr
 
 
 def test_bridge_eth_lock_signs_locally_when_given_a_key_file(

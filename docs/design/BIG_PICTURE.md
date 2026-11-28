@@ -798,7 +798,10 @@ against an order this node does not hold is still a success (`removed: false`),
 so a retry or a relayed copy is idempotent, and the cancel id the gossip cache
 keys on hashes the signature too, so a relayer cannot burn the id with a garbage
 signature and suppress the maker's real cancel. `sccp bridge cancel --order-id`
-signs and posts one. The order book is **not consensus**: it
+signs and posts one, and so does `#/bridge → Sell ZQWX → My orders → Withdraw
+order` in the explorer, which signs with the unlocked wallet's own key: a
+withdrawal needs no operator credential in either client. The order book is
+**not consensus**: it
 holds no funds, it can be mirrored by anyone, and losing it costs nothing but a
 re-post. A restart loses the in-memory book and every maker re-posts.
 

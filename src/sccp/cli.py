@@ -41,6 +41,7 @@ from sccp.bridge import (
 )
 from sccp.bridge.eth import (
     assert_environment,
+    check_eth_timelock,
     claim_eth,
     get_lock,
     lock_eth,
@@ -578,6 +579,14 @@ def _document_int(document: Mapping[str, object], key: str) -> int:
     if not isinstance(value, int) or isinstance(value, bool):
         _fail(f"the node document has no {key!r} integer")
     return value
+
+
+def _document_number(document: Mapping[str, object], key: str) -> float:
+    """Read a number field from a node document (an integer is a number)."""
+    value = document.get(key)
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        _fail(f"the node document has no {key!r} number")
+    return float(value)
 
 
 def _wallet_for(ctx: typer.Context, key: Path, network: str | None) -> Wallet:
@@ -1522,8 +1531,18 @@ def node_run(
         typer.Option(
             "--mempool-bytes",
             help=(
-                "Cap the canonical size of pending transactions (0 holds nothing, "
+                "Cap the canonical size of pending transactions (0 means unbounded, "
                 "default keeps the built-in 16 MiB)."
+            ),
+        ),
+    ] = None,
+    proof_bytes: Annotated[
+        int | None,
+        typer.Option(
+            "--max-proof-bytes",
+            help=(
+                "Cap the canonical size of pending proofs (0 means unbounded, default "
+                "keeps the built-in 16 MiB)."
             ),
         ),
     ] = None,
@@ -1563,6 +1582,8 @@ def node_run(
         _fail("--peer-poll-seconds needs --peer", code=2)
     if mempool_bytes is not None and mempool_bytes < 0:
         _fail("--mempool-bytes cannot be negative", code=2)
+    if proof_bytes is not None and proof_bytes < 0:
+        _fail("--max-proof-bytes cannot be negative", code=2)
     if max_pending_per_sender is not None and max_pending_per_sender < 0:
         _fail("--max-pending-per-sender cannot be negative", code=2)
     if fee_per_byte is not None and fee_per_byte < 0:
@@ -1604,6 +1625,8 @@ def node_run(
             service.faucet = None
         if mempool_bytes is not None:
             service.mempool.max_bytes = mempool_bytes
+        if proof_bytes is not None:
+            service.mempool.max_proof_bytes = proof_bytes
         if max_pending_per_sender is not None:
             service.mempool.max_per_sender = max_pending_per_sender
         if fee_per_byte is not None:
@@ -1711,6 +1734,34 @@ def node_run(
         if peer_thread is not None:
             peer_thread.join(timeout=5)
         service.close()
+
+
+@node_app.command("policy")
+def node_policy(
+    ctx: typer.Context,
+    node: Annotated[str | None, typer.Option("--node", help="Node to ask.")] = None,
+) -> None:
+    """Print this node's admission policy, which is not consensus.
+
+    ``sccp params`` prints the network's consensus constants; these numbers are
+    one node's choices about what to hold and how fast to accept it. Reading them
+    first is how a wallet sizes a transaction or a proof instead of learning the
+    bound from a ``413`` or a ``429``.
+    """
+    document = _node_document(node, "/v1/policy")
+    if _options(ctx).json_output:
+        _echo_json(document)
+        return
+    rate = _document_number(document, "write_rate_per_second")
+    typer.echo(f"network:             {_document_text(document, 'network')}")
+    typer.echo(f"consensus min fee:   {_document_int(document, 'min_fee')}")
+    typer.echo(f"fee per byte:        {_document_int(document, 'fee_per_byte')}")
+    typer.echo(f"mempool bytes:       {_document_int(document, 'max_mempool_bytes')}")
+    typer.echo(f"proof bytes:         {_document_int(document, 'max_proof_bytes')}")
+    typer.echo(f"pending per sender:  {_document_int(document, 'max_pending_per_sender')}")
+    typer.echo(f"largest body:        {_document_int(document, 'max_request_bytes')} bytes")
+    typer.echo(f"writes per second:   {rate:g}")
+    typer.echo(f"write burst:         {_document_int(document, 'write_burst')}")
 
 
 @witness_app.command("run")
@@ -3249,7 +3300,14 @@ def bridge_take(
     eth_address: Annotated[str, typer.Option("--eth-address", help="Taker's Ethereum address.")],
     hashlock: Annotated[str, typer.Option("--hashlock", help="SHA-256 of the shared preimage.")],
     eth_timelock: Annotated[
-        int, typer.Option("--eth-timelock", help="ETH unlock time, Unix seconds.")
+        int,
+        typer.Option(
+            "--eth-timelock",
+            help=(
+                "ETH unlock time, Unix seconds. Must be in the future and at most "
+                "seven days away: EthHtlc, the order book and this command all cap it."
+            ),
+        ),
     ],
     eth_tx_hash: Annotated[str, typer.Option("--eth-tx-hash", help="The lock transaction hash.")],
     sccp_timelock: Annotated[
@@ -3265,6 +3323,15 @@ def bridge_take(
 ) -> None:
     """Publish the take after locking the ETH leg."""
     params = _resolve_network(ctx, network)
+    # The node refuses a take whose ETH leg is past the cap, and there is nothing
+    # to sign in that case: check first, as `bridge eth-lock` does, so a lock made
+    # from a stale plan fails before a document is built. The node re-checks the
+    # same bound, because a lock near the ceiling can cross it while the taker
+    # waits for confirmations.
+    try:
+        check_eth_timelock(eth_timelock, int(time.time()))
+    except SccpError as exc:
+        _fail(str(exc))
     wallet = _wallet_for(ctx, key, network)
     detail = _node_document(node, f"/v1/orders/{order_id}")
     order = detail.get("order")

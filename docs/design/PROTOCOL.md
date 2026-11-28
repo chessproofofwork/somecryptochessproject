@@ -1458,6 +1458,19 @@ id is rejected instead of replacing the pending one. `POST /v1/blocks` is
 idempotent for a block the node already has and returns 202 for an unknown
 parent so a peer can retry once it receives the ancestor.
 
+The order book is the one part of this surface that is **not consensus**: an
+`Order`, a `Take` and a `Cancel` are hybrid-signed objects a node keeps in memory
+and relays, and the chain never sees them. A take is signed over
+`H("sccp/v1/take", {network, order_id, taker_sccp, taker_eth, hashlock,
+eth_timelock, sccp_timelock_height, eth_tx_hash, nonce})`, and the node refuses
+one whose `eth_timelock` is not in the future or is more than
+`MAX_ETH_TIMELOCK` (seven days) away, one whose `sccp_timelock_height` is not
+after the tip, and one that leaves fewer than the bridge's `sccp_margin` SCCP
+blocks between that height and the ETH unlock. The bounds are what keep a take
+from locking the maker's ZQWX past the point where the taker's ETH is at risk;
+the same week is enforced by `EthHtlc.lock` and by both clients before a lock is
+submitted.
+
 **What a node will hold is policy, not consensus.** The ledger decides whether a
 transaction or proof is valid; a node decides how much unconfirmed work it keeps
 and how fast it accepts writes. Four limits are therefore local, published on

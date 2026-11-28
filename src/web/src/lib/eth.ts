@@ -128,6 +128,34 @@ function addressWord(value: string): string {
   return value.slice(2).toLowerCase().padStart(64, "0");
 }
 
+/** The longest an ETH leg may stay locked; `EthHtlc.MAX_TIMELOCK` and the node agree. */
+export const MAX_ETH_TIMELOCK = 7 * 24 * 60 * 60;
+
+/**
+ * Refuse an ETH lock that is already expired or more than a week away.
+ *
+ * The ZQWX leg is derived from the ETH timestamp, so an unbounded ETH lock is an
+ * unbounded ZQWX lock for the maker. `EthHtlc.lock`, the order book's
+ * `verify_take` and the node's take check all apply the same week; checking here
+ * as well keeps a stale plan from spending gas on a revert.
+ */
+export function checkEthTimelock(timelock: number, now = Math.floor(Date.now() / 1000)): void {
+  if (!Number.isSafeInteger(timelock) || timelock <= 0) {
+    throw new BridgeError("the Ethereum timelock must be a positive Unix time");
+  }
+  if (timelock <= now) {
+    throw new BridgeError(
+      `the Ethereum timelock ${timelock} is not in the future (now is ${now})`,
+    );
+  }
+  if (timelock > now + MAX_ETH_TIMELOCK) {
+    throw new BridgeError(
+      `the Ethereum timelock is more than ${MAX_ETH_TIMELOCK} seconds away; ` +
+        `the latest a lock may name is ${now + MAX_ETH_TIMELOCK}`,
+    );
+  }
+}
+
 /** Calldata for `lock(bytes32 hashlock, uint64 timelock, address beneficiary)`. */
 export function encodeLock(hashlock: string, timelock: number, beneficiary: string): string {
   if (!Number.isSafeInteger(timelock) || timelock <= 0) {
@@ -271,6 +299,7 @@ export async function lockEth(
   value: bigint,
   confirmations: number,
 ): Promise<{ txHash: string; lockId: string | null }> {
+  checkEthTimelock(timelock);
   const txHash = await send(contract, encodeLock(hashlock, timelock, beneficiary), value);
   const mined = await waitForReceipt(txHash, confirmations);
   return { txHash, lockId: lockIdFromReceipt(mined, contract) };

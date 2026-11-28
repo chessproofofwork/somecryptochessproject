@@ -29,7 +29,9 @@ formats and the block rules are untouched, and the one new domain,
   id hashes the body digest *with* the signature, because an id derived from the
   public body alone could be burnt by any relayer holding a garbage signature, and
   the maker's real cancel would then be dropped as a duplicate.
-  `sccp bridge cancel --order-id` signs and posts one.
+  `sccp bridge cancel --order-id` signs and posts one, and so does the explorer's
+  `#/bridge → Sell ZQWX → My orders → Withdraw order`, which signs with the
+  unlocked wallet's own key: withdrawing needs a terminal in neither client.
 - **Ethereum transactions can be signed locally.** `bridge/evm.py` adds
   Keccak-256, secp256k1 ECDSA with deterministic nonces, RLP and the EIP-155
   signing payload, so `sccp bridge eth-lock`, `eth-claim` and `eth-refund` accept
@@ -55,6 +57,11 @@ formats and the block rules are untouched, and the one new domain,
   and drops the cheapest *whole* queue: a sender's transactions are only valid in
   nonce order, so evicting one of them would orphan the rest, and a flood of cheap
   transactions now costs its sender its own queue and nothing more.
+- **A node's admission policy is readable from both clients.** `sccp node policy`
+  prints `GET /v1/policy` (the mempool and proof caps, the fee floor, the body cap
+  and the per-client write rate), and the explorer's dashboard shows the same
+  numbers, so a wallet can size a proof or a transaction instead of learning the
+  bound from a `413` or a `429`.
 - **The HTLC contract has a test suite.** `contracts/test/EthHtlc.t.sol` runs
   against a pinned forge-std submodule and covers lock, claim, refund and the
   timelock cap.
@@ -62,6 +69,14 @@ formats and the block rules are untouched, and the one new domain,
 
 ### Changed
 
+- **Both clients check a bridge timelock the way the node does.** `sccp bridge
+  take` refuses an `--eth-timelock` that is not in the future or is more than
+  `MAX_ETH_TIMELOCK` (seven days) away before it asks the node anything, as
+  `sccp bridge eth-lock` already did, and its help now names the cap. The
+  explorer's `lockEth` calls a new `checkEthTimelock`, pinned against the same
+  boundaries, so a browser cannot sign a lock the contract would revert.
+  `--max-proof-bytes` joins `--mempool-bytes` on `sccp node run`, and the mempool
+  flag's help now says `0` means unbounded, which is what the pool does.
 - **A gossiped peer URL is a hint, never an instruction.** A `peer` envelope is
   applied only from a sender whose key this node can verify; the URL must be
   `http`/`https` with no credentials, query, fragment or private, loopback or
