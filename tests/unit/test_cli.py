@@ -3707,3 +3707,480 @@ def test_explorer_limit_ranges_are_validated_before_any_request(
     )
     assert result.exit_code == 2
     assert message in result.stderr
+
+
+def test_node_read_commands_print_status_mempool_difficulty_epoch_and_peers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sccp.cli as cli
+
+    asset = "ab" * 32
+    documents: dict[str, dict[str, object]] = {
+        "/v1/status": {
+            "network": "devnet",
+            "protocol_version": 1,
+            "height": 42,
+            "tip_hash": "aa" * 32,
+            "genesis_hash": "bb" * 32,
+            "peers": 3,
+            "syncing": False,
+            "mempool": {"transactions": 2, "proofs": 1},
+            "witnesses": 4,
+            "minted": 1_000,
+            "minted_subsidy": 750,
+            "burned": 25,
+            "minted_assets": {asset: 90},
+        },
+        "/v1/mempool": {
+            "network": "devnet",
+            "transactions": ["11" * 32, "22" * 32],
+            "proofs": ["33" * 32],
+        },
+        "/v1/difficulty": {
+            "network": "devnet",
+            "height": 42,
+            "wins_required": 3,
+            "seal_bits": 7,
+            "retarget_interval": 20,
+            "retarget_enabled": True,
+            "history": [{"height": 41, "wins_required": 2, "seal_bits": 6}],
+        },
+        "/v1/epochs/3": {
+            "network": "devnet",
+            "epoch": 3,
+            "matchable": True,
+            "roster_root": "cc" * 32,
+            "ended_at_height": 40,
+            "beacon": {"height": 39, "hash": "dd" * 32},
+            "roster": {"sccpt1alice": 1, "sccpt1bob": 2},
+            "availability": {"sccpt1alice": "ee" * 32},
+            "quotas": {"sccpt1alice": 4},
+        },
+    }
+    peers = [
+        {
+            "url": "http://peer-one.test",
+            "height": 41,
+            "failures": 1,
+            "trusted": True,
+        },
+        {
+            "address": "sccpt1bob",
+            "height": 40,
+            "failures": 0,
+            "banned_until": 99,
+        },
+    ]
+    seen: list[str] = []
+
+    def fake_document(_node: str | None, path: str) -> dict[str, object]:
+        seen.append(path)
+        return documents[path]
+
+    monkeypatch.setattr(cli, "_node_document", fake_document)
+    monkeypatch.setattr(cli, "_node_array", lambda *_args: peers)
+
+    commands = [
+        (["node", "status"], ["height:       42", "mempool:      2 transactions, 1 proofs"]),
+        (["node", "mempool"], ["transactions: 2", "  " + "33" * 32]),
+        (["node", "difficulty"], ["wins required:     3", "bits  6"]),
+        (["node", "epoch", "--epoch", "3"], ["roster:       2 members", "quota 4"]),
+        (["node", "peers"], ["peers: 2", "banned until 99"]),
+    ]
+    for arguments, expected in commands:
+        result = runner.invoke(app, ["--network", "devnet", *arguments])
+        assert result.exit_code == 0, result.output
+        for needle in expected:
+            assert needle in result.stdout, (arguments, needle)
+
+    status = runner.invoke(app, ["--network", "devnet", "node", "status"])
+    assert status.exit_code == 0, status.output
+    assert "  " + (asset[:16] + "…") + "  90" in status.stdout
+    assert seen == [
+        "/v1/status",
+        "/v1/mempool",
+        "/v1/difficulty",
+        "/v1/epochs/3",
+        "/v1/status",
+    ]
+
+
+def test_node_block_prints_header_transactions_and_proofs_with_pgn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sccp.cli as cli
+
+    pgn = '[Event "Devnet"]\n\n1. e4 e5 2. Nf3 *'
+    document = {
+        "network": "devnet",
+        "height": 42,
+        "hash": "aa" * 32,
+        "parent_hash": "bb" * 32,
+        "chain_work": 420,
+        "main_chain": True,
+        "block": {
+            "header": {
+                "timestamp": 1_700_000_000,
+                "epoch": 3,
+                "miner": "sccpt1miner",
+                "beacon_hash": "cc" * 32,
+                "wins_required": 3,
+                "seal_bits": 7,
+            },
+            "coinbase": {},
+            "transactions": [
+                {
+                    "type": "transfer",
+                    "from": "sccpt1sender",
+                    "fee": 10,
+                    "payload": {"to": "sccpt1receiver"},
+                }
+            ],
+            "proofs": [
+                {
+                    "proof_id": "dd" * 32,
+                    "variant": "chess960",
+                    "result": "white",
+                    "termination": "checkmate",
+                    "winner": "sccpt1white",
+                    "opening": {"moves": ["e4", "e5"]},
+                    "pgn": pgn,
+                }
+            ],
+        },
+    }
+    seen: list[str] = []
+
+    def fake_document(_node: str | None, path: str) -> dict[str, object]:
+        seen.append(path)
+        return document
+
+    monkeypatch.setattr(cli, "_node_document", fake_document)
+    result = runner.invoke(
+        app,
+        [
+            "--network",
+            "devnet",
+            "node",
+            "block",
+            "42",
+            "--pgn",
+            "--web",
+            "https://explore.test",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert seen == ["/v1/blocks/42"]
+    assert "height:       42" in result.stdout
+    assert "chain work:   420" in result.stdout
+    assert "main chain:   True" in result.stdout
+    assert "target:       wins 3, 7 seal bits" in result.stdout
+    assert "transactions: 1" in result.stdout
+    assert "proofs:       1" in result.stdout
+    assert "opening: e4 e5" in result.stdout
+    assert pgn in result.stdout
+    assert "web: https://explore.test/#/blocks/42" in result.stdout
+
+
+def test_node_tx_prints_a_confirmed_body_and_the_two_incomplete_cases(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sccp.cli as cli
+
+    txid_value = "12" * 32
+    block_hash = "34" * 32
+    body = {
+        "from": "sccpt1sender",
+        "nonce": 7,
+        "fee": 10,
+        "payload": {"to": "sccpt1receiver", "amount": 50},
+    }
+    seen: list[str] = []
+
+    def fake_document(_node: str | None, path: str) -> dict[str, object]:
+        seen.append(path)
+        if path.startswith("/v1/transactions/"):
+            return {
+                "txid": txid_value,
+                "network": "devnet",
+                "type": "transfer",
+                "in_mempool": False,
+                "height": 42,
+                "block_hash": block_hash,
+            }
+        return {"transactions": [body]}
+
+    monkeypatch.setattr(cli, "_node_document", fake_document)
+    monkeypatch.setattr(cli, "_transaction_in_block", lambda *_args: body)
+    confirmed = runner.invoke(
+        app,
+        ["--network", "devnet", "node", "tx", txid_value, "--web", "https://explore.test"],
+    )
+    assert confirmed.exit_code == 0, confirmed.output
+    assert "height:       42" in confirmed.stdout
+    assert "from:         sccpt1sender" in confirmed.stdout
+    assert "nonce:        7" in confirmed.stdout
+    assert "  amount: 50" in confirmed.stdout
+    assert "web: https://explore.test/#/transactions/" + txid_value in confirmed.stdout
+
+    def mempool_document(_node: str | None, path: str) -> dict[str, object]:
+        seen.append(path)
+        return {
+            "txid": txid_value,
+            "network": "devnet",
+            "type": "transfer",
+            "in_mempool": True,
+            "height": None,
+            "block_hash": None,
+        }
+
+    monkeypatch.setattr(cli, "_node_document", mempool_document)
+    pending = runner.invoke(app, ["--network", "devnet", "node", "tx", txid_value])
+    assert pending.exit_code == 0, pending.output
+    assert "in mempool:   True" in pending.stdout
+    assert "height:" not in pending.stdout
+
+    monkeypatch.setattr(
+        cli,
+        "_node_document",
+        lambda *_args: {
+            "txid": txid_value,
+            "network": "devnet",
+            "type": "transfer",
+            "in_mempool": False,
+            "height": 42,
+            "block_hash": None,
+        },
+    )
+    unknown_block = runner.invoke(app, ["--network", "devnet", "node", "tx", txid_value])
+    assert unknown_block.exit_code == 0, unknown_block.output
+    assert "block:        unknown" in unknown_block.stdout
+
+
+def test_node_match_prints_seats_certificate_and_transcript_pgn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sccp.cli as cli
+
+    document = {
+        "match_id": "match-7",
+        "network": "devnet",
+        "epoch": 3,
+        "round": 2,
+        "variant": "chess960",
+        "seats": ["sccpt1white", "sccpt1black"],
+        "certificate": {
+            "opening": {"start_fen": "start-position", "moves": ["e4", "e5"]},
+            "time_control": {"initial_ms": 300_000, "increment_ms": 2_000, "delay_ms": 100},
+            "engine_white": "stockfish",
+            "engine_black": "lc0",
+        },
+        "transcript": {
+            "result": {"result": "white", "termination": "checkmate", "plies": 31},
+            "pgn": '[Event "Devnet"]\n\n1. e4 e5 *',
+        },
+    }
+    seen: list[str] = []
+
+    def fake_document(_node: str | None, path: str) -> dict[str, object]:
+        seen.append(path)
+        return document
+
+    monkeypatch.setattr(cli, "_node_document", fake_document)
+    result = runner.invoke(app, ["--network", "devnet", "node", "match", "match-7", "--pgn"])
+    assert result.exit_code == 0, result.output
+    assert seen == ["/v1/matches/match-7"]
+    assert "white:        sccpt1white" in result.stdout
+    assert "black:        sccpt1black" in result.stdout
+    assert "start FEN:    start-position" in result.stdout
+    assert "opening:      e4 e5" in result.stdout
+    assert "time control: 300000 ms + 2000 ms / 100 ms delay" in result.stdout
+    assert "result:       white" in result.stdout
+    assert "termination:  checkmate" in result.stdout
+    assert "plies:        31" in result.stdout
+    assert '[Event "Devnet"]' in result.stdout
+
+    partial = {
+        "match_id": "match-8",
+        "network": "devnet",
+        "epoch": 3,
+        "round": 2,
+        "variant": "standard",
+        "seats": ["sccpt1white"],
+    }
+    monkeypatch.setattr(cli, "_node_document", lambda *_args: partial)
+    missing = runner.invoke(app, ["--network", "devnet", "node", "match", "match-8"])
+    assert missing.exit_code == 0, missing.output
+    assert "transcript:   not held by this node" in missing.stdout
+
+
+def test_node_miner_rating_prints_the_record_and_history(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sccp.cli as cli
+
+    document = {
+        "network": "devnet",
+        "address": "sccpt1miner",
+        "rank": 2,
+        "rating": 1602.4,
+        "deviation": 42.2,
+        "volatility": 0.0601,
+        "variant": "chess960",
+        "provisional": False,
+        "wins": 4,
+        "draws": 1,
+        "losses": 2,
+        "games": 7,
+        "history": [
+            {
+                "epoch": 3,
+                "height": 42,
+                "rating": 1602.4,
+                "deviation": 42.2,
+                "games": 3,
+            }
+        ],
+    }
+    seen: list[str] = []
+
+    def fake_document(_node: str | None, path: str) -> dict[str, object]:
+        seen.append(path)
+        return document
+
+    monkeypatch.setattr(cli, "_node_document", fake_document)
+    result = runner.invoke(
+        app,
+        [
+            "--network",
+            "devnet",
+            "node",
+            "miner-rating",
+            "sccpt1miner",
+            "--web",
+            "https://explore.test",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert seen == ["/v1/ratings/sccpt1miner"]
+    assert "rank:         2" in result.stdout
+    assert "rating:       1602.4 ± 42.2" in result.stdout
+    assert "volatility:   0.060100" in result.stdout
+    assert "record:       4W 1D 2L in 7 games" in result.stdout
+    assert "history:      1 periods" in result.stdout
+    assert "epoch     3" in result.stdout
+    assert "web: https://explore.test/#/miners/sccpt1miner" in result.stdout
+
+
+def test_token_holder_transaction_and_miner_views_share_the_overview(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sccp.cli as cli
+
+    seen: list[str] = []
+
+    def fake_document(_node: str | None, path: str) -> dict[str, object]:
+        seen.append(path)
+        return _token_overview_document()
+
+    monkeypatch.setattr(cli, "_node_document", fake_document)
+    prefix = ["--network", "devnet", "--data-dir", str(tmp_path), "node", "token"]
+    cases = [
+        (["holders", "0960"], ["sccpt1holder", "total 5.00"]),
+        (["transactions", "0960", "--limit", "2"], ["transactions: 9 in total", "tx-transfer"]),
+        (["miners", "0960"], ["miners:       1 listed", "sccpt1miner"]),
+    ]
+    for arguments, expected in cases:
+        result = runner.invoke(app, [*prefix, *arguments])
+        assert result.exit_code == 0, result.output
+        for needle in expected:
+            assert needle in result.stdout, (arguments, needle)
+    assert seen == [
+        "/v1/tokens/0960/overview?transaction_limit=1",
+        "/v1/tokens/0960/overview?transaction_limit=2",
+        "/v1/tokens/0960/overview?transaction_limit=1",
+    ]
+
+
+def test_node_tokens_and_local_token_notes_list_what_this_machine_approved(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sccp.cli as cli
+
+    token = _token_document()
+    token["approved"] = False
+    monkeypatch.setattr(
+        cli,
+        "_node_document",
+        lambda *_args: {"network": "devnet", "tokens": [token]},
+    )
+    remember_token_note(
+        token_notes_path(tmp_path),
+        network="devnet",
+        token=token,
+        description="Operator-approved description.\nSecond line.",
+        source="operator",
+    )
+
+    listed = runner.invoke(
+        app, ["--network", "devnet", "--data-dir", str(tmp_path), "node", "tokens"]
+    )
+    assert listed.exit_code == 0, listed.output
+    assert "tokens:       1" in listed.stdout
+    assert "C960: Chess960  ticket 0960  NOT APPROVED, local note" in listed.stdout
+
+    notes = runner.invoke(
+        app,
+        ["--network", "devnet", "--data-dir", str(tmp_path), "node", "token", "notes"],
+    )
+    assert notes.exit_code == 0, notes.output
+    assert f"path:         {token_notes_path(tmp_path)}" in notes.stdout
+    assert "notes:        1" in notes.stdout
+    assert "  0960  chess960" in notes.stdout
+    assert "    Operator-approved description." in notes.stdout
+    assert "    source: operator" in notes.stdout
+
+    empty = runner.invoke(
+        app,
+        [
+            "--network",
+            "devnet",
+            "--data-dir",
+            str(tmp_path / "empty"),
+            "node",
+            "token",
+            "notes",
+        ],
+    )
+    assert empty.exit_code == 0, empty.output
+    assert "notes:        none" in empty.stdout
+
+
+def test_token_note_commands_have_json_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sccp.cli as cli
+
+    monkeypatch.setattr(cli, "_node_document", lambda *_args: _token_document())
+    prefix = ["--json", "--network", "devnet", "--data-dir", str(tmp_path), "node", "token", "note"]
+
+    approved = runner.invoke(
+        app,
+        [*prefix, "approve", "0960", "--description", "JSON note.", "--source", "desk"],
+    )
+    assert approved.exit_code == 0, approved.output
+    document = json.loads(approved.stdout)
+    assert document["ticket"] == "0960"
+    assert document["description"] == "JSON note."
+
+    shown = runner.invoke(app, [*prefix, "show", "0960"])
+    assert shown.exit_code == 0, shown.output
+    assert json.loads(shown.stdout)["source"] == "desk"
+
+    forgotten = runner.invoke(app, [*prefix, "forget", "0960"])
+    assert forgotten.exit_code == 0, forgotten.output
+    assert json.loads(forgotten.stdout) == {
+        "removed": True,
+        "network": "devnet",
+        "reference": "0960",
+    }
