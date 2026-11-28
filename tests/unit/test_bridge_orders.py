@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from sccp.bridge.orders import (
+    MAX_ETH_TIMELOCK,
     OrderBook,
     OrderError,
     order_id,
@@ -203,6 +204,29 @@ def test_the_node_refuses_an_sccp_timelock_that_outlives_the_eth_leg() -> None:
         service.close()
 
 
+def test_the_node_refuses_a_take_that_would_lock_the_maker_for_years() -> None:
+    """A ten-year ETH leg is a griefing device, not a bridge order (F-09)."""
+    service = NodeService.open(DEVNET, clock=lambda: NOW)
+    try:
+        accepted = service.submit_order(_order())
+        trap = sign_take(
+            BOB,
+            DEVNET,
+            order=accepted.order_id,
+            taker_eth=TAKER_ETH,
+            hashlock=HASHLOCK,
+            eth_timelock=NOW + 10 * 365 * 24 * 3_600,
+            sccp_timelock_height=60,
+            eth_tx_hash=TX_HASH,
+            nonce=0,
+        )
+        with pytest.raises(OrderError, match="more than"):
+            service.submit_take(accepted.order_id, trap)
+        assert service.orders.take_for(accepted.order_id) is None
+    finally:
+        service.close()
+
+
 def test_order_validation_rejects_every_malformed_field() -> None:
     order = _order()
     cases: list[tuple[dict[str, object], str]] = [
@@ -237,6 +261,7 @@ def test_take_validation_rejects_every_malformed_field() -> None:
         ({"hashlock": "zz" * 32}, "lowercase hex"),
         ({"eth_tx_hash": "0x12"}, "0x-prefixed"),
         ({"eth_timelock": NOW}, "past"),
+        ({"eth_timelock": NOW + MAX_ETH_TIMELOCK + 1}, "more than"),
         ({"sccp_timelock_height": -1}, "non-negative"),
         ({"nonce": -1}, "non-negative"),
         ({"public_key": "zz"}, "hybrid key"),

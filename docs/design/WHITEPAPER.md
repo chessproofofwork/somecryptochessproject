@@ -1694,6 +1694,7 @@ contract (snapshotted in `tests/fixtures/openapi.json`):
 | `GET /v1/difficulty` | Current and next difficulty, with retarget history |
 | `GET /v1/accounts/{address}` | Native and per-asset balances, bond, nonce and registration |
 | `GET /v1/mempool` | Pending transaction and proof ids |
+| `GET /v1/policy` | This node's mempool bounds, fee floor and per-client write limits (policy, not consensus) |
 | `GET /v1/transactions/{txid}` | Transaction status |
 | `POST /v1/tx` | Submit a signed transaction |
 | `POST /v1/proofs` | Submit a win proof |

@@ -13,14 +13,16 @@ storage and peer clients on shutdown.
 from __future__ import annotations
 
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Final
 
+import anyio
 from fastapi import FastAPI, Query, Request
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from sccp.bridge.orders import Order, Take
 from sccp.errors import (
@@ -30,6 +32,7 @@ from sccp.errors import (
     RateLimitError,
     SccpError,
 )
+from sccp.node.abuse import MAX_REQUEST_BYTES, client_identity
 from sccp.node.models import (
     AccountView,
     BlockList,
@@ -48,6 +51,7 @@ from sccp.node.models import (
     MatchInfo,
     MempoolView,
     MinerRatingDetail,
+    NodePolicy,
     NodeStatus,
     OrderAccepted,
     OrderDetail,
@@ -71,6 +75,105 @@ from sccp.version import __version__
 
 WEB_DIST_ENV = "SCCP_WEB_DIST"
 """Environment variable pointing at a built explorer (a directory with ``index.html``)."""
+
+ROUTE_BODY_LIMITS: Final[Mapping[str, int]] = {
+    "/v1/tx": 32 * 1024,
+    "/v1/faucet": 4 * 1024,
+    "/v1/orders": 32 * 1024,
+    "/v1/proofs": 384 * 1024,
+    "/v1/blocks": MAX_REQUEST_BYTES,
+    "/v1/gossip": MAX_REQUEST_BYTES,
+}
+"""Largest body each write route accepts.
+
+Every cap is above the largest object the route can legitimately carry: a
+transaction is bounded by ``NetworkParams.max_tx_bytes`` (far below 32 KiB), a
+proof carries a PGN of at most 256 KiB, and a block -- or a block in a gossip
+envelope -- is bounded by ``max_block_bytes`` (1 MiB). A request that exceeds its
+route's cap is refused with ``413`` before the body is parsed, so the process is
+never asked to hold an arbitrarily large document.
+"""
+
+TAKE_BODY_LIMIT: Final = 32 * 1024
+"""Largest body ``POST /v1/orders/{order_id}/takes`` accepts."""
+
+PROOF_CONCURRENCY: Final = 2
+"""How many proof replays one node runs at a time."""
+
+
+def body_limit_for(path: str) -> int:
+    """The body cap for ``path``: the route's own, or the global maximum."""
+    limit = ROUTE_BODY_LIMITS.get(path)
+    if limit is not None:
+        return limit
+    if path.startswith("/v1/orders/") and path.endswith("/takes"):
+        return TAKE_BODY_LIMIT
+    return MAX_REQUEST_BYTES
+
+
+class BodyLimitMiddleware:
+    """Refuse an oversized request body before any route parses it.
+
+    This is deliberately a pure ASGI middleware, not a
+    ``BaseHTTPMiddleware``: it wraps ``receive`` so a body sent without a
+    ``Content-Length`` is counted as it streams, and it never buffers the body
+    itself. A declared length over the cap is refused without reading a byte,
+    which is what makes ``curl -d @/dev/zero`` cheap to reject.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        limit = body_limit_for(scope.get("path", ""))
+        headers = {name.lower(): value for name, value in scope.get("headers", [])}
+        declared = headers.get(b"content-length")
+        if declared is not None:
+            try:
+                too_long = int(declared) > limit
+            except ValueError:
+                too_long = True
+            if too_long:
+                await self._reject(scope, receive, send, limit)
+                return
+        received = 0
+        refused = False
+        answered = False
+
+        async def counting_receive() -> Message:
+            nonlocal received, refused
+            message = await receive()
+            if message["type"] == "http.request":
+                received += len(message.get("body", b""))
+                if received > limit:
+                    # End the body early rather than raising: FastAPI turns any
+                    # exception out of body parsing into a 400, which would hide
+                    # the real reason. The response is replaced below instead.
+                    refused = True
+                    return {"type": "http.request", "body": b"", "more_body": False}
+            return message
+
+        async def guarded_send(message: Message) -> None:
+            nonlocal answered
+            if not refused:
+                await send(message)
+                return
+            # The route saw a truncated body and answered something; that answer
+            # is discarded in favour of one 413.
+            if message["type"] == "http.response.start" and not answered:
+                answered = True
+                await self._reject(scope, receive, send, limit)
+
+        await self.app(scope, counting_receive, guarded_send)
+
+    async def _reject(self, scope: Scope, receive: Receive, send: Send, limit: int) -> None:
+        response = _error_response(
+            413, f"request body exceeds the {limit}-byte limit for this route"
+        )
+        await response(scope, receive, send)
 
 
 def web_dist_root() -> Path | None:
@@ -140,8 +243,14 @@ API_DESCRIPTION: Final = """The node's JSON API (PROTOCOL.md section 14.1).
 Every response is a frozen pydantic model and every top-level body names its
 network, so a wallet can refuse a node on the wrong one. `GET /v1/status` is the
 health check. Errors are `{"detail": "..."}`: 400 for a rejected object, 404 for
-an unknown id, 429 for a rate-limited faucet and 202 for a block whose parent is
-unknown.
+an unknown id, 413 for a body over the route's limit, 429 for a rate-limited
+write or faucet grant and 202 for a block whose parent is unknown.
+
+The write routes are limited per client: `POST /v1/tx`, `/v1/proofs`,
+`/v1/blocks`, `/v1/orders` and `/v1/orders/{id}/takes` share a token bucket, and
+`GET /v1/policy` reports it along with the node's mempool bounds. Those numbers
+are this node's policy, not consensus constants -- `/v1/params` carries the
+latter.
 
 The wire formats behind these routes -- transaction payloads, the epoch beacon,
 the block checklist -- are in the protocol document; this page documents the
@@ -192,6 +301,12 @@ def create_app(service: NodeService, *, web_root: Path | None = None) -> FastAPI
         lifespan=lifespan,
     )
     app.state.service = service
+    app.add_middleware(BodyLimitMiddleware)
+    # Replaying a certified game is the most expensive thing a request can ask
+    # for and it holds the GIL-free but CPU-bound chess verifier. Two at a time
+    # keeps the node responsive under a proof flood; the write guard above it
+    # bounds how fast they can be submitted.
+    proof_limiter = anyio.CapacityLimiter(PROOF_CONCURRENCY)
 
     @app.exception_handler(NotFoundError)
     async def _not_found(_: Request, exc: NotFoundError) -> JSONResponse:
@@ -272,23 +387,26 @@ def create_app(service: NodeService, *, web_root: Path | None = None) -> FastAPI
         return service.order_detail(order_id)
 
     @app.post("/v1/orders", response_model=OrderAccepted, tags=["defi"])
-    def submit_order(order: Order) -> OrderAccepted:
+    def submit_order(order: Order, http_request: Request) -> OrderAccepted:
         """Admit a signed order to the off-consensus book.
 
         The order carries its maker's signature over the canonical body; the
         node re-verifies it, checks the maker can cover the give side and returns
         the stored order id. Nothing here touches the chain.
         """
+        service.guard.take(client_identity(http_request), now=service.clock())
         return service.submit_order(order)
 
     @app.post("/v1/orders/{order_id}/takes", response_model=TakeAccepted, tags=["defi"])
-    def submit_take(order_id: str, take: Take) -> TakeAccepted:
+    def submit_take(order_id: str, take: Take, http_request: Request) -> TakeAccepted:
         """Admit a signed take against the order named by the route.
 
         The take must name the same order id as the route and be signed by the
         taker. The node rejects a missing order with ``404`` and a mismatched or
-        unfunded take as a validation error.
+        unfunded take as a validation error; a take whose ETH leg is more than a
+        week away is refused, because the SCCP leg is derived from it.
         """
+        service.guard.take(client_identity(http_request), now=service.clock())
         return service.submit_take(order_id, take)
 
     @app.get("/v1/htlcs", response_model=HtlcList, tags=["defi"])
@@ -338,7 +456,7 @@ def create_app(service: NodeService, *, web_root: Path | None = None) -> FastAPI
         return service.block(reference)
 
     @app.post("/v1/blocks", response_model=BlockView, tags=["chain"])
-    def submit_block(block: Block) -> BlockView:
+    def submit_block(block: Block, http_request: Request) -> BlockView:
         """Validate and admit a signed block, returning the stored view.
 
         The node rebuilds the block from its transactions, checks the parent,
@@ -346,6 +464,7 @@ def create_app(service: NodeService, *, web_root: Path | None = None) -> FastAPI
         known yet is accepted into the orphan pool and answered with ``202``
         rather than treated as invalid.
         """
+        service.guard.take(client_identity(http_request), now=service.clock())
         ingested = service.ingest_block(block)
         if not ingested.accepted:
             raise OrphanBlockError("block is an orphan; parent unknown")
@@ -544,8 +663,10 @@ def create_app(service: NodeService, *, web_root: Path | None = None) -> FastAPI
         ``Retry-After`` header. A disabled faucet is a ``404`` and an unfunded or
         malformed request a ``400``.
         """
-        client = http_request.client.host if http_request.client is not None else "unknown"
-        return service.faucet_request(request.address, client=client, amount=request.amount)
+        service.guard.take(client_identity(http_request), now=service.clock())
+        return service.faucet_request(
+            request.address, client=client_identity(http_request), amount=request.amount
+        )
 
     @app.get("/v1/mempool", response_model=MempoolView, tags=["node"])
     def mempool() -> MempoolView:
@@ -556,6 +677,18 @@ def create_app(service: NodeService, *, web_root: Path | None = None) -> FastAPI
         guarantee.
         """
         return service.mempool_view()
+
+    @app.get("/v1/policy", response_model=NodePolicy, tags=["node"])
+    def policy() -> NodePolicy:
+        """Return this node's admission policy -- not the network's parameters.
+
+        The mempool byte caps, the per-sender bound, the fee floor and the write
+        rate are set by this operator. Two nodes on the same network enforce the
+        same consensus rules and may still answer differently here, so a wallet
+        reads this route to size a transaction or a proof instead of learning the
+        limits from a rejection.
+        """
+        return service.policy_view()
 
     @app.get("/v1/transactions/{txid}", response_model=TransactionRecord, tags=["chain"])
     def transaction(txid: str) -> TransactionRecord:
@@ -568,24 +701,32 @@ def create_app(service: NodeService, *, web_root: Path | None = None) -> FastAPI
         return service.transaction(txid)
 
     @app.post("/v1/tx", response_model=TxAccepted, tags=["ledger"])
-    def submit_tx(tx: Transaction) -> TxAccepted:
+    def submit_tx(tx: Transaction, http_request: Request) -> TxAccepted:
         """Validate a signed transaction and admit it to the mempool.
 
         The node checks the signature, nonce, balance and ledger rules before
         returning the txid. A consensus-invalid transaction is a ``400``; one
-        that is valid but not yet mined stays in the mempool.
+        that is valid but not yet mined stays in the mempool. The pool is
+        bounded and the routes are rate limited, so a ``400`` may also mean
+        "this node will not hold that" (its fee floor, its byte cap or a full
+        bag of proofs) -- ``GET /v1/policy`` reports the numbers.
         """
+        service.guard.take(client_identity(http_request), now=service.clock())
         return service.submit_transaction(tx)
 
     @app.post("/v1/proofs", response_model=ProofAccepted, tags=["ledger"])
-    def submit_proof(proof: WinProof) -> ProofAccepted:
+    async def submit_proof(proof: WinProof, http_request: Request) -> ProofAccepted:
         """Validate a game proof and admit it to the mempool.
 
         A proof is accepted only when the certified transcript replays to the
         claimed result and both seats signed it; otherwise the failure is a
-        ``400`` with the reason.
+        ``400`` with the reason. Replaying a game is the most expensive work a
+        write route can ask for, so this route runs on the worker threadpool
+        behind a small limiter: two replays at a time, whatever the request
+        rate, and the rest of the API keeps answering.
         """
-        return service.announce_proof(proof)
+        service.guard.take(client_identity(http_request), now=service.clock())
+        return await anyio.to_thread.run_sync(service.announce_proof, proof, limiter=proof_limiter)
 
     @app.post("/v1/gossip", response_model=GossipResult, tags=["node"])
     def gossip(envelope: GossipEnvelope) -> GossipResult:

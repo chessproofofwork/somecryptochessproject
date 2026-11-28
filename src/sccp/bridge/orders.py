@@ -39,6 +39,15 @@ TX_HASH = re.compile(r"^0x[0-9a-fA-F]{64}$")
 MAX_ORDERS: Final = 1_000
 MAX_ORDERS_PER_MAKER: Final = 10
 MAX_TAKES: Final = 100
+MAX_ETH_TIMELOCK: Final = 7 * 24 * 60 * 60
+"""Longest ETH leg a take may name, in seconds (seven days).
+
+The SCCP leg is derived from the ETH one, so an unbounded ``eth_timelock`` is an
+unbounded ZQWX lock for the maker. One week covers the slowest confirmation
+policy the bridge offers with room for an operator to notice; a bridge order is
+not a ten-year instrument. Both sides of the book use this constant, so a maker
+and a taker agree on it without negotiating.
+"""
 
 
 class OrderError(ProtocolError):
@@ -285,6 +294,11 @@ def verify_take(take: Take, params: NetworkParams, now: int) -> str:
         raise OrderError("take eth_tx_hash must be a 0x-prefixed 32-byte hash")
     if take.eth_timelock <= now:
         raise OrderError("take eth_timelock is already in the past")
+    if take.eth_timelock > now + MAX_ETH_TIMELOCK:
+        raise OrderError(
+            f"take eth_timelock {take.eth_timelock} is more than {MAX_ETH_TIMELOCK} seconds "
+            f"away; the latest this book accepts is {now + MAX_ETH_TIMELOCK}"
+        )
     if take.sccp_timelock_height < 0 or take.nonce < 0:
         raise OrderError("take height and nonce must be non-negative")
     digest = take_id(take)

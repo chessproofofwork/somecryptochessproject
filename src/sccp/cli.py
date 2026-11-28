@@ -88,6 +88,7 @@ from sccp.miner.epoch_follower import EpochFollower, _token_variants
 from sccp.miner.heartbeat import Heartbeat
 from sccp.miner.matchmaker import Matchmaker
 from sccp.miner.matchmaker import create_app as create_matchmaker_app
+from sccp.node.abuse import forwarded_allow_ips, trust_proxy_enabled
 from sccp.node.app import create_app as create_node_app
 from sccp.node.app import web_dist_root
 from sccp.node.miner import NodeMiner, proof_summary
@@ -1493,6 +1494,43 @@ def node_run(
             help="Serve the built explorer (src/web/dist) at / next to the JSON API.",
         ),
     ] = False,
+    mempool_bytes: Annotated[
+        int | None,
+        typer.Option(
+            "--mempool-bytes",
+            help=(
+                "Cap the canonical size of pending transactions (0 holds nothing, "
+                "default keeps the built-in 16 MiB)."
+            ),
+        ),
+    ] = None,
+    max_pending_per_sender: Annotated[
+        int | None,
+        typer.Option(
+            "--max-pending-per-sender",
+            help="How many transactions one sender may keep pending (default 128).",
+        ),
+    ] = None,
+    fee_per_byte: Annotated[
+        int | None,
+        typer.Option(
+            "--fee-per-byte",
+            help=(
+                "Refuse transactions paying less than this per canonical byte, on top "
+                "of the consensus minimum (default 0)."
+            ),
+        ),
+    ] = None,
+    trust_proxy: Annotated[
+        bool | None,
+        typer.Option(
+            "--trust-proxy/--no-trust-proxy",
+            help=(
+                "Believe X-Forwarded-For from the reverse proxy in front of this node, "
+                "for per-client limits (default: SCCP_TRUST_PROXY, else off)."
+            ),
+        ),
+    ] = None,
 ) -> None:
     """Serve the node API over HTTP, replaying the chain in ``--data-dir``."""
     params = _resolve_network(ctx, network)
@@ -1500,6 +1538,12 @@ def node_run(
         _fail("--peer-poll-seconds cannot be negative", code=2)
     if peer_poll_seconds > 0 and not peer:
         _fail("--peer-poll-seconds needs --peer", code=2)
+    if mempool_bytes is not None and mempool_bytes < 0:
+        _fail("--mempool-bytes cannot be negative", code=2)
+    if max_pending_per_sender is not None and max_pending_per_sender < 0:
+        _fail("--max-pending-per-sender cannot be negative", code=2)
+    if fee_per_byte is not None and fee_per_byte < 0:
+        _fail("--fee-per-byte cannot be negative", code=2)
     if mine:
         if miner_address is None:
             _fail("--mine needs --miner-address", code=2)
@@ -1535,7 +1579,21 @@ def node_run(
     try:
         if no_faucet:
             service.faucet = None
+        if mempool_bytes is not None:
+            service.mempool.max_bytes = mempool_bytes
+        if max_pending_per_sender is not None:
+            service.mempool.max_per_sender = max_pending_per_sender
+        if fee_per_byte is not None:
+            service.mempool.fee_per_byte = fee_per_byte
         _run(service.check_startup)
+        for url in peer or ():
+            # An operator-named peer is trusted: it may live at a private address,
+            # it is never aged out, and it is the only kind of peer gossip is
+            # relayed to. A URL learned from gossip is never dialled.
+            try:
+                service.add_peer(url, trusted=True)
+            except SccpError as exc:
+                _fail(f"--peer {url}: {exc}", code=2)
         reports = sync_peers(service, tuple(peer or ()))
         status = service.status()
         synced = {report.peer for report in reports}
@@ -1607,7 +1665,19 @@ def node_run(
 
         import uvicorn
 
-        uvicorn.run(create_node_app(service, web_root=web_root), host=host, port=port)
+        # The proxy headers are an explicit decision, not a default: without
+        # --trust-proxy the client address is the socket's peer, which is what
+        # the write guard and the faucet key on. With it, uvicorn rewrites
+        # request.client from X-Forwarded-For, and only for a connection from a
+        # trusted proxy -- so a direct caller cannot pick its own bucket.
+        believe_proxy = trust_proxy_enabled() if trust_proxy is None else trust_proxy
+        uvicorn.run(
+            create_node_app(service, web_root=web_root),
+            host=host,
+            port=port,
+            proxy_headers=believe_proxy,
+            forwarded_allow_ips=",".join(forwarded_allow_ips()),
+        )
     finally:
         if stop is not None:
             stop.set()

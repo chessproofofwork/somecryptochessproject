@@ -376,6 +376,25 @@ landing listener to `listen 81` in
 `/relay` on the app origin either way — splitting them across hosts brings back
 the CORS problem this design removes.
 
+### Request limits behind the proxy
+
+The node bounds what one caller can make it hold or do: a body-size cap per write
+route (`413` above it), a token bucket per client on the write routes (`429` with
+`Retry-After`) and two-at-a-time proof replay. None of that can work through a
+proxy unless the node knows the browser's address:
+
+- `deploy/explorer/nginx.conf` uses `real_ip_header X-Forwarded-For` with
+  `set_real_ip_from` for Caddy, so its own `limit_req`/`limit_conn` zones key on
+  the visitor rather than on Caddy's loopback address.
+- The node container in `docker-compose.yml` sets `SCCP_TRUST_PROXY=1`, so the
+  node believes `X-Forwarded-For` from `SCCP_FORWARDED_ALLOW_IPS` (loopback by
+  default). A node started by hand behind a proxy needs the same flag:
+  `sccp node run ... --trust-proxy`. Without it every request looks like it came
+  from the proxy and the limits become one shared bucket.
+
+The numbers themselves are on `GET /v1/policy`; they are node policy, not
+consensus, and `/v1/params` never carries them.
+
 ## Rollback
 
 The last five releases stay on disk for each origin. List them and move the

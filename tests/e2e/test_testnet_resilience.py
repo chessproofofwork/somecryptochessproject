@@ -693,9 +693,10 @@ def test_bounded_pools_evict_stale_work_and_cap_selection(devnet_chain: Any) -> 
     """The mempool, gossip cache and peer-abuse table all have hard bounds.
 
     A testnet that keeps running must not grow these structures without limit:
-    stale transactions expire, block selection respects the size budget, the
-    dedupe cache evicts its oldest entry, and a failing peer is banned and then
-    becomes eligible again after the ban window.
+    stale transactions expire, admission respects a byte cap, block selection
+    respects the size budget, the dedupe cache evicts its least recently seen
+    entry per kind, and a failing peer is banned and then scored again after the
+    ban window.
     """
     chain = _fork(devnet_chain)
     pool = Mempool(params=chain.params, tip_state=chain.state, book=chain.book)
@@ -705,6 +706,15 @@ def test_bounded_pools_evict_stale_work_and_cap_selection(devnet_chain: Any) -> 
         )
         pool.add_transaction(tx)
     assert pool.pending_transaction_count == 40
+
+    # A pool that cannot hold the transaction says so instead of growing.
+    capped = Mempool(params=chain.params, tip_state=chain.state, book=chain.book, max_bytes=1)
+    with pytest.raises(MempoolError, match="mempool is full"):
+        capped.add_transaction(
+            WalletService(chain.params, capped.projection).build_transfer(
+                FAUCET, MINER_ADDRESS, 1_000
+            )
+        )
 
     entries = list(pool.transactions.values())
     budget = entries[0].size + entries[1].size
@@ -721,9 +731,12 @@ def test_bounded_pools_evict_stale_work_and_cap_selection(devnet_chain: Any) -> 
     for index in range(4):
         assert cache.check_and_add(GossipKind.TRANSACTION, f"id-{index}") is True
     assert len(cache) == 3
-    assert ("transaction", "id-0") not in cache.seen
+    assert "id-0" not in cache.seen["transaction"]
     assert cache.check_and_add(GossipKind.TRANSACTION, "id-3") is False
     assert len(cache) == 3
+    # Each kind has its own bound, so a transaction flood cannot evict a block id.
+    assert cache.check_and_add(GossipKind.BLOCK, "blk") is True
+    assert "blk" in cache.seen["block"]
 
     peers = PeerTable()
     for _ in range(MAX_PEER_FAILURES):
@@ -731,4 +744,15 @@ def test_bounded_pools_evict_stale_work_and_cap_selection(devnet_chain: Any) -> 
     assert peers.is_banned("http://bad", now=0) is True
     assert peers.eligible(now=0) == []
     assert peers.is_banned("http://bad", now=BAN_SECONDS) is False
-    assert [record.url for record in peers.eligible(now=BAN_SECONDS)] == ["http://bad"]
+    # It is scored, un-banned and still known -- but a URL learned from gossip is
+    # never a fanout target, so only the table shows it.
+    assert [record.url for record in peers.eligible(now=BAN_SECONDS)] == []
+    assert "http://bad" in peers
+    recovered = peers.record_success("http://bad", height=1, now=BAN_SECONDS)
+    assert recovered is not None and recovered.failures == 0
+
+    trusted = PeerTable()
+    for _ in range(MAX_PEER_FAILURES):
+        trusted.record_failure("http://trusted", now=0)
+    trusted.add("http://trusted", now=BAN_SECONDS, trusted=True)
+    assert [record.url for record in trusted.eligible(now=BAN_SECONDS)] == ["http://trusted"]

@@ -26,6 +26,7 @@ survive.
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -790,12 +791,15 @@ class Matchmaker:
             },
         }
         try:
-            self._store.parent.mkdir(parents=True, exist_ok=True)
+            # The store holds live match sessions and their receipts; keep it
+            # private to the service account. The temporary file is created with
+            # the final mode so the rename never widens it.
+            self._store.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             temporary = self._store.with_name(self._store.name + ".tmp")
-            temporary.write_text(
-                json.dumps(document, sort_keys=True, indent=2) + "\n",
-                encoding="utf-8",
-            )
+            descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                handle.write(json.dumps(document, sort_keys=True, indent=2) + "\n")
+            os.chmod(temporary, 0o600)
             temporary.replace(self._store)
         except OSError as exc:
             raise RelayError(f"cannot write relay store {self._store}: {exc}") from None

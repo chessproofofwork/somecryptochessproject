@@ -45,6 +45,7 @@ from sccp.errors import (
     NotFoundError,
     ProtocolError,
 )
+from sccp.node.abuse import MAX_REQUEST_BYTES, WriteGuard
 from sccp.node.faucet import Faucet
 from sccp.node.models import (
     AccountView,
@@ -69,6 +70,7 @@ from sccp.node.models import (
     MempoolView,
     MinerRatingDetail,
     MinerRatingView,
+    NodePolicy,
     NodeStatus,
     OrderAccepted,
     OrderDetail,
@@ -100,11 +102,13 @@ from sccp.node.p2p import (
     GossipEnvelope,
     GossipKind,
     PeerClient,
+    PeerRecord,
     PeerTable,
     choose_fanout,
     fetch_blocks,
     object_id_of,
     plan_sync,
+    validate_peer_url,
     verify_envelope,
 )
 from sccp.protocol.models import Beacon, Block, Transaction, Transcript, TxType, WinProof
@@ -317,6 +321,8 @@ class NodeService:
     beacons: dict[int, Beacon] = field(default_factory=dict)
     peers: PeerTable = field(default_factory=PeerTable)
     gossip: GossipCache = field(default_factory=GossipCache)
+    guard: WriteGuard = field(default_factory=WriteGuard)
+    """Per-client write limits in front of the expensive routes (node policy)."""
     rng: random.Random = field(default_factory=random.Random)
     faucet: Faucet | None = None
     bridge: EthEnvironment | None = None
@@ -1068,6 +1074,25 @@ class NodeService:
             proofs=tuple(sorted(self.mempool.proofs)),
         )
 
+    def policy_view(self) -> NodePolicy:
+        """This node's admission policy: what it holds, and how fast it accepts.
+
+        None of these values are consensus and none are in ``/v1/params``: two
+        nodes on one network accept the same blocks while disagreeing about how
+        much unconfirmed work to keep or how many writes one client may make.
+        """
+        return NodePolicy(
+            network=self.params.network_id,
+            min_fee=self.params.min_fee,
+            fee_per_byte=self.mempool.fee_per_byte,
+            max_mempool_bytes=self.mempool.max_bytes,
+            max_proof_bytes=self.mempool.max_proof_bytes,
+            max_pending_per_sender=self.mempool.max_per_sender,
+            max_request_bytes=MAX_REQUEST_BYTES,
+            write_rate_per_second=self.guard.rate,
+            write_burst=self.guard.burst,
+        )
+
     def game(self, game_hash: str) -> GameView:
         """The proof status for ``game_hash``."""
         record = self.chain.state.proofs.get(game_hash)
@@ -1236,9 +1261,19 @@ class NodeService:
                 failures=record.failures,
                 banned_until=record.banned_until,
                 last_seen=record.last_seen,
+                trusted=record.trusted,
             )
             for _, record in sorted(self.peers.records.items())
         )
+
+    def add_peer(self, url: str, *, trusted: bool = False) -> PeerRecord:
+        """Add a peer to the table, optionally as one the operator named.
+
+        ``trusted=True`` is what ``sccp node run --peer`` passes: that peer is
+        exempt from the private-address rule, is never aged out and is the only
+        kind of peer gossip is relayed to.
+        """
+        return self.peers.add(url, now=self.clock(), trusted=trusted)
 
     def transcript(self, match_id: str) -> Transcript:
         """The full transcript for ``match_id``, when the node has seen it."""
@@ -1360,8 +1395,16 @@ class NodeService:
         account = self.chain.state.accounts.get(address)
         return account.public_key if account is not None else None
 
-    def apply_gossip(self, envelope: GossipEnvelope) -> None:
-        """Route one verified envelope to the ledger operation it names."""
+    def apply_gossip(self, envelope: GossipEnvelope, *, signer_key: str | None = None) -> None:
+        """Route one verified envelope to the ledger operation it names.
+
+        A ``peer`` envelope is the one kind whose payload has no signature of its
+        own -- the URL is only as trustworthy as the sender -- so it is accepted
+        only from an identity this node can verify: ``signer_key`` from the
+        transport, or the key the ledger registered for the sender. Blocks,
+        proofs and transactions carry their own signatures and are revalidated
+        by the ledger, so an unknown sender may still relay those.
+        """
         payload = envelope.payload
         if envelope.kind is GossipKind.TRANSACTION:
             self.submit_transaction(Transaction.model_validate(payload.get("transaction")))
@@ -1370,6 +1413,11 @@ class NodeService:
         elif envelope.kind is GossipKind.BLOCK:
             self.ingest_block(Block.model_validate(payload.get("block")))
         else:
+            if (signer_key or self.known_public_key(envelope.sender)) is None:
+                raise GossipError(
+                    f"peer envelope from {envelope.sender} is unverifiable: this node has "
+                    "no public key for that address"
+                )
             url = payload.get("url")
             if not isinstance(url, str) or not url:
                 raise GossipError("a peer envelope needs a url")
@@ -1388,7 +1436,12 @@ class NodeService:
         (passed in, or registered in the ledger). Unknown senders may still
         relay blocks, proofs and transactions because those carry their own
         signatures and are re-validated by the ledger; their identity only
-        feeds the abuse score.
+        feeds the abuse score. A ``peer`` envelope is the exception: it is only
+        accepted from a sender this node can verify, and the URL it names is
+        validated before it enters the peer table.
+
+        Fanout goes to trusted peers only, so a gossiped URL is never a target
+        this node pushes traffic at.
         """
         if envelope.network != self.params.network_id:
             raise GossipError(
@@ -1400,7 +1453,7 @@ class NodeService:
         object_id = object_id_of(envelope.kind, envelope.payload)
         duplicate = not self.gossip.check_and_add(envelope.kind, object_id, now=self.clock())
         if not duplicate:
-            self.apply_gossip(envelope)
+            self.apply_gossip(envelope, signer_key=key)
         exclude = (peer,) if peer is not None else ()
         targets = choose_fanout(
             self.peers.eligible(now=self.clock()),
@@ -1482,7 +1535,13 @@ class HttpPeerClient:
         client: httpx.Client | None = None,
         timeout: float = 10.0,
     ) -> None:
-        self.base_url = base_url.rstrip("/")
+        # The URL this node is about to fetch is re-checked here, not only when
+        # it was learned: a base URL that is not http(s) with a host is refused
+        # before a request is made. A private address is allowed at this point
+        # because the only way a URL gets here is the operator naming it
+        # (``--peer http://127.0.0.1:8645`` is a legitimate replica); gossip
+        # URLs are refused earlier, by ``PeerTable.add``.
+        self.base_url = validate_peer_url(base_url, allow_private=True)
         self._client = client if client is not None else httpx.Client(timeout=timeout)
         self._owns_client = client is None
 

@@ -804,8 +804,8 @@ def test_node_run_serves_the_app(data_dir: Path, monkeypatch: pytest.MonkeyPatch
 
     served: dict[str, Any] = {}
 
-    def fake_run(application: Any, *, host: str, port: int) -> None:
-        served.update(app=application, host=host, port=port)
+    def fake_run(application: Any, *, host: str, port: int, **options: Any) -> None:
+        served.update(app=application, host=host, port=port, options=options)
 
     monkeypatch.setattr(uvicorn, "run", fake_run)
     result = runner.invoke(
@@ -925,7 +925,7 @@ def test_node_run_starts_the_settlement_miner(
 
     served: dict[str, Any] = {}
     monkeypatch.setattr(
-        uvicorn, "run", lambda application, *, host, port: served.update(app=application)
+        uvicorn, "run", lambda application, *, host, port, **options: served.update(app=application)
     )
     result = runner.invoke(
         app,
@@ -952,7 +952,7 @@ def test_node_run_can_hide_the_faucet(data_dir: Path, monkeypatch: pytest.Monkey
 
     served: dict[str, Any] = {}
     monkeypatch.setattr(
-        uvicorn, "run", lambda application, *, host, port: served.update(app=application)
+        uvicorn, "run", lambda application, *, host, port, **options: served.update(app=application)
     )
     result = runner.invoke(
         app,

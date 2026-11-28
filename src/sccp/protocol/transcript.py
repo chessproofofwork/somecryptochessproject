@@ -13,6 +13,7 @@ is recomputed rather than copied.
 from __future__ import annotations
 
 import json
+import os
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Final, cast
@@ -754,15 +755,23 @@ def proof_from_transcript(
 
 
 def save_transcript(path: Path, transcript: Transcript) -> None:
-    """Write a transcript as canonical-looking JSON, atomically."""
+    """Write a transcript as canonical-looking JSON, atomically.
+
+    The file holds a complete signed game, which the relay and the miner treat
+    as an input, so it is written ``0600`` inside a ``0700`` directory: nothing
+    here is a secret, but a transcript that another local user can rewrite is a
+    transcript this process cannot trust on the next read either.
+    """
     document = transcript.model_dump(mode="json")
     try:
-        path.parent.mkdir(parents=True, exist_ok=True)
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         temporary = path.with_name(path.name + ".tmp")
-        temporary.write_text(
-            json.dumps(document, sort_keys=True, indent=2) + "\n",
-            encoding="utf-8",
-        )
+        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(document, sort_keys=True, indent=2) + "\n")
+        # ``os.open``'s mode only applies when the file is created, so a stale
+        # temporary left by an older build is tightened here as well.
+        os.chmod(temporary, 0o600)
         temporary.replace(path)
     except OSError as exc:
         raise TranscriptError(f"cannot write transcript {path}: {exc}") from None

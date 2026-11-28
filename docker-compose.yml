@@ -81,6 +81,13 @@ services:
       SCCP_ETH_HTLC_CONTRACT: ${SCCP_ETH_HTLC_CONTRACT:-}
       SCCP_ETH_CONFIRMATIONS: ${SCCP_ETH_CONFIRMATIONS:-}
       SCCP_ETH_SCCP_MARGIN: ${SCCP_ETH_SCCP_MARGIN:-}
+      # The explorer's nginx terminator fronts this node on loopback and sets
+      # X-Forwarded-For, so the per-client write limits and the faucet key on the
+      # browser's address instead of nginx's. uvicorn only believes the header
+      # from SCCP_FORWARDED_ALLOW_IPS (loopback by default), so a direct caller
+      # on :8645 still cannot choose its own bucket.
+      SCCP_TRUST_PROXY: "1"
+      SCCP_FORWARDED_ALLOW_IPS: ${SCCP_FORWARDED_ALLOW_IPS:-127.0.0.1}
     ports:
       - "8645:8645"
     volumes:

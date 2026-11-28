@@ -13,6 +13,7 @@ from typing import Any
 
 import httpx
 import pytest
+from fastapi import Request
 from fastapi.routing import APIRoute
 
 from sccp.chain.dex import NATIVE_ASSET
@@ -811,6 +812,132 @@ def test_web_dist_root_honours_the_environment_override(
 def _contract() -> dict[str, Any]:
     """The current schema, without prose or the package-version-dependent info."""
     return openapi_contract(create_app(NodeService.open(DEVNET)))
+
+
+def test_policy_route_reports_node_limits_separately_from_consensus() -> None:
+    service = _node()
+    with _client(service) as client:
+        payload = client.get("/v1/policy").json()
+        params = client.get("/v1/params").json()
+    assert payload["network"] == "devnet"
+    assert payload["min_fee"] == params["min_fee"]
+    assert payload["max_mempool_bytes"] == service.mempool.max_bytes
+    assert payload["max_proof_bytes"] == service.mempool.max_proof_bytes
+    assert payload["max_pending_per_sender"] == service.mempool.max_per_sender
+    assert payload["fee_per_byte"] == service.mempool.fee_per_byte
+    assert payload["max_request_bytes"] >= params["max_block_bytes"]
+    assert payload["write_rate_per_second"] > 0 and payload["write_burst"] > 0
+    # These knobs are policy, so they must not have leaked into /v1/params.
+    for key in (
+        "max_mempool_bytes",
+        "max_proof_bytes",
+        "max_pending_per_sender",
+        "fee_per_byte",
+        "write_rate_per_second",
+    ):
+        assert key not in params
+    service.close()
+
+
+def test_an_oversized_request_body_is_refused_before_it_is_parsed() -> None:
+    service = _node()
+    with _client(service) as client:
+        declared = client.post(
+            "/v1/tx",
+            content=b"x" * (32 * 1024 + 1),
+            headers={"content-type": "application/json"},
+        )
+        assert declared.status_code == 413
+        assert "32" in declared.json()["detail"]
+
+        # A body with no declared length is counted as it streams.
+        def body() -> Any:
+            yield b"{" + b" " * 4096
+            yield b" " * (2 * 1024 * 1024)
+
+        streamed = client.post(
+            "/v1/gossip",
+            content=body(),
+            headers={"content-type": "application/json"},
+        )
+        assert streamed.status_code == 413
+        # Reads are never capped by the write-route limits.
+        assert client.get("/v1/status").status_code == 200
+    service.close()
+
+
+def test_the_write_routes_are_rate_limited_per_client() -> None:
+    service = _node()
+    service.guard.burst = 2
+    service.guard.rate = 0.001
+    addresses = [
+        encode_address(hybrid_keypair_from_seed(bytes([index]) * 32).public_key_bytes, DEVNET)
+        for index in range(1, 4)
+    ]
+    with _client(service) as client:
+        for address in addresses[:2]:
+            granted = client.post("/v1/faucet", json={"address": address})
+            assert granted.status_code == 200, granted.text
+        refused = client.post("/v1/faucet", json={"address": addresses[2]})
+    assert refused.status_code == 429
+    assert "too many writes" in refused.json()["detail"]
+    assert int(refused.headers["retry-after"]) >= 1
+    service.close()
+
+
+def test_a_trusted_proxy_header_is_ignored_unless_it_is_opted_into(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from sccp.node.abuse import TRUST_PROXY_ENV, WriteGuard, client_identity
+
+    monkeypatch.delenv(TRUST_PROXY_ENV, raising=False)
+
+    def proxied(peer: str) -> Request:
+        return Request(
+            {
+                "type": "http",
+                "method": "POST",
+                "path": "/v1/tx",
+                "headers": [(b"x-forwarded-for", b"1.2.3.4, 5.6.7.8")],
+                "client": (peer, 4242),
+            }
+        )
+
+    # Header-controlled input is not an identity, so the socket address wins.
+    assert client_identity(proxied("10.0.0.9")) == "10.0.0.9"
+    monkeypatch.setenv(TRUST_PROXY_ENV, "1")
+    # Behind the loopback terminator only the rightmost entry counts: the left
+    # one is whatever the client wrote.
+    assert client_identity(proxied("127.0.0.1")) == "5.6.7.8"
+    # A caller that reaches the port directly still cannot choose its bucket.
+    assert client_identity(proxied("10.0.0.9")) == "10.0.0.9"
+    guard = WriteGuard(rate=1.0, burst=1)
+    guard.take("1.2.3.4", now=0)
+    assert guard.buckets["1.2.3.4"][0] == 0.0
+    with pytest.raises(Exception, match="too many writes"):
+        guard.take("1.2.3.4", now=0)
+    guard.take("1.2.3.4", now=2)
+
+
+def test_the_write_guard_forgets_clients_and_can_be_disabled() -> None:
+    from sccp.node.abuse import WriteGuard
+
+    guard = WriteGuard(rate=1.0, burst=2, max_clients=2)
+    for client in ("a", "b", "c"):
+        guard.take(client, now=0)
+    # The table of buckets is bounded too: the least recently seen client goes.
+    assert set(guard.buckets) == {"b", "c"}
+    # A bucket that has refilled and sat still for a minute is dropped first.
+    stale = WriteGuard(rate=1.0, burst=1, max_clients=1)
+    stale.take("old", now=0)
+    stale.buckets["old"] = (1.0, 0.0)
+    stale.take("new", now=120)
+    assert set(stale.buckets) == {"new"}
+    # rate 0 disables the guard entirely, which is what a private node may want.
+    off = WriteGuard(rate=0.0, burst=0)
+    for _ in range(5):
+        off.take("anyone", now=0)
+    assert off.buckets == {}
 
 
 def test_openapi_contract_has_not_changed() -> None:

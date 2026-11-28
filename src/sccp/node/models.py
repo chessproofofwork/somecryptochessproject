@@ -252,6 +252,34 @@ class MempoolView(ProtocolModel):
     proofs: tuple[str, ...] = ()
 
 
+class NodePolicy(ProtocolModel):
+    """``GET /v1/policy``: this node's admission policy, which is not consensus.
+
+    Two nodes on the same network accept the same blocks and the same
+    transactions; they may still disagree about what to *hold*. These are the
+    knobs an operator sets, so a wallet can size a transaction or a proof and
+    read the answer instead of discovering it through a rejection.
+    """
+
+    network: str = Field(min_length=1)
+    min_fee: int = Field(ge=0)
+    """The consensus minimum fee, from ``NetworkParams``."""
+    fee_per_byte: int = Field(ge=0)
+    """This node's own floor, per canonical byte; 0 means only ``min_fee`` applies."""
+    max_mempool_bytes: int = Field(ge=0)
+    """Cap on the canonical size of pending transactions; 0 means unbounded."""
+    max_proof_bytes: int = Field(ge=0)
+    """Cap on the canonical size of pending proofs; 0 means unbounded."""
+    max_pending_per_sender: int = Field(ge=0)
+    """How many transactions one sender may keep pending; 0 means unbounded."""
+    max_request_bytes: int = Field(ge=1)
+    """Largest request body any route accepts."""
+    write_rate_per_second: float = Field(ge=0)
+    """Sustained writes per second per client on the expensive routes."""
+    write_burst: int = Field(ge=0)
+    """Writes one client may make back-to-back before the rate applies."""
+
+
 class GameView(ProtocolModel):
     """``GET /v1/games/{game_hash}``: proof status for one game."""
 
@@ -317,6 +345,8 @@ class PeerView(ProtocolModel):
     failures: int = Field(default=0, ge=0)
     banned_until: int = Field(default=0, ge=0)
     last_seen: int = Field(default=0, ge=0)
+    trusted: bool = False
+    """Nominated by the operator; the only kind of peer gossip is relayed to."""
 
 
 class GossipResult(ProtocolModel):

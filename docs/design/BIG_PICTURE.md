@@ -800,7 +800,10 @@ because 18 decimals exceed JavaScript's safe integer range; ZQWX amounts stay
 JSON integers. `expiry` is Unix seconds and `min_sccp_timelock` is an SCCP block
 height, because the two chains share no clock: `sccp_timelock_height` turns the ETH
 timestamp into the latest safe height using `target_block_seconds` and
-`sccp_margin`, and both the browser and the node refuse a take below it. Orders are
+`sccp_margin`, and both the browser and the node refuse a take below it. The node
+also refuses a take whose ETH leg is more than `MAX_ETH_TIMELOCK` (seven days)
+away: the SCCP height is derived from that timestamp, so an unbounded ETH leg is
+an unbounded ZQWX lock for the maker. Orders are
 whole-order: one take, one fill. A maker bot re-quotes rather than tracking partial
 fills, which keeps the book a list of firm quotes instead of a second, un-audited
 matching engine.
