@@ -179,3 +179,49 @@ def test_the_stack_runs_three_clock_witnesses() -> None:
     assert "8647:8647" not in text and "8648:8648" not in text, (
         "the witnesses are internal evidence sources, not a published API"
     )
+
+
+def _service_block(text: str, name: str) -> str:
+    """The lines of one compose service, from its header to the next sibling."""
+    lines = text.splitlines()
+    start = lines.index(f"  {name}:")
+    block: list[str] = []
+    for line in lines[start + 1 :]:
+        if line.strip() and not line.startswith("    "):
+            break
+        block.append(line)
+    return "\n".join(block)
+
+
+def test_a_wedged_node_or_relay_is_restarted_not_left_running() -> None:
+    """`restart:` fires on exit; the failures here never exit.
+
+    On 2026-11-28 the node was alive at 24% CPU, replaying, and had never bound
+    8645: the host answered, every container said `running`, and the public API
+    returned 502 for hours. The healthcheck is what notices; the autoheal sidecar
+    is what acts on it.
+    """
+    text = COMPOSE.read_text(encoding="utf-8")
+    sidecar = _service_block(text, "autoheal")
+    assert "willfarrell/autoheal:" in sidecar, "the restart-on-unhealthy sidecar is gone"
+    assert "/var/run/docker.sock:/var/run/docker.sock" in sidecar
+    assert "AUTOHEAL_CONTAINER_LABEL: autoheal" in sidecar
+
+    for name in ("node", "relay"):
+        assert 'autoheal: "true"' in _service_block(text, name), f"{name} opted out of autoheal"
+
+    # Everything else stays unlabelled on purpose: a wedged miner has to show up
+    # as CHAIN_STALLED rather than vanish into a silent restart.
+    for name in ("miner-1", "witness-2"):
+        assert "autoheal" not in _service_block(text, name)
+
+
+def test_the_node_healthcheck_covers_a_replay() -> None:
+    """A start period shorter than a replay makes autoheal fight the replay."""
+    node = _service_block(COMPOSE.read_text(encoding="utf-8"), "node")
+    period = re.search(r"start_period:\s*(\d+)s", node)
+    assert period is not None, "the node healthcheck lost its start period"
+    assert int(period.group(1)) >= 300, (
+        "a node replaying chain.sqlite takes minutes; a shorter start period lets "
+        "autoheal restart it mid-replay, a loop that never finishes"
+    )

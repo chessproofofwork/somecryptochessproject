@@ -169,6 +169,14 @@ the socket is bound later). A missing `:443` is
 [`TLS_AND_DNS.md`](TLS_AND_DNS.md). `502` from Caddy with `8080` listening is
 nginx failing to read its release tree — [`DEPLOY_FAILURES.md`](DEPLOY_FAILURES.md).
 
+`502` in about a tenth of a second, with the host reachable and the explorer
+answering, is the container layer: nothing is listening on `8645`/`8646`. The
+stack's `autoheal` sidecar restarts a node or relay whose healthcheck has failed,
+so a wedged process recovers on its own within a couple of minutes. If it is still
+unhealthy after two of those, it is crash-looping on something a restart cannot
+fix: read `docker compose logs node` and follow
+[`CHAIN_STALLED.md`](CHAIN_STALLED.md) or [`DATA_LOSS.md`](DATA_LOSS.md).
+
 ## The watchdog on the host
 
 `sccp-network-watchdog.timer` runs `deploy/host/network-watchdog.sh` once a

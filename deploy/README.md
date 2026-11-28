@@ -7,10 +7,12 @@ three clock witnesses and two extra role miners (a deliberately slow seat and a
 GNU Chess seat). It starts from the pinned `testnet` genesis, funds and registers
 all four fixed miners for their variants, registers the witnesses, commits/reveals
 availability, opens a matchable epoch, plays one game per variant per round and
-settles the winning proofs on chain. `sccp devnet up` remains the fast in-process
-demo; this stack exercises the real multi-process, HTTP and SQLite path. The
-merge-to-deploy workflow and its monthly cost are in
-[`docs/setup/TESTNET_DEPLOYMENT.md`](../docs/setup/TESTNET_DEPLOYMENT.md).
+settles the winning proofs on chain. It also runs `autoheal`, a sidecar that
+restarts the node or the relay when its healthcheck has failed: `restart:
+unless-stopped` only fires when a process exits, and a wedged process never does.
+`sccp devnet up` remains the fast in-process demo; this stack exercises the real
+multi-process, HTTP and SQLite path. The merge-to-deploy workflow and its monthly
+cost are in [`docs/setup/TESTNET_DEPLOYMENT.md`](../docs/setup/TESTNET_DEPLOYMENT.md).
 
 This page is about building the stack. When it is already running and something is
 wrong with it, [`docs/operations/`](../docs/operations/README.md) is the triage
