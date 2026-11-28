@@ -85,6 +85,7 @@ from sccp.devnet import run_devnet
 from sccp.errors import SccpError, WalletServiceError
 from sccp.miner.engine_miner import EngineMiner, MinerConfig, NodeClient
 from sccp.miner.epoch_follower import EpochFollower, _token_variants
+from sccp.miner.heartbeat import Heartbeat
 from sccp.miner.matchmaker import Matchmaker
 from sccp.miner.matchmaker import create_app as create_matchmaker_app
 from sccp.node.app import create_app as create_node_app
@@ -1885,6 +1886,16 @@ def miner_run(
         float,
         typer.Option("--poll-seconds", help="Seconds to wait between relay polls."),
     ] = 1.0,
+    heartbeat_file: Annotated[
+        Path | None,
+        typer.Option(
+            "--heartbeat-file",
+            help=(
+                "Touch this file after every poll, so a healthcheck can tell a wedged "
+                "miner from a quiet one. The deployment's miners all use it."
+            ),
+        ),
+    ] = None,
     iterations: Annotated[
         int,
         typer.Option(
@@ -1902,6 +1913,15 @@ def miner_run(
         _fail("--resign-after-plies must be at least 1 ply", code=2)
     if move_delay_seconds < 0:
         _fail("--move-delay-seconds cannot be negative", code=2)
+    heartbeat = Heartbeat(heartbeat_file) if heartbeat_file is not None else None
+    if heartbeat is not None:
+        # Fail before the engine handshake and the relay poll, so a mistyped path
+        # or an unwritable directory is one line at start-up instead of a
+        # container that runs for hours and then gets restarted for a stale file.
+        try:
+            heartbeat.beat()
+        except OSError as error:
+            _fail(f"--heartbeat-file {heartbeat_file}: {error}", code=2)
     secret = _nonce_secret(nonce_secret, nonce_secret_file)
     params = _resolve_network(ctx, network)
     variants = _node_variants(node, params) if node is not None else None
@@ -1963,6 +1983,8 @@ def miner_run(
     try:
         while True:
             tick = miner.run_once()
+            if heartbeat is not None:
+                heartbeat.beat_or_warn()
             polls += 1
             joined.extend(tick.joined)
             moves.extend(tick.moves)

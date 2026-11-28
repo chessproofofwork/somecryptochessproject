@@ -117,12 +117,17 @@ outage: four days down with the instance `RUNNING` because nothing on the host
 ever re-ran DHCP). `journalctl -t sccp-network-watchdog` is its log; the repair
 and its verification are in [`PRIMARY_DOWN.md`](PRIMARY_DOWN.md#the-watchdog-on-the-host).
 
-Inside the stack, `autoheal` restarts the node or the relay when its healthcheck
-has failed. A process that is alive but not serving never exits, so
-`restart: unless-stopped` alone leaves it wedged with a dead port and a `502` from
-nginx: that was 2026-11-28, with the host and the explorer both fine and `8645`
-gone. Only the node and relay carry the label; a wedged miner is left to show up
-as [`CHAIN_STALLED.md`](CHAIN_STALLED.md) rather than disappear into a restart.
+Inside the stack, `autoheal` restarts the node, the relay or any of the four
+miners when its healthcheck has failed. A process that is alive but not serving
+never exits, so `restart: unless-stopped` alone leaves it wedged with a dead port
+and a `502` from nginx: that was 2026-11-28, with the host and the explorer both
+fine and `8645` gone. The node and the relay are judged on their port. A miner has
+no port, so `sccp miner run --heartbeat-file` touches a file after every relay poll
+and its healthcheck reads that mtime: five silent minutes is a stopped loop, not a
+quiet epoch, because the loop ticks whether or not the seat has a game. The
+witnesses carry no label — they are read-only observers, and the failure that
+actually stops them (a key the relay does not trust) is not one a restart fixes; it
+already shows up as refused claims.
 
 Scheduled workflows are disabled after 60 days without repository activity, so an
 empty `gh run list -w watch-site` is not proof the site is up. Before mainnet,

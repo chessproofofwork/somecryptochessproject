@@ -38,6 +38,15 @@ The four inputs a block needs, in the order they usually fail:
 | a node that accepts it | node log: `mined height N: 1 proof(s)` when it lands, a rejection reason when it does not |
 | a difficulty the roster can meet | `/v1/difficulty` — `wins_required` against how many games the seats win per epoch |
 
+A seat that stops polling restarts itself. Every miner touches
+`/tmp/sccp-miner-heartbeat` after each relay poll and its healthcheck fails after
+five silent minutes, so `autoheal` restarts one whose loop stopped — a hung engine,
+a request that never returned. The loop ticks whether or not the seat has a game,
+so five quiet minutes is the seat, not the chain. A restart abandons that game: a
+seat restarting on a cycle is crash-looping on something a restart cannot fix
+(engine start-up, a rejected key, a full disk), so read
+`docker compose logs miner-1` instead of waiting for it to settle.
+
 
 ## The cases, and how to tell them apart
 

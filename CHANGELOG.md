@@ -19,13 +19,16 @@ not itemised here.
   advanced over a minute. A failure opens one "Site down" issue and fails the
   run; a passing tick closes the issue.
 - **A wedged container is restarted, not left running.** `docker-compose.yml` runs
-  a pinned `autoheal` sidecar that restarts the `node` or the `relay` once its
-  healthcheck has failed. `restart: unless-stopped` only reacts to a process
-  exiting, and the 2026-11-28 failure was a node that never exited and never
-  served. The node's healthcheck start period grows to 300s so a `chain.sqlite`
-  replay is never mistaken for a wedge and restarted mid-replay. Only the two
-  public surfaces carry the label, so a wedged miner still shows up as
-  `CHAIN_STALLED` instead of being papered over.
+  a pinned `autoheal` sidecar that restarts the `node`, the `relay` or any of the
+  four `miner`s once its healthcheck has failed. `restart: unless-stopped` only
+  reacts to a process exiting, and the 2026-11-28 failure was a node that never
+  exited and never served. The node's healthcheck start period grows to 300s so a
+  `chain.sqlite` replay is never mistaken for a wedge and restarted mid-replay.
+  The miners have no port to probe, so `sccp miner run --heartbeat-file` touches a
+  file after every relay poll and the healthcheck measures its mtime: a seat whose
+  engine hangs stops beating and is restarted, where before it stalled the chain
+  with its container reporting `running`. Five silent minutes, because the loop
+  ticks whether or not the seat has a game.
 
 ### Fixed
 

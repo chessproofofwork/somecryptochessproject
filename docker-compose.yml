@@ -431,8 +431,29 @@ services:
       # those seats actually cost when a search is milliseconds long.
       - --poll-seconds
       - "0.5"
+      # A healthcheck needs a signal the process itself produces: this file is
+      # touched after every relay poll, so a hung engine call or a request that
+      # never returns shows up as a stale mtime (see the healthcheck below).
+      - --heartbeat-file
+      - /tmp/sccp-miner-heartbeat
     volumes:
       - stack:/stack
+    labels:
+      # A wedged miner stops block production without exiting, which `restart:`
+      # never sees. This is the failure the healthcheck can actually catch.
+      autoheal: "true"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import sys; from sccp.miner.heartbeat import Heartbeat; sys.exit(0 if Heartbeat().fresh(300) else 1)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      # Slower than any poll, move or quiet epoch: the loop ticks whether or not
+      # this seat has a game, so five minutes of silence means the loop stopped.
+      start_period: 300s
     depends_on:
       relay:
         condition: service_healthy
@@ -490,8 +511,29 @@ services:
       # those seats actually cost when a search is milliseconds long.
       - --poll-seconds
       - "0.5"
+      # A healthcheck needs a signal the process itself produces: this file is
+      # touched after every relay poll, so a hung engine call or a request that
+      # never returns shows up as a stale mtime (see the healthcheck below).
+      - --heartbeat-file
+      - /tmp/sccp-miner-heartbeat
     volumes:
       - stack:/stack
+    labels:
+      # A wedged miner stops block production without exiting, which `restart:`
+      # never sees. This is the failure the healthcheck can actually catch.
+      autoheal: "true"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import sys; from sccp.miner.heartbeat import Heartbeat; sys.exit(0 if Heartbeat().fresh(300) else 1)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      # Slower than any poll, move or quiet epoch: the loop ticks whether or not
+      # this seat has a game, so five minutes of silence means the loop stopped.
+      start_period: 300s
     depends_on:
       relay:
         condition: service_healthy
@@ -552,8 +594,29 @@ services:
       # those seats actually cost when a search is milliseconds long.
       - --poll-seconds
       - "0.5"
+      # A healthcheck needs a signal the process itself produces: this file is
+      # touched after every relay poll, so a hung engine call or a request that
+      # never returns shows up as a stale mtime (see the healthcheck below).
+      - --heartbeat-file
+      - /tmp/sccp-miner-heartbeat
     volumes:
       - stack:/stack
+    labels:
+      # A wedged miner stops block production without exiting, which `restart:`
+      # never sees. This is the failure the healthcheck can actually catch.
+      autoheal: "true"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import sys; from sccp.miner.heartbeat import Heartbeat; sys.exit(0 if Heartbeat().fresh(300) else 1)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      # Slower than any poll, move or quiet epoch: the loop ticks whether or not
+      # this seat has a game, so five minutes of silence means the loop stopped.
+      start_period: 300s
     depends_on:
       relay:
         condition: service_healthy
@@ -610,8 +673,29 @@ services:
       # those seats actually cost when a search is milliseconds long.
       - --poll-seconds
       - "0.5"
+      # A healthcheck needs a signal the process itself produces: this file is
+      # touched after every relay poll, so a hung engine call or a request that
+      # never returns shows up as a stale mtime (see the healthcheck below).
+      - --heartbeat-file
+      - /tmp/sccp-miner-heartbeat
     volumes:
       - stack:/stack
+    labels:
+      # A wedged miner stops block production without exiting, which `restart:`
+      # never sees. This is the failure the healthcheck can actually catch.
+      autoheal: "true"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import sys; from sccp.miner.heartbeat import Heartbeat; sys.exit(0 if Heartbeat().fresh(300) else 1)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      # Slower than any poll, move or quiet epoch: the loop ticks whether or not
+      # this seat has a game, so five minutes of silence means the loop stopped.
+      start_period: 300s
     depends_on:
       relay:
         condition: service_healthy
@@ -623,10 +707,13 @@ services:
   # 8645, and nothing was ever going to act on that. The host was reachable, every
   # container said `running`, and the public API returned 502 for hours.
   #
-  # The node and relay healthchecks already notice; this container turns
+  # The node, relay and miner healthchecks already notice; this container turns
   # `unhealthy` into a restart. Only containers wearing the `autoheal=true` label
-  # are touched, so a wedged miner still surfaces as CHAIN_STALLED instead of
-  # being quietly papered over.
+  # are touched. The miners are on that list because a seat has no port to probe
+  # and stalls the chain without exiting: each touches a heartbeat file after every
+  # relay poll and its healthcheck measures that instead. The witnesses are not,
+  # because the failure that stops them is a key the relay does not trust, which a
+  # restart cannot repair.
   autoheal:
     # Pinned: upstream rebuilds `latest` daily, and an unsupervised restart of the
     # node is the last place to want an unreviewed upstream change.

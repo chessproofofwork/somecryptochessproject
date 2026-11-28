@@ -171,8 +171,10 @@ nginx failing to read its release tree — [`DEPLOY_FAILURES.md`](DEPLOY_FAILURE
 
 `502` in about a tenth of a second, with the host reachable and the explorer
 answering, is the container layer: nothing is listening on `8645`/`8646`. The
-stack's `autoheal` sidecar restarts a node or relay whose healthcheck has failed,
-so a wedged process recovers on its own within a couple of minutes. If it is still
+stack's `autoheal` sidecar restarts a node, relay or miner whose healthcheck has
+failed, so a wedged process recovers on its own within a couple of minutes — a
+miner's healthcheck reads `/tmp/sccp-miner-heartbeat`, which its poll loop touches,
+so a seat that stops playing without exiting is restarted too. If it is still
 unhealthy after two of those, it is crash-looping on something a restart cannot
 fix: read `docker compose logs node` and follow
 [`CHAIN_STALLED.md`](CHAIN_STALLED.md) or [`DATA_LOSS.md`](DATA_LOSS.md).

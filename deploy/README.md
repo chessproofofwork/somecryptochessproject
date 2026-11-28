@@ -8,8 +8,11 @@ GNU Chess seat). It starts from the pinned `testnet` genesis, funds and register
 all four fixed miners for their variants, registers the witnesses, commits/reveals
 availability, opens a matchable epoch, plays one game per variant per round and
 settles the winning proofs on chain. It also runs `autoheal`, a sidecar that
-restarts the node or the relay when its healthcheck has failed: `restart:
+restarts the node, the relay or a miner when its healthcheck has failed: `restart:
 unless-stopped` only fires when a process exits, and a wedged process never does.
+The node and the relay answer on a port. A miner does not, so each one touches
+`/tmp/sccp-miner-heartbeat` after every relay poll and its healthcheck fails after
+5 minutes without a touch.
 `sccp devnet up` remains the fast in-process demo; this stack exercises the real
 multi-process, HTTP and SQLite path. The merge-to-deploy workflow and its monthly
 cost are in [`docs/setup/TESTNET_DEPLOYMENT.md`](../docs/setup/TESTNET_DEPLOYMENT.md).
