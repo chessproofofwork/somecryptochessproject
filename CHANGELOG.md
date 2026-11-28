@@ -5,6 +5,29 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
+## [0.43.0] - 2026-11-28
+
+This release gives the node's HTTP API a CLI counterpart: the views the explorer
+renders are available as terminal commands, each can hand off to the matching
+browser route, and the machine-local pending journal and token notes can be
+inspected and trimmed without editing JSON. It changes no consensus rule or wire
+format.
+
+### Added
+
+- **The node and explorer are readable from the CLI.** `sccp node status`,
+  `mempool`, `difficulty`, `epoch`, `peers`, `account`, `block`, `tx`, `match`,
+  `ratings`, `miner-rating`, `tokens` and `token` print the same documents the
+  explorer renders; `--web` prints the matching explorer URL and `--open` opens
+  it in the browser. The token views print the full record, holders, token
+  transactions and miners, while `sccp node token note approve|show|forget`
+  keeps this machine's description and approval under `--data-dir` without
+  hiding a node's own rejection. `sccp wallet pending list|forget` reads and
+  trims the local submission journal -- one transaction or `--all` on the
+  selected network -- so a rejected or replaced transaction can be dropped
+  without editing JSON by hand. The pending journal and token notes are local
+  state; neither is gossiped.
+
 ## [0.42.0] - 2026-11-28
 
 The 2026-11-28 audit (`docs/audits/DEEPSEEK_AUDIT_11_28_26.md`) is remediated
@@ -65,18 +88,6 @@ formats and the block rules are untouched, and the one new domain,
 - **The HTLC contract has a test suite.** `contracts/test/EthHtlc.t.sol` runs
   against a pinned forge-std submodule and covers lock, claim, refund and the
   timelock cap.
-- **The node and explorer are readable from the CLI.** `sccp node status`,
-  `mempool`, `difficulty`, `epoch`, `peers`, `account`, `block`, `tx`, `match`,
-  `ratings`, `miner-rating`, `tokens` and `token` print the same documents the
-  explorer renders; `--web` prints the matching explorer URL and `--open` opens
-  it in the browser. The token views print the full record, holders, token
-  transactions and miners, while `sccp node token note approve|show|forget`
-  keeps this machine's description and approval under `--data-dir` without
-  hiding a node's own rejection. `sccp wallet pending list|forget` reads and
-  trims the local submission journal -- one transaction or `--all` on the
-  selected network -- so a rejected or replaced transaction can be dropped
-  without editing JSON by hand. The pending journal and token notes are local
-  state; neither is gossiped.
 
 
 ### Changed
