@@ -13,7 +13,7 @@ Design rules:
   ``sccp/v1/gossip`` domain, so an envelope cannot be replayed on another
   network or re-labelled as another kind.
 - Objects are deduplicated by their *content* id (txid, proof id, block hash,
-  peer URL), never by anything the sender chooses.
+  order-cancel id, peer URL), never by anything the sender chooses.
 - Fanout goes to a random subset of eligible peers (default four) and never
   back to the sender.
 - Failures raise the peer's abuse score; enough failures ban it for a while.
@@ -26,11 +26,13 @@ import random
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
+from hashlib import sha256
 from typing import Protocol
 from urllib.parse import urlsplit
 
 from pydantic import Field
 
+from sccp.bridge.orders import Cancel, cancel_id
 from sccp.chain.block import block_hash
 from sccp.chain.tx import txid
 from sccp.crypto.address import encode_address
@@ -140,6 +142,7 @@ class GossipKind(StrEnum):
     PROOF = "proof"
     BLOCK = "block"
     PEER = "peer"
+    CANCEL = "cancel"
 
 
 class GossipEnvelope(ProtocolModel):
@@ -233,6 +236,15 @@ def object_id_of(kind: GossipKind, payload: Mapping[str, object]) -> str:
         if kind is GossipKind.BLOCK:
             block = Block.model_validate(payload.get("block"))
             return block_hash(block.header)
+        if kind is GossipKind.CANCEL:
+            cancel = Cancel.model_validate(payload.get("cancel"))
+            # The id covers the signature, not just the body. A cancel's body --
+            # network, order id, maker address -- is public, so an id derived
+            # from it alone could be burnt by any relayer with a forged
+            # signature, and the maker's real cancel would then be dropped as a
+            # duplicate. Hashing the body digest with the signature keeps that
+            # power with the maker's key.
+            return sha256(bytes.fromhex(cancel_id(cancel) + cancel.signature)).hexdigest()
         if kind is GossipKind.PEER:
             url = payload.get("url")
             if not isinstance(url, str) or not url:

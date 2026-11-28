@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 
+from sccp.bridge import cancel_id, sign_cancel
 from sccp.chain.block import block_hash
 from sccp.chain.genesis import faucet_keypair
 from sccp.chain.tx import txid
@@ -121,6 +122,41 @@ def test_object_id_rejects_malformed_payloads() -> None:
         object_id_of(GossipKind.PEER, {})
     with pytest.raises(GossipError, match="cannot compute"):
         object_id_of(GossipKind.TRANSACTION, {"transaction": {"nope": True}})
+    with pytest.raises(GossipError, match="cannot compute"):
+        object_id_of(GossipKind.CANCEL, {"cancel": {"nope": True}})
+
+
+def test_a_cancel_id_binds_the_signature_so_a_forger_cannot_burn_it() -> None:
+    """The body of a cancel is public, so the relayed id has to cover the signature.
+
+    ``cancel_id`` is only the digest the maker signs; the gossip object id is
+    that digest hashed with the signature. If it were the digest alone, any
+    relayer could post a cancel with a garbage signature, burn the id in every
+    peer's dedupe cache, and have the maker's real cancel dropped as a duplicate.
+    """
+    cancel = sign_cancel(BOB, DEVNET, order="ab" * 32)
+    genuine = object_id_of(GossipKind.CANCEL, {"cancel": cancel.model_dump(mode="json")})
+    # Same shape and length, different bytes: only the signature could be forged.
+    forged = cancel.model_copy(update={"signature": "00" * (len(cancel.signature) // 2)})
+    burnt = object_id_of(GossipKind.CANCEL, {"cancel": forged.model_dump(mode="json")})
+    assert genuine != burnt
+    assert genuine != cancel_id(cancel)
+    # A retry of the maker's own cancel is the same id, so it still dedupes.
+    assert object_id_of(GossipKind.CANCEL, {"cancel": cancel.model_dump(mode="json")}) == genuine
+
+
+def test_a_relayed_cancel_that_cannot_apply_is_a_no_op() -> None:
+    """One bad relayed cancel must not raise and cost the rest of a batch."""
+    service = _node()
+    try:
+        unknown = sign_cancel(BOB, DEVNET, order="cd" * 32)
+        assert service.apply_cancel(unknown) is False
+        # A cancel from the wrong key for an order this node does hold is
+        # refused by the book, not by an exception out of apply_cancel.
+        other = sign_cancel(MINER, DEVNET, order="cd" * 32)
+        assert service.apply_cancel(other) is False
+    finally:
+        service.close()
 
 
 def test_peer_table_add_and_refresh() -> None:

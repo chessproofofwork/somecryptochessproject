@@ -417,6 +417,52 @@ def test_the_byte_cap_refuses_a_transaction_the_pool_cannot_hold(
     assert len(pool) == 1
 
 
+def test_pool_pressure_evicts_the_cheapest_whole_queue_and_then_stops(live_chain: Any) -> None:
+    """A sender queueing cheap transactions must not cost more than its own queue.
+
+    Eviction is by fee per byte and a victim's whole queue goes, because dropping
+    one of a sender's transactions would orphan the rest on its nonce. The pass
+    also has to stop as soon as the newcomer fits: evicting a sender that was not
+    needed would let a flood of cheap transactions push better-paying ones out.
+    """
+    chain = live_chain.chain
+    params = chain.params
+    faucet = faucet_keypair("devnet")
+    alice = live_chain.accounts["alice"]
+    bob = live_chain.accounts["bob"]
+    to = live_chain.accounts["carol"].address
+
+    def build(pool: Mempool, keypair: Any, fee: int) -> Any:
+        return WalletService(params, pool.projection).build_transfer(
+            keypair, to, 1 * COINS, fee=fee
+        )
+
+    # Build and size the three queues in a scratch pool: the cheap one holds two
+    # chained transactions, the other two hold one each at a higher fee.
+    probe = Mempool(params=params, tip_state=chain.state, book=chain.book)
+    cheap_one = build(probe, faucet, params.min_fee)
+    probe.add_transaction(cheap_one)
+    cheap_two = build(probe, faucet, params.min_fee)
+    probe.add_transaction(cheap_two)
+    middle = build(probe, alice.keypair, params.min_fee * 4)
+    probe.add_transaction(middle)
+    rich = build(probe, bob.keypair, params.min_fee * 8)
+
+    cap = tx_size(cheap_one) + tx_size(cheap_two) + tx_size(middle)
+    pool = Mempool(params=params, tip_state=chain.state, book=chain.book, max_bytes=cap)
+    for tx in (cheap_one, cheap_two, middle):
+        pool.add_transaction(tx)
+    assert pool.transaction_bytes == cap
+
+    pool.add_transaction(rich)
+    assert txid(rich) in pool.transactions
+    # The two cheap transactions left together, so no orphaned nonce remains,
+    # and the mid-fee sender was kept because the pool already fit.
+    assert sorted(entry.tx.sender for entry in pool.transactions.values()) == sorted(
+        [alice.address, bob.address]
+    )
+
+
 def test_a_zero_byte_cap_means_unbounded(devnet_chain: Any, protocol_accounts: Any) -> None:
     chain = devnet_chain
     pool = Mempool(params=chain.params, tip_state=chain.state, book=chain.book, max_bytes=0)

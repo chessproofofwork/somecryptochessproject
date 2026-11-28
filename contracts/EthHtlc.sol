@@ -22,6 +22,13 @@ contract EthHtlc {
     mapping(bytes32 => Lock) private _locks;
     mapping(address => uint256) private _nonces;
 
+    /// @notice Longest timelock a lock may name, in seconds.
+    /// @dev The SCCP order book derives the ZQWX leg from the ETH one and caps it
+    /// at the same week (`bridge/orders.py: MAX_ETH_TIMELOCK`). The cap lives here
+    /// as well so a lock that could strand its own depositor for years cannot be
+    /// created through this contract at all, whoever calls it.
+    uint64 public constant MAX_TIMELOCK = 7 days;
+
     event Locked(
         bytes32 indexed id,
         address indexed depositor,
@@ -37,6 +44,7 @@ contract EthHtlc {
     error EmptyHashlock();
     error ZeroBeneficiary();
     error TimelockInThePast();
+    error TimelockTooLong();
     error LockExists();
     error UnknownLock();
     error AlreadyClosed();
@@ -49,7 +57,8 @@ contract EthHtlc {
 
     /// @notice Lock ETH under a SHA-256 hashlock and an absolute Unix timelock.
     /// @param hashlock sha256 of the 32-byte preimage both chains share.
-    /// @param timelock Unix seconds after which the depositor may refund.
+    /// @param timelock Unix seconds after which the depositor may refund; must be
+    /// in the future and no more than `MAX_TIMELOCK` away.
     /// @param beneficiary The address that may claim with the preimage.
     /// @return id The lock id; also emitted in the `Locked` event.
     function lock(bytes32 hashlock, uint64 timelock, address payable beneficiary)
@@ -61,6 +70,7 @@ contract EthHtlc {
         if (hashlock == bytes32(0)) revert EmptyHashlock();
         if (beneficiary == address(0)) revert ZeroBeneficiary();
         if (timelock <= block.timestamp) revert TimelockInThePast();
+        if (timelock > block.timestamp + MAX_TIMELOCK) revert TimelockTooLong();
 
         uint256 nonce = _nonces[msg.sender]++;
         id = keccak256(

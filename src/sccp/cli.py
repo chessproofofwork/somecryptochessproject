@@ -35,6 +35,7 @@ from sccp.bridge import (
     OrderError,
     bridge_environment,
     sccp_timelock_height,
+    sign_cancel,
     sign_order,
     sign_take,
 )
@@ -43,8 +44,10 @@ from sccp.bridge.eth import (
     claim_eth,
     get_lock,
     lock_eth,
+    read_private_key_file,
     refund_eth,
 )
+from sccp.bridge.evm import eth_address as derive_eth_address
 from sccp.chain import dex
 from sccp.chain.genesis import faucet_keypair
 from sccp.chain.state import HtlcRecord, reveal_deadline_tip
@@ -702,6 +705,26 @@ def _eth_endpoint(
     )
     assert_environment(environment, url=resolved_rpc)
     return environment, resolved_rpc, resolved_contract, resolved_confirmations
+
+
+def _eth_signer(key_file: Path | None, sender: str | None) -> tuple[int | None, str]:
+    """Resolve who pays for an ETH transaction and return ``(private_key, address)``.
+
+    ``--eth-key-file`` signs locally, so the RPC never needs an unlocked
+    account; the address then comes from the key, and a ``--from`` that names
+    anything else is refused rather than silently ignored. Without a key file
+    the endpoint signs from an account it has unlocked, and ``--from`` is
+    required because the CLI cannot know which one that is.
+    """
+    if key_file is None:
+        if sender is None:
+            _fail("pass --from (an unlocked RPC account) or --eth-key-file", code=2)
+        return None, sender
+    private_key = _run(lambda: read_private_key_file(key_file))
+    derived = derive_eth_address(private_key)
+    if sender is not None and sender.lower() != derived:
+        _fail(f"{key_file} controls {derived}, not --from {sender}", code=2)
+    return private_key, derived
 
 
 def _transaction_summary(tx: Transaction, receipt: Mapping[str, object]) -> dict[str, object]:
@@ -3283,6 +3306,41 @@ def bridge_take(
     typer.echo(f"  SCCP timelock height {sccp_timelock}; ETH timelock {eth_timelock}")
 
 
+@bridge_app.command("cancel")
+def bridge_cancel(
+    ctx: typer.Context,
+    key: Annotated[Path, typer.Option("--key", help="Maker's SCCP keyfile.")],
+    order: Annotated[str, typer.Option("--order-id", help="Order to withdraw.")],
+    node: Annotated[
+        str | None, typer.Option("--node", help="Node that accepts the cancel.")
+    ] = None,
+    network: Annotated[str | None, typer.Option("--network", help="Require this network.")] = None,
+) -> None:
+    """Withdraw an untaken order with the maker's own signature.
+
+    The node needs no operator credential: a cancel is signed by the same hybrid
+    key that signed the order. A taken order cannot be withdrawn, because the
+    taker's ETH is locked against it; that swap runs to its claim or timelock.
+    """
+    params = _resolve_network(ctx, network)
+    wallet = _wallet_for(ctx, key, network)
+    detail = _node_document(node, f"/v1/orders/{order}")
+    open_order = detail.get("order")
+    if not isinstance(open_order, Mapping):
+        _fail(f"order {order} is not open")
+    if open_order.get("maker_sccp") != wallet.address:
+        _fail(f"{wallet.address} is not the maker of order {order}")
+    cancel = _run(lambda: sign_cancel(wallet.signer, params, order=order))
+    accepted = _node_document(node, f"/v1/orders/{order}/cancels", cancel.model_dump(mode="json"))
+    if _options(ctx).json_output:
+        _echo_json({**accepted, "cancel": cancel.model_dump(mode="json")})
+        return
+    if accepted.get("removed") is True:
+        typer.echo(f"withdrew order {order}")
+    else:
+        typer.echo(f"order {order} was already gone; nothing to withdraw")
+
+
 @bridge_app.command("htlc")
 def bridge_htlc(
     ctx: typer.Context,
@@ -3422,15 +3480,20 @@ def bridge_refund(
 @bridge_app.command("eth-lock")
 def bridge_eth_lock(
     ctx: typer.Context,
-    sender: Annotated[
-        str, typer.Option("--from", help="Unlocked Ethereum account that locks ETH.")
-    ],
     hashlock: Annotated[str, typer.Option("--hashlock", help="SHA-256 of the shared preimage.")],
     timelock: Annotated[int, typer.Option("--timelock", help="ETH unlock time, Unix seconds.")],
     beneficiary: Annotated[
         str, typer.Option("--beneficiary", help="Maker's Ethereum address that may claim.")
     ],
     value_wei: Annotated[int, typer.Option("--value-wei", help="ETH to lock, in wei.")],
+    sender: Annotated[
+        str | None,
+        typer.Option("--from", help="Unlocked RPC account that locks ETH (not needed with a key)."),
+    ] = None,
+    key_file: Annotated[
+        Path | None,
+        typer.Option("--eth-key-file", help="Mode-600 file holding the depositor's private key."),
+    ] = None,
     rpc_url: Annotated[
         str | None, typer.Option("--rpc-url", help="Override the bridge RPC.")
     ] = None,
@@ -3447,11 +3510,13 @@ def bridge_eth_lock(
 ) -> None:
     """Lock ETH through the node's configured EthHtlc contract.
 
-    The JSON-RPC node must have ``--from`` unlocked. That is the default on
-    Anvil; on a production network use the Bridge page and an EIP-1193 wallet.
+    Pass ``--eth-key-file`` to sign the transaction here; otherwise the JSON-RPC
+    node must have ``--from`` unlocked, which is the default on Anvil. A
+    production network needs no browser wallet either way.
     """
     if value_wei <= 0:
         _fail("--value-wei must be positive", code=2)
+    private_key, depositor = _eth_signer(key_file, sender)
     _, rpc, address, depth = _eth_endpoint(
         ctx,
         node=node,
@@ -3464,12 +3529,14 @@ def bridge_eth_lock(
         lambda: lock_eth(
             rpc,
             address,
-            sender=sender,
+            sender=depositor,
             hashlock=hashlock,
             timelock=timelock,
             beneficiary=beneficiary,
             value=value_wei,
             confirmations=depth,
+            private_key=private_key,
+            now=int(time.time()),
         )
     )
     payload = {"tx_hash": tx_hash, "lock_id": lock_id, "value_wei": value_wei}
@@ -3484,9 +3551,15 @@ def bridge_eth_lock(
 @bridge_app.command("eth-claim")
 def bridge_eth_claim(
     ctx: typer.Context,
-    sender: Annotated[str, typer.Option("--from", help="Unlocked maker account that claims.")],
     lock_id: Annotated[str, typer.Option("--lock-id", help="Ethereum lock id.")],
     preimage: Annotated[str, typer.Option("--preimage", help="Revealed 32-byte secret.")],
+    sender: Annotated[
+        str | None, typer.Option("--from", help="Unlocked RPC account that claims.")
+    ] = None,
+    key_file: Annotated[
+        Path | None,
+        typer.Option("--eth-key-file", help="Mode-600 file holding the claimant's private key."),
+    ] = None,
     rpc_url: Annotated[
         str | None, typer.Option("--rpc-url", help="Override the bridge RPC.")
     ] = None,
@@ -3502,6 +3575,7 @@ def bridge_eth_claim(
     network: Annotated[str | None, typer.Option("--network", help="Require this network.")] = None,
 ) -> None:
     """Claim the ETH leg with the preimage the ZQWX claim revealed."""
+    private_key, claimant = _eth_signer(key_file, sender)
     _, rpc, address, depth = _eth_endpoint(
         ctx,
         node=node,
@@ -3514,10 +3588,11 @@ def bridge_eth_claim(
         lambda: claim_eth(
             rpc,
             address,
-            sender=sender,
+            sender=claimant,
             lock_id=lock_id,
             preimage=preimage,
             confirmations=depth,
+            private_key=private_key,
         )
     )
     if _options(ctx).json_output:
@@ -3530,8 +3605,14 @@ def bridge_eth_claim(
 @bridge_app.command("eth-refund")
 def bridge_eth_refund(
     ctx: typer.Context,
-    sender: Annotated[str, typer.Option("--from", help="Unlocked depositor account.")],
     lock_id: Annotated[str, typer.Option("--lock-id", help="Ethereum lock id.")],
+    sender: Annotated[
+        str | None, typer.Option("--from", help="Unlocked RPC account that refunds.")
+    ] = None,
+    key_file: Annotated[
+        Path | None,
+        typer.Option("--eth-key-file", help="Mode-600 file holding the depositor's private key."),
+    ] = None,
     rpc_url: Annotated[
         str | None, typer.Option("--rpc-url", help="Override the bridge RPC.")
     ] = None,
@@ -3547,6 +3628,7 @@ def bridge_eth_refund(
     network: Annotated[str | None, typer.Option("--network", help="Require this network.")] = None,
 ) -> None:
     """Refund an expired ETH lock to the account that deposited it."""
+    private_key, depositor = _eth_signer(key_file, sender)
     _, rpc, address, depth = _eth_endpoint(
         ctx,
         node=node,
@@ -3559,9 +3641,10 @@ def bridge_eth_refund(
         lambda: refund_eth(
             rpc,
             address,
-            sender=sender,
+            sender=depositor,
             lock_id=lock_id,
             confirmations=depth,
+            private_key=private_key,
         )
     )
     if _options(ctx).json_output:

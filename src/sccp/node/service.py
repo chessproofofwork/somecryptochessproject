@@ -24,7 +24,15 @@ from pathlib import Path
 import httpx
 
 from sccp.bridge.config import EthEnvironment, bridge_environment
-from sccp.bridge.orders import Order, OrderBook, Take, take_id
+from sccp.bridge.orders import (
+    Cancel,
+    Order,
+    OrderBook,
+    OrderError,
+    Take,
+    WithdrawOutcome,
+    take_id,
+)
 from sccp.chain.block import block_hash
 from sccp.chain.chain import Chain, StoredBlock
 from sccp.chain.genesis import load_genesis
@@ -73,6 +81,7 @@ from sccp.node.models import (
     NodePolicy,
     NodeStatus,
     OrderAccepted,
+    OrderCancelled,
     OrderDetail,
     OrderList,
     OrderView,
@@ -629,6 +638,47 @@ class NodeService:
             )
         admitted = self.orders.take(take, self.params, now)
         return TakeAccepted(network=self.params.network_id, take_id=admitted)
+
+    def cancel_order(self, digest: str, cancel: Cancel) -> OrderCancelled:
+        """Apply a maker's signed withdrawal to this node's book.
+
+        The signed object is what makes this safe without an operator
+        credential: only the maker's hybrid key can produce one for the maker's
+        order. An order that already carries a take is refused, because the
+        taker's ETH is locked against it -- the swap must finish or expire (see
+        :meth:`sccp.bridge.orders.OrderBook.withdraw`).
+        """
+        if cancel.order_id != digest:
+            raise ProtocolError(
+                f"cancel names order {cancel.order_id!r}, not the route's {digest!r}"
+            )
+        outcome = self.orders.withdraw(cancel, self.params, self.clock())
+        if outcome is WithdrawOutcome.TAKEN:
+            raise OrderError(
+                "that order already has a taker; a taken order runs to its claim or its timelock"
+            )
+        return OrderCancelled(
+            network=self.params.network_id,
+            order_id=digest,
+            removed=outcome is WithdrawOutcome.REMOVED,
+        )
+
+    def apply_cancel(self, cancel: Cancel) -> bool:
+        """Apply a relayed cancel; return whether this node's book changed.
+
+        Gossip has no useful error channel here: a relayed cancel may name an
+        order this node never saw, the maker's own copy may arrive after the
+        order was already dropped, or the signature may be junk. All three are
+        no-ops. A cancel for a taken order is refused inside the book, which is
+        what stops a maker from stranding a taker's locked ETH -- relayed as
+        well, because refusing it here would let one bad cancel raise out of
+        ``apply_gossip`` and cost every later envelope in the batch.
+        """
+        try:
+            outcome = self.orders.withdraw(cancel, self.params, self.clock())
+        except OrderError:
+            return False
+        return outcome is WithdrawOutcome.REMOVED
 
     def htlc(self, htlc_id: str) -> HtlcView:
         """One HTLC by id, whether locked, claimed or refunded."""
@@ -1402,8 +1452,9 @@ class NodeService:
         own -- the URL is only as trustworthy as the sender -- so it is accepted
         only from an identity this node can verify: ``signer_key`` from the
         transport, or the key the ledger registered for the sender. Blocks,
-        proofs and transactions carry their own signatures and are revalidated
-        by the ledger, so an unknown sender may still relay those.
+        proofs, transactions and order cancels carry their own signatures and are
+        revalidated by the ledger or the book, so an unknown sender may still
+        relay those.
         """
         payload = envelope.payload
         if envelope.kind is GossipKind.TRANSACTION:
@@ -1412,6 +1463,8 @@ class NodeService:
             self.announce_proof(WinProof.model_validate(payload.get("proof")))
         elif envelope.kind is GossipKind.BLOCK:
             self.ingest_block(Block.model_validate(payload.get("block")))
+        elif envelope.kind is GossipKind.CANCEL:
+            self.apply_cancel(Cancel.model_validate(payload.get("cancel")))
         else:
             if (signer_key or self.known_public_key(envelope.sender)) is None:
                 raise GossipError(

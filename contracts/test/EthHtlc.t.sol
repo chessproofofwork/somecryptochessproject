@@ -101,4 +101,19 @@ contract EthHtlcTest is Test {
         (bool ok,) = address(htlc).call{value: 1 ether}("");
         ok;
     }
+
+    function test_a_timelock_beyond_the_cap_is_rejected() public {
+        // Exactly the cap is still a legal lock; one second more is not, so a
+        // caller cannot park ETH for years behind a single signature.
+        uint64 cap = htlc.MAX_TIMELOCK();
+        assertEq(uint256(cap), 7 days);
+        bytes32 id = lock(uint64(block.timestamp + cap), 1 ether);
+        assertEq(htlc.getLock(id).amount, 1 ether);
+
+        // No contract call may run between `expectRevert` and the call under test:
+        // a view helper in the argument list would swallow the expectation.
+        vm.expectRevert(EthHtlc.TimelockTooLong.selector);
+        vm.prank(depositor);
+        htlc.lock{value: 1 ether}(hashlock, uint64(block.timestamp + cap + 1), beneficiary);
+    }
 }

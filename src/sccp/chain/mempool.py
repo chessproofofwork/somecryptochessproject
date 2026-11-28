@@ -165,28 +165,37 @@ class Mempool:
         them would orphan the rest and leave the projection disagreeing with the
         pool. Proofs are not evicted here; they have their own bound and cannot be
         re-created cheaply.
+
+        The candidates are ranked once, before anything is removed, because the
+        ranking cannot change: evicting one sender leaves every other sender's fee
+        per byte intact, and ``sender``'s own queue is never a candidate.
         """
         if self.max_bytes <= 0:
             return
-        while self.transactions and self.transaction_bytes + size > self.max_bytes:
-            queues: dict[str, tuple[float, str]] = {}
-            for entry in self.transactions.values():
-                if entry.tx.sender == sender:
-                    continue
-                per_byte = entry.tx.fee / max(1, entry.size)
-                best = queues.get(entry.tx.sender)
-                if best is None or (per_byte, entry.txid) < best:
-                    queues[entry.tx.sender] = (per_byte, entry.txid)
-            if not queues:
+        total = self.transaction_bytes
+        if total + size <= self.max_bytes:
+            return
+        queues: dict[str, list[tuple[float, str, int]]] = {}
+        for entry in self.transactions.values():
+            if entry.tx.sender == sender:
+                continue
+            per_byte = entry.tx.fee / max(1, entry.size)
+            queues.setdefault(entry.tx.sender, []).append((per_byte, entry.txid, entry.size))
+        ranked: list[tuple[float, str, int, tuple[str, ...]]] = []
+        for entries in queues.values():
+            per_byte, txid = min((item[0], item[1]) for item in entries)
+            ranked.append(
+                (per_byte, txid, sum(item[2] for item in entries), tuple(i[1] for i in entries))
+            )
+        for _, _, queued, txids in sorted(ranked):
+            if total + size <= self.max_bytes:
                 break
-            victim = min(
-                (per_byte, candidate, address) for address, (per_byte, candidate) in queues.items()
-            )[2]
+            total -= queued
             # A full re-projection is the price of eviction; it is only paid when
             # the pool is actually over its cap.
-            for entry in [item for item in self.transactions.values() if item.tx.sender == victim]:
-                self.remove_transaction(entry.txid)
-        if self.transaction_bytes + size > self.max_bytes:
+            for victim in txids:
+                self.remove_transaction(victim)
+        if total + size > self.max_bytes:
             raise MempoolError(
                 f"mempool is full: {self.transaction_bytes} of {self.max_bytes} bytes "
                 f"are pending and this transaction needs {size}"

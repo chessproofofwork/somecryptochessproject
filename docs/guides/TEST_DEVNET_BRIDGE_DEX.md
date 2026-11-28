@@ -1232,6 +1232,7 @@ sccp --network devnet --passphrase-file .devnet-stack/passphrase miner run \
 | Create wallet | `sccp --network devnet wallet new --out alice.key` | `#/wallet → Create a wallet` |
 | ZQWX faucet | `sccp --network devnet faucet send --to ...` | `#/wallet/faucet → Request testnet funds` |
 | Bridge order | `sccp bridge sell ...` | `#/bridge → Sell ZQWX → Publish sell order` |
+| Withdraw order | `sccp bridge cancel --order-id ...` | not in the bridge view yet; use the CLI |
 | Lock ETH | `sccp bridge eth-lock ...` | `#/bridge → Buy ZQWX → Lock ETH and take order` |
 | Take order | `sccp bridge take ...` | same Buy screen (the lock publishes the take) |
 | Lock ZQWX | `sccp bridge lock ...` | `#/bridge → Sell ZQWX → My orders → Verify ETH lock and lock ZQWX` |

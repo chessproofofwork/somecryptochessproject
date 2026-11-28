@@ -35,7 +35,8 @@ rules; forward work is tracked in [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN
   defines one more non-`H` construction, the stream fold, byte for byte.
 - **Domains.** Every domain starts with `sccp/v1/`. Chess uses `game` and
   `opening`; matchmaking uses `beacon`, `beacon-commit`, `pair`, `match`,
-  `certificate`, `result` and `proof`; evidence uses `commitment`.
+  `certificate`, `result` and `proof`; evidence uses `commitment`; the bridge
+  order book uses `order`, `take` and `order-cancel`.
 - **Digests.** Lowercase hex, 32 bytes (64 characters).
 - **Signatures.** Two encodings, one scheme, and **no union type at runtime**:
 
@@ -1432,6 +1433,7 @@ an orphan block on `POST /v1/blocks` → 202.
 | GET | `/v1/orders/{order_id}` | `OrderDetail`: one order and its take, if any |
 | POST | `/v1/orders` | `OrderAccepted`: publish a signed order in the off-consensus book |
 | POST | `/v1/orders/{order_id}/takes` | `TakeAccepted`: attach a signed take after the ETH leg is locked |
+| POST | `/v1/orders/{order_id}/cancels` | `OrderCancelled`: withdraw an untaken order with the maker's signature (`removed` says whether this node still held it) |
 | GET | `/v1/epochs/{epoch}` | `EpochView`: beacon, roster, availability, quotas, matchable flag |
 | GET | `/v1/epochs/{epoch}/beacon` | `Beacon` (404 when the chain has none) |
 | GET | `/v1/difficulty` | `DifficultyView`: network, current `wins_required`/`seal_bits` and retarget history |
@@ -1462,12 +1464,13 @@ and how fast it accepts writes. Four limits are therefore local, published on
 `GET /v1/policy` and never in `/v1/params`:
 
 - A body-size cap per write route (`413` above it): 32 KiB for `/v1/tx`,
-  `/v1/orders` and a take, 4 KiB for `/v1/faucet`, 384 KiB for `/v1/proofs`, and
-  2 MiB for `/v1/blocks` and `/v1/gossip` -- each at least twice the largest
-  object the protocol lets that route carry.
+  `/v1/orders` and a take or a cancel, 4 KiB for `/v1/faucet`, 384 KiB for
+  `/v1/proofs`, and 2 MiB for `/v1/blocks` and `/v1/gossip` -- each at least
+  twice the largest object the protocol lets that route carry.
 - A token bucket per client in front of `/v1/tx`, `/v1/proofs`, `/v1/blocks`,
-  `/v1/faucet`, `/v1/orders` and `/v1/orders/{id}/takes` (`429` with
-  `Retry-After` above it; default 20 writes/second with a burst of 100).
+  `/v1/faucet`, `/v1/orders`, `/v1/orders/{id}/takes` and
+  `/v1/orders/{id}/cancels` (`429` with `Retry-After` above it; default 20
+  writes/second with a burst of 100).
 - Mempool bounds: bytes of pending transactions, bytes of pending proofs, and a
   per-sender count. A pool under pressure drops another sender's cheapest queue
   (by fee per canonical byte) to make room; it never splits a sender's nonce
@@ -1496,7 +1499,7 @@ from a CDN; a client that cannot reach one should read `/openapi.json` instead.
 
 ```json
 {"network": "testnet",
- "kind": "transaction" | "proof" | "block" | "peer",
+ "kind": "transaction" | "proof" | "block" | "peer" | "cancel",
  "payload": {"transaction": {...}},
  "sender": "sccpt1...",
  "signature": "128 hex chars"}
@@ -1507,22 +1510,34 @@ The signature covers the canonical JSON of
 envelope cannot be replayed on another network or relabelled as another kind.
 `verify_envelope` checks the network id and the signature whenever the sender's
 public key is known — passed by the caller or registered in the ledger. An
-unknown sender may still relay blocks, proofs and transactions because those
-carry their own signatures and are revalidated by the ledger; its identity only
-feeds the abuse score. A `peer` envelope is the exception: its payload is a URL
-and nothing else, so it is applied only when the node can verify the sender —
-either a key the transport supplied or one the ledger registered. An
-unverifiable `peer` envelope is a `400` and adds nothing to the peer table.
+unknown sender may still relay blocks, proofs, transactions and order cancels
+because those carry their own signatures and are revalidated by the ledger; its
+identity only feeds the abuse score. A `peer` envelope is the exception: its
+payload is a URL and nothing else, so it is applied only when the node can
+verify the sender — either a key the transport supplied or one the ledger
+registered. An unverifiable `peer` envelope is a `400` and adds nothing to the
+peer table.
+
+A `cancel` payload is the maker's hybrid-signed withdrawal, `Cancel
+{network, order_id, maker_sccp, public_key, signature}` over
+`H("sccp/v1/order-cancel", {network, order_id, maker_sccp})`. It is applied only
+when that key is the order's maker and the order has no take; a relayed copy with
+a forged signature is dropped without touching the book, so relaying a cancel is
+a favour to the maker and never a lever against it.
 
 Object ids are recomputed from content, never taken from the sender: the txid,
-the proof id, the block hash, or the peer URL. The dedupe cache is bounded *per
-kind* — 4096 ids each for `transaction`, `proof`, `block` and `peer` — and evicts
-the least recently seen id, so a flood of one cheap kind cannot make a block or
-proof look new again. A duplicate is acknowledged with `duplicate: true` and is
-not applied again. Fanout picks up to four eligible peers at random and never
-includes the peer the envelope arrived from; only peers the operator named
-(`sccp node run --peer`) are eligible, so a gossiped URL is never a target this
-node pushes traffic at.
+the proof id, the block hash, the peer URL, or a cancel id hashed together with
+its signature. The dedupe cache is bounded *per kind* — 4096 ids each for
+`transaction`, `proof`, `block`, `peer` and `cancel` — and evicts the least
+recently seen id, so a flood of one cheap kind cannot make a block or proof look
+new again. Binding the signature into a cancel id is what keeps that cache from
+becoming a lever: the body of a cancel is public, so an id derived from the body
+alone could be burnt by any relayer with a garbage signature, and the maker's
+genuine cancel would then be discarded as a duplicate. A duplicate is
+acknowledged with `duplicate: true` and is not applied again. Fanout picks up to
+four eligible peers at random and never includes the peer the envelope arrived
+from; only peers the operator named (`sccp node run --peer`) are eligible, so a
+gossiped URL is never a target this node pushes traffic at.
 
 ### 14.3 Peer scoring and pull-sync
 

@@ -1,10 +1,12 @@
 """The off-consensus ETH/ZQWX order book.
 
 An order is a maker's signed promise to sell ZQWX for ETH; a take is a taker's
-signed announcement that the ETH leg is locked. Neither is consensus state: the
-book holds no funds and can be mirrored, and losing it only costs a re-post. The
-signature is the same hybrid scheme and canonical domain hash the ledger uses, so
-an order cannot be forged or redirected to another beneficiary.
+signed announcement that the ETH leg is locked; a cancel is the maker's signed
+withdrawal of an order no one has taken. None is consensus state: the book holds
+no funds and can be mirrored, and losing it only costs a re-post. The signature is
+the same hybrid scheme and canonical domain hash the ledger uses, so an order
+cannot be forged or redirected to another beneficiary, and no one but the maker
+can withdraw one.
 
 The node keeps the book in memory. Expiry is evaluated against the injected
 clock, which keeps tests deterministic and means an operator never has to trust
@@ -15,6 +17,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from enum import StrEnum
 from typing import Final, Literal
 
 from pydantic import Field
@@ -106,6 +109,43 @@ class Take(TakeBody):
         return self.model_dump(mode="json", exclude={"public_key", "signature"})
 
 
+class CancelBody(ProtocolModel):
+    """The signed part of a maker's withdrawal of an open order.
+
+    A cancel is a statement about one order and nothing else, so its body is
+    fully determined by the order id and the maker: a maker has exactly one
+    cancel per order. That determinism is deliberate -- it lets the gossip cache
+    deduplicate a relayed cancel by its own id, and it makes the operation
+    idempotent, because applying a cancel twice is applying it once.
+    """
+
+    network: str
+    order_id: str
+    maker_sccp: str
+
+
+class Cancel(CancelBody):
+    """A signed cancel. The maker's hybrid key is the authority to withdraw."""
+
+    public_key: str
+    signature: str
+
+    def body(self) -> dict[str, object]:
+        """The canonical object :func:`cancel_id` hashes."""
+        return self.model_dump(mode="json", exclude={"public_key", "signature"})
+
+
+class WithdrawOutcome(StrEnum):
+    """What one cancel did to one node's book."""
+
+    REMOVED = "removed"
+    """The order was here and is gone."""
+    UNKNOWN = "unknown"
+    """This node never held the order, or had already dropped it."""
+    TAKEN = "taken"
+    """A take is attached, so the order is past withdrawing."""
+
+
 def _require_eth_address(value: str, label: str) -> None:
     if not ADDRESS_PATTERN.fullmatch(value):
         raise OrderError(f"{label} must be a 0x-prefixed 20-byte address")
@@ -135,6 +175,18 @@ def order_id(order: OrderBody) -> str:
 def take_id(take: TakeBody) -> str:
     """``H("sccp/v1/take", body)``; the public name of one take."""
     return domain_hex(Domain.TAKE, _take_body_dump(take))
+
+
+def cancel_id(cancel: CancelBody) -> str:
+    """``H("sccp/v1/order-cancel", {network, order_id, maker_sccp})``."""
+    return domain_hex(
+        Domain.ORDER_CANCEL,
+        {
+            "network": cancel.network,
+            "order_id": cancel.order_id,
+            "maker_sccp": cancel.maker_sccp,
+        },
+    )
 
 
 def sccp_timelock_height(
@@ -235,6 +287,18 @@ def sign_take(
     )
 
 
+def sign_cancel(keypair: HybridKeypair, params: NetworkParams, *, order: str) -> Cancel:
+    """Build and sign a withdraw of ``order`` with the maker's key."""
+    maker = encode_address(keypair.public_key_bytes, params)
+    body = CancelBody(network=params.network_id, order_id=order, maker_sccp=maker)
+    digest = cancel_id(body)
+    return Cancel(
+        **body.model_dump(mode="json"),
+        public_key=keypair.public_key_hex,
+        signature=hybrid_sign(keypair, bytes.fromhex(digest)).hex(),
+    )
+
+
 def _require_key_and_signature(
     public_key: str,
     signature: str,
@@ -304,6 +368,28 @@ def verify_take(take: Take, params: NetworkParams, now: int) -> str:
     digest = take_id(take)
     _require_key_and_signature(
         take.public_key, take.signature, take.taker_sccp, digest, params, "take"
+    )
+    return digest
+
+
+def verify_cancel(cancel: Cancel, params: NetworkParams) -> str:
+    """Validate a cancel's own fields and signature; return its id.
+
+    This checks nothing about the *order*: a cancel is verified on its own so a
+    node can relay one for an order it does not hold. Whether the named order is
+    here, and whether its maker is the signer, is :meth:`OrderBook.withdraw`'s
+    business.
+    """
+    params = get_network(params)
+    if cancel.network != params.network_id:
+        raise OrderError(f"cancel is for {cancel.network!r}, this node is {params.network_id!r}")
+    if not DIGEST.fullmatch(cancel.order_id):
+        raise OrderError("cancel order_id must be 32-byte lowercase hex")
+    if not validate_address(cancel.maker_sccp, params):
+        raise OrderError("maker_sccp is not an address on this network")
+    digest = cancel_id(cancel)
+    _require_key_and_signature(
+        cancel.public_key, cancel.signature, cancel.maker_sccp, digest, params, "cancel"
     )
     return digest
 
@@ -386,6 +472,33 @@ class OrderBook:
             if take.order_id == digest:
                 return take
         return None
+
+    def withdraw(self, cancel: Cancel, params: NetworkParams, now: int) -> WithdrawOutcome:
+        """Apply a maker's signed cancel and report what it did to this book.
+
+        Only the maker can withdraw an order, and only while it is untaken. A
+        take is a public promise that the taker has already locked ETH against
+        the order, so dropping the order then would strand that capital with
+        nothing pointing at it -- the maker would be paid in ETH and could walk
+        away from the ZQWX leg. A taken order therefore leaves the book exactly
+        two ways, its claim or its timelock refund, and it stays readable until
+        one of them happens.
+
+        A cancel for an order this node does not hold is not an error: a node may
+        never have seen the order, or may have pruned it, and relaying must stay
+        safe.
+        """
+        verify_cancel(cancel, params)
+        self._prune(now)
+        order = self.orders.get(cancel.order_id)
+        if order is None:
+            return WithdrawOutcome.UNKNOWN
+        if order.maker_sccp != cancel.maker_sccp:
+            raise OrderError("a cancel must be signed by the order's maker")
+        if self.take_for(cancel.order_id) is not None:
+            return WithdrawOutcome.TAKEN
+        del self.orders[cancel.order_id]
+        return WithdrawOutcome.REMOVED
 
     def take(self, take: Take, params: NetworkParams, now: int) -> str:
         """Admit a signed take after checking it against the live order."""

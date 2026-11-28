@@ -1719,6 +1719,7 @@ contract (snapshotted in `tests/fixtures/openapi.json`):
 | `GET /v1/orders/{order_id}` | One order and its take, if any |
 | `POST /v1/orders` | Publish a signed order |
 | `POST /v1/orders/{order_id}/takes` | Attach a signed take after the ETH leg is locked |
+| `POST /v1/orders/{order_id}/cancels` | Withdraw an untaken order with the maker's signature |
 | `GET /v1/faucet` | Faucet status and limits (test networks) |
 | `POST /v1/faucet` | Request testnet/devnet coins |
 | `GET /v1/peers` | Known peers and scores |

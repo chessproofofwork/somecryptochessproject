@@ -10,6 +10,7 @@ from sccp.bridge.orders import (
     OrderError,
     order_id,
     sccp_timelock_height,
+    sign_cancel,
     sign_order,
     sign_take,
     take_id,
@@ -144,6 +145,70 @@ def test_a_tampered_take_is_rejected() -> None:
     tampered = take.model_copy(update={"sccp_timelock_height": 999})
     with pytest.raises(OrderError, match="signature"):
         book.take(tampered, DEVNET, NOW)
+
+
+def test_the_node_routes_withdraw_an_untaken_order_with_the_makers_signature() -> None:
+    service = NodeService.open(DEVNET, clock=lambda: NOW)
+    order = _order()
+    digest = order_id(order)
+    cancel = sign_cancel(ALICE, DEVNET, order=digest)
+    try:
+        with client_for(create_app(service)) as client:
+            published = client.post("/v1/orders", json=order.model_dump(mode="json"))
+            assert published.status_code == 200, published.text
+
+            withdrawn = client.post(
+                f"/v1/orders/{digest}/cancels", json=cancel.model_dump(mode="json")
+            )
+            assert withdrawn.status_code == 200, withdrawn.text
+            assert withdrawn.json() == {"network": "devnet", "order_id": digest, "removed": True}
+            assert client.get(f"/v1/orders/{digest}").status_code == 404
+
+            # A retry, or a relayed copy arriving twice, is a success that
+            # removed nothing rather than an error.
+            again = client.post(f"/v1/orders/{digest}/cancels", json=cancel.model_dump(mode="json"))
+            assert again.status_code == 200, again.text
+            assert again.json()["removed"] is False
+    finally:
+        service.close()
+
+
+def test_the_node_refuses_a_cancel_from_another_key_or_after_a_take() -> None:
+    service = NodeService.open(DEVNET, clock=lambda: NOW)
+    order = _order()
+    digest = order_id(order)
+    try:
+        with client_for(create_app(service)) as client:
+            published = client.post("/v1/orders", json=order.model_dump(mode="json"))
+            assert published.status_code == 200, published.text
+
+            foreign = sign_cancel(BOB, DEVNET, order=digest)
+            refused = client.post(
+                f"/v1/orders/{digest}/cancels", json=foreign.model_dump(mode="json")
+            )
+            assert refused.status_code == 400
+            assert "maker" in refused.json()["detail"]
+
+            take = _take(digest)
+            taken = client.post(f"/v1/orders/{digest}/takes", json=take.model_dump(mode="json"))
+            assert taken.status_code == 200, taken.text
+            stranded = client.post(
+                f"/v1/orders/{digest}/cancels",
+                json=sign_cancel(ALICE, DEVNET, order=digest).model_dump(mode="json"),
+            )
+            assert stranded.status_code == 400
+            assert "already has a taker" in stranded.json()["detail"]
+
+            # A cancel for a different order than the route names is refused,
+            # so one valid cancel cannot be replayed at another order's URL.
+            mismatched = client.post(
+                f"/v1/orders/{digest}/cancels",
+                json=sign_cancel(ALICE, DEVNET, order="11" * 32).model_dump(mode="json"),
+            )
+            assert mismatched.status_code == 400
+            assert "not the route's" in mismatched.json()["detail"]
+    finally:
+        service.close()
 
 
 def test_the_node_routes_publish_an_order_and_its_take() -> None:

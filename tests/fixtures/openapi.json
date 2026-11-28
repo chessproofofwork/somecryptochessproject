@@ -516,6 +516,34 @@
         ],
         "type": "object"
       },
+      "Cancel": {
+        "additionalProperties": false,
+        "properties": {
+          "maker_sccp": {
+            "type": "string"
+          },
+          "network": {
+            "type": "string"
+          },
+          "order_id": {
+            "type": "string"
+          },
+          "public_key": {
+            "type": "string"
+          },
+          "signature": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "network",
+          "order_id",
+          "maker_sccp",
+          "public_key",
+          "signature"
+        ],
+        "type": "object"
+      },
       "CheckpointSignature": {
         "additionalProperties": false,
         "properties": {
@@ -1226,7 +1254,8 @@
           "transaction",
           "proof",
           "block",
-          "peer"
+          "peer",
+          "cancel"
         ],
         "type": "string"
       },
@@ -2082,6 +2111,27 @@
         "required": [
           "network",
           "order_id"
+        ],
+        "type": "object"
+      },
+      "OrderCancelled": {
+        "additionalProperties": false,
+        "properties": {
+          "network": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "order_id": {
+            "type": "string"
+          },
+          "removed": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "network",
+          "order_id",
+          "removed"
         ],
         "type": "object"
       },
@@ -4352,6 +4402,50 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/OrderDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/orders/{order_id}/cancels": {
+      "post": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "order_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Cancel"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrderCancelled"
                 }
               }
             }

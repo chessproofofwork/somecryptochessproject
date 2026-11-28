@@ -189,6 +189,20 @@ class TakeAccepted(ProtocolModel):
     accepted: bool = True
 
 
+class OrderCancelled(ProtocolModel):
+    """``POST /v1/orders/{order_id}/cancels``: whether this node held the order.
+
+    ``removed`` is ``False`` when the cancel was well formed and authentic but
+    this node had nothing to drop -- it never saw the order, or pruned it. That
+    is a success: a maker retrying, or a relayed copy arriving twice, must not
+    look like a failure.
+    """
+
+    network: str = Field(min_length=1)
+    order_id: str
+    removed: bool
+
+
 class AccountView(ProtocolModel):
     """``GET /v1/accounts/{address}``: everything the ledger knows."""
 
@@ -650,6 +664,7 @@ __all__ = [
     "MinerRatingView",
     "NodeStatus",
     "OrderAccepted",
+    "OrderCancelled",
     "OrderDetail",
     "OrderList",
     "OrderView",

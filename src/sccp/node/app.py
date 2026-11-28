@@ -24,7 +24,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from sccp.bridge.orders import Order, Take
+from sccp.bridge.orders import Cancel, Order, Take
 from sccp.errors import (
     FaucetDisabledError,
     NotFoundError,
@@ -54,6 +54,7 @@ from sccp.node.models import (
     NodePolicy,
     NodeStatus,
     OrderAccepted,
+    OrderCancelled,
     OrderDetail,
     OrderList,
     PeerView,
@@ -94,8 +95,12 @@ route's cap is refused with ``413`` before the body is parsed, so the process is
 never asked to hold an arbitrarily large document.
 """
 
-TAKE_BODY_LIMIT: Final = 32 * 1024
-"""Largest body ``POST /v1/orders/{order_id}/takes`` accepts."""
+ORDER_ACTION_BODY_LIMIT: Final = 32 * 1024
+"""Largest body ``POST /v1/orders/{order_id}/takes`` and ``.../cancels`` accept.
+
+Both are one signed protocol object -- a hybrid signature is 3374 bytes and the
+body adds a few hundred more -- so the same cap covers either.
+"""
 
 PROOF_CONCURRENCY: Final = 2
 """How many proof replays one node runs at a time."""
@@ -106,8 +111,8 @@ def body_limit_for(path: str) -> int:
     limit = ROUTE_BODY_LIMITS.get(path)
     if limit is not None:
         return limit
-    if path.startswith("/v1/orders/") and path.endswith("/takes"):
-        return TAKE_BODY_LIMIT
+    if path.startswith("/v1/orders/") and path.endswith(("/takes", "/cancels")):
+        return ORDER_ACTION_BODY_LIMIT
     return MAX_REQUEST_BYTES
 
 
@@ -247,10 +252,10 @@ an unknown id, 413 for a body over the route's limit, 429 for a rate-limited
 write or faucet grant and 202 for a block whose parent is unknown.
 
 The write routes are limited per client: `POST /v1/tx`, `/v1/proofs`,
-`/v1/blocks`, `/v1/orders` and `/v1/orders/{id}/takes` share a token bucket, and
-`GET /v1/policy` reports it along with the node's mempool bounds. Those numbers
-are this node's policy, not consensus constants -- `/v1/params` carries the
-latter.
+`/v1/blocks`, `/v1/orders`, `/v1/orders/{id}/takes` and
+`/v1/orders/{id}/cancels` share a token bucket, and `GET /v1/policy` reports it
+along with the node's mempool bounds. Those numbers are this node's policy, not
+consensus constants -- `/v1/params` carries the latter.
 
 The wire formats behind these routes -- transaction payloads, the epoch beacon,
 the block checklist -- are in the protocol document; this page documents the
@@ -408,6 +413,20 @@ def create_app(service: NodeService, *, web_root: Path | None = None) -> FastAPI
         """
         service.guard.take(client_identity(http_request), now=service.clock())
         return service.submit_take(order_id, take)
+
+    @app.post("/v1/orders/{order_id}/cancels", response_model=OrderCancelled, tags=["defi"])
+    def cancel_order(order_id: str, cancel: Cancel, http_request: Request) -> OrderCancelled:
+        """Withdraw an open order with the maker's signature.
+
+        Only the maker's hybrid key can produce a cancel for the maker's order,
+        and only an untaken order can be withdrawn: once a take names the order
+        the taker's ETH is already locked, so the order stays readable until the
+        swap is claimed or refunded. A cancel for an order this node does not
+        hold is a success with ``removed: false``, which keeps retries and
+        gossip relays idempotent.
+        """
+        service.guard.take(client_identity(http_request), now=service.clock())
+        return service.cancel_order(order_id, cancel)
 
     @app.get("/v1/htlcs", response_model=HtlcList, tags=["defi"])
     def htlcs(
@@ -670,11 +689,12 @@ def create_app(service: NodeService, *, web_root: Path | None = None) -> FastAPI
 
     @app.get("/v1/mempool", response_model=MempoolView, tags=["node"])
     def mempool() -> MempoolView:
-        """Return the transactions and proofs waiting for the next block.
+        """Return the ids of transactions and proofs waiting for the next block.
 
-        The view includes each entry's fee and size so a client can estimate
-        inclusion; it is a snapshot of this node's mempool, not a network-wide
-        guarantee.
+        The view is ids only -- no bodies, no fee or size figures -- so polling it
+        costs the node nothing but a list of digests; `GET /v1/policy` carries the
+        pool's bounds and `GET /v1/transactions/{txid}` a confirmed body. It is a
+        snapshot of this node's mempool, not a network-wide guarantee.
         """
         return service.mempool_view()
 

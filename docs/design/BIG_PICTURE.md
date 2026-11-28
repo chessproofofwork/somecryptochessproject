@@ -785,11 +785,20 @@ Operational rules that keep it safe:
 The maker signs `H("sccp/v1/order", body)` with the hybrid key, so an order is
 verified with the same code path as a transfer and cannot be forged or
 tampered with. The node exposes `POST /v1/orders`, `GET /v1/orders` (filter by
-pair), `GET /v1/orders/{order_id}` and `POST /v1/orders/{order_id}/takes`; a take
-is signed by the taker and is recorded once, so an order can be taken exactly once
-and the record of who took it is what the two sides show each other. There is **no
-cancel endpoint**: an order lives until `expiry`, and a maker who wants out simply
-stops advertising it and lets it lapse. The order book is **not consensus**: it
+pair), `GET /v1/orders/{order_id}`, `POST /v1/orders/{order_id}/takes` and
+`POST /v1/orders/{order_id}/cancels`; a take is signed by the taker and is
+recorded once, so an order can be taken exactly once and the record of who took
+it is what the two sides show each other. A cancel is signed by the **maker's own
+hybrid key** over `H("sccp/v1/order-cancel", {network, order_id, maker_sccp})`,
+so withdrawing needs no operator credential and no unlocked node account:
+whoever holds the order's key can withdraw it, and nobody else can. A cancel is
+refused once a take is attached, because the taker's ETH is already locked
+against that order; that swap runs to its claim or its timelock. A cancel
+against an order this node does not hold is still a success (`removed: false`),
+so a retry or a relayed copy is idempotent, and the cancel id the gossip cache
+keys on hashes the signature too, so a relayer cannot burn the id with a garbage
+signature and suppress the maker's real cancel. `sccp bridge cancel --order-id`
+signs and posts one. The order book is **not consensus**: it
 holds no funds, it can be mirrored by anyone, and losing it costs nothing but a
 re-post. A restart loses the in-memory book and every maker re-posts.
 
