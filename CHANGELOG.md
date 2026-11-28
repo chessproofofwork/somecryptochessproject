@@ -5,6 +5,32 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
+## [Unreleased]
+
+### Added
+
+- **The host recovers its own network.** `deploy/host/` installs
+  `sccp-network-watchdog.timer`, which probes the GCE metadata server once a
+  minute and, when it stops answering, escalates `networkctl reconfigure` → link
+  down/up → `systemd-networkd` restart, logging each rung to the journal. It is
+  installed by `deploy-testnet-miners.yml`, so a rebuilt VM gets it back.
+- **A scheduled probe of the public site.** `watch-site.yml` runs every fifteen
+  minutes, checks the API, the relay and the landing page, and asserts `height`
+  advanced over a minute. A failure opens one "Site down" issue and fails the
+  run; a passing tick closes the issue.
+
+### Fixed
+
+- **The 2026-11-24 outage: four days down with the instance RUNNING.** On
+  November 24 systemd-networkd logged `ens4: Could not set DHCPv4 address:
+  Connection timed out` and then `ens4: Failed`, which is terminal: it stopped
+  retrying and nothing on the host re-ran DHCP. The stale address survived until
+  a later live migration took it, after which SSH, 80, 443 and 8645 all timed out
+  while systemd, Docker and every container stayed healthy. A reset restored
+  service; the watchdog above is what keeps the next migration to a blip. The
+  serial-console signature and the repair ladder are in
+  `docs/operations/PRIMARY_DOWN.md`.
+
 ## [0.40.0] - 2026-11-22
 
 ### Added

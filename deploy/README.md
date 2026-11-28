@@ -26,12 +26,33 @@ at `https://proofofchess.com/`; see
 
 ```bash
 docker compose up --build
-curl http://127.0.0.1:8645/v1/status    # node: height, mempool, peers
-curl http://127.0.0.1:8646/v1/status     # relay: beacon, matches, reputation
-curl http://127.0.0.1:8646/v1/matches    # what the miners are playing
+curl http://127.0.0.1:8645/v1/status       # node: height, mempool, peers
+curl http://127.0.0.1:8646/v1/status       # relay: beacon, matches, reputation
+curl http://127.0.0.1:8646/v1/matches      # what the miners are playing
 docker compose logs -f bootstrap seed drip miner-1
-docker compose down -v                   # resets the chain and relay state
+docker compose down -v                     # resets the chain and relay state
 ```
+
+## The host network watchdog
+
+`host/` is the one piece of the deployment that is not a container: a systemd
+timer on the VM that recovers the guest NIC when systemd-networkd's DHCP client
+has given up. It exists because on 2026-11-24 that is exactly what happened —
+networkd logged `ens4: Failed`, kept the stale address until a later live
+migration took it, and left the instance `RUNNING` and unreachable for four days
+while every container stayed healthy.
+
+```console
+$ sudo host/install-network-watchdog.sh          # install and start the timer
+$ systemctl list-timers sccp-network-watchdog.timer
+$ journalctl -t sccp-network-watchdog -n 20      # silent while the link is fine
+$ sudo host/install-network-watchdog.sh --uninstall
+```
+
+`deploy-testnet-miners.yml` installs it on every merge, so a rebuilt VM gets it
+back automatically. The incident write-up, the serial-console signature and the
+repair ladder are in
+[`docs/operations/PRIMARY_DOWN.md`](../docs/operations/PRIMARY_DOWN.md#the-watchdog-on-the-host).
 
 ## The ETH bridge environment
 

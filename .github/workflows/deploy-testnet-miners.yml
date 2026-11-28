@@ -127,6 +127,22 @@ jobs:
           ssh testnet "mkdir -p '$DEPLOY_DIR'"
           scp docker-compose.yml testnet:"$DEPLOY_DIR/docker-compose.yml"
 
+      - name: Install the host network watchdog
+        # 2026-11-28: a GCE live migration took the guest's address with it,
+        # systemd-networkd had already given up on DHCP days earlier, and the
+        # instance stayed RUNNING with a dead NIC for four days. The repair is
+        # host-level, so it is installed here and not in the Compose stack.
+        # Idempotent; see deploy/host/ and docs/operations/PRIMARY_DOWN.md.
+        run: |
+          set -eu
+          ssh testnet 'mkdir -p /tmp/sccp-host'
+          scp deploy/host/network-watchdog.sh \
+              deploy/host/sccp-network-watchdog.service \
+              deploy/host/sccp-network-watchdog.timer \
+              deploy/host/install-network-watchdog.sh \
+              testnet:/tmp/sccp-host/
+          ssh testnet 'sudo -n bash /tmp/sccp-host/install-network-watchdog.sh'
+
       - name: Reset and deploy the stack
         env:
           GHCR_USER: ${{ github.actor }}

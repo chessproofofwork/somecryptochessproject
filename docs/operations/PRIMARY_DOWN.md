@@ -91,6 +91,42 @@ gcloud compute ssh "$VM" --zone="$ZONE" --troubleshoot
   answer, and it changes the fix: a plain reboot fills the disk again
   ([`DATA_LOSS.md`](DATA_LOSS.md)).
 
+- `Connection timed out` on 22 **and** on 80/443/8645, with the instance
+  `RUNNING` and the serial console showing the guest alive (`systemd`, Docker and
+  the containers logging) → the guest is healthy and its *network* is not. The
+  console repeats `network is unreachable`, including to `169.254.169.254`, and
+  the previous boot's journal has the cause:
+
+  ```bash
+  ssh sccp@proofofchess.com 'sudo journalctl -b -1 -u systemd-networkd | tail -20'
+  ```
+
+  ```text
+  ens4: Could not set DHCPv4 address: Connection timed out
+  ens4: Failed
+  ```
+
+  `Failed` is terminal for systemd-networkd: it stops retrying until the link is
+  reconfigured, flapped or the daemon restarted, and nothing on the host does
+  that on its own. The stale address survives for a while and then a live
+  migration takes it, which is why the outage starts days after the log line. A
+  reset is enough and keeps the boot disk, so `chain.sqlite` survives:
+
+  ```bash
+  gcloud compute instances reset "$VM" --zone="$ZONE"
+  ```
+
+  SSH and the API come back in a minute or two, but the node replays
+  `chain.sqlite` before it binds `8645` — on the current chain that is minutes of
+  `unhealthy`/`502`, not seconds. Watch it instead of guessing:
+
+  ```bash
+  ssh sccp@proofofchess.com 'cd /opt/sccp-testnet && docker compose logs -f --no-color node'
+  curl -fsS https://app.proofofchess.com/v1/status
+  ```
+
+  `sccp-network-watchdog` (below) is the fix that makes this bullet unnecessary.
+
 **3. SSH works, Docker does not.** The machine is fine; the container runtime is
 not.
 
@@ -133,6 +169,38 @@ the socket is bound later). A missing `:443` is
 [`TLS_AND_DNS.md`](TLS_AND_DNS.md). `502` from Caddy with `8080` listening is
 nginx failing to read its release tree — [`DEPLOY_FAILURES.md`](DEPLOY_FAILURES.md).
 
+## The watchdog on the host
+
+`sccp-network-watchdog.timer` runs `deploy/host/network-watchdog.sh` once a
+minute. It probes the metadata server — no DNS, off the instance's failure
+domain, and the same host that answers DHCP — and does nothing while that
+answers. When it does not, it escalates one rung per tick: `networkctl
+reconfigure`, then a link down/up, then a `systemd-networkd` restart, each of
+which is what an operator would type by hand. It never reboots the host and never
+edits the network configuration.
+
+```bash
+ssh sccp@proofofchess.com 'systemctl list-timers sccp-network-watchdog.timer'
+ssh sccp@proofofchess.com 'journalctl -t sccp-network-watchdog -n 20 --no-pager'
+```
+
+A silent journal is the healthy state. `ExecMainStatus=1` in
+`systemctl status sccp-network-watchdog.service` means the last attempt ran out of
+rungs and the link is still down, which is a GCP network problem, not a guest one.
+
+It is installed by `deploy-testnet-miners.yml` on every merge, so a rebuilt VM
+gets it back without anyone remembering. To install or remove it by hand:
+
+```bash
+scp -r deploy/host sccp@proofofchess.com:/tmp/
+ssh sccp@proofofchess.com 'sudo bash /tmp/host/install-network-watchdog.sh'
+ssh sccp@proofofchess.com 'sudo bash /tmp/host/install-network-watchdog.sh --uninstall'
+```
+
+If the watchdog is missing after an incident and the guest is otherwise healthy,
+that is the first thing to put back: it is the difference between a migration that
+blips the site for a minute and one that takes it down until someone notices.
+
 ## Restarting without losing anything
 
 ```bash
@@ -169,10 +237,16 @@ which is a different page.
 
 ## Prevention, in the order it pays off
 
-1. An external check on `https://app.proofofchess.com/v1/status` that alerts on
-   two consecutive failures. Today the first person to notice is a user.
-2. A disk and memory alert on the VM. Both failures present as "the API is down"
-   and both are visible an hour early in `df -h` and `free -m`.
+1. The external check exists: `.github/workflows/watch-site.yml` runs every
+   fifteen minutes, asserts the API answers `testnet` and that `height` advanced
+   over a minute, and opens an issue it closes again on recovery. A frozen chain
+   trips it, not just a page that will not load. Scheduled workflows stop after
+   60 days without repository activity — check `gh run list -w watch-site` before
+   trusting the silence.
+2. The host watchdog above, so a NIC that loses DHCP recovers by itself instead
+   of waiting for a human. A disk and memory alert on the VM is still missing:
+   both failures present as "the API is down" and both are visible an hour early
+   in `df -h` and `free -m`.
 3. Leave `restart: unless-stopped` and the reserved IP alone. They are why a
    reboot is boring.
 4. Do not add a second process to this VM. It already carries the chain, six

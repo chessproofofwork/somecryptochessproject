@@ -5,7 +5,10 @@ Every merge to `main` runs
 
 1. build the stack image and push it to GHCR as
    `ghcr.io/<owner>/<repo>:testnet`;
-2. over SSH, copy `docker-compose.yml` to the deployment host;
+2. over SSH, copy `docker-compose.yml` to the deployment host and install the
+   guest network watchdog ([`deploy/host/`](../../deploy/host/)): a systemd timer
+   that re-runs DHCP when systemd-networkd's client has given up, the failure
+   that took the VM off the network for four days in November 2026;
 3. run `docker compose down -v` (fresh chain), pull the new image and start the
    node, bootstrap, genesis demo check (`seed`), relay, three clock witnesses,
    two extra role miners (a deliberately slow seat and a GNU Chess seat), four

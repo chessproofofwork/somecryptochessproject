@@ -103,15 +103,23 @@ Three answers split the whole problem space:
 
 ## Detection
 
-There is no pager today. What exists is the stack smoke test in
-`deploy-testnet-miners.yml` and the operator pages in `README.md`. Everything
-else is a person noticing, which is fine for a testnet and is not fine for the
-network this folder is written for.
+`.github/workflows/watch-site.yml` probes the public surfaces every fifteen
+minutes and asserts the two things a status page cannot: that the API answers,
+and that `height` moved (a node that answers but has stopped mining is
+[`CHAIN_STALLED.md`](CHAIN_STALLED.md)). A failed run opens one "Site down" issue
+and keeps the run red until a later tick sees the site healthy and closes the
+issue; GitHub also emails the user who last edited the cron. It is the only
+automated pager, and it sees only what the public endpoints expose.
 
-Before mainnet, add the cheap one: an external uptime check on
-`https://app.proofofchess.com/v1/status` that asserts `height` **increased**
-(not that the page loaded). It catches the failure a status page cannot: a
-frozen node.
+On the VM, `sccp-network-watchdog.timer` runs every minute and repairs a guest NIC
+whose DHCP client has stopped retrying (the failure behind the 2026-11-24
+outage: four days down with the instance `RUNNING` because nothing on the host
+ever re-ran DHCP). `journalctl -t sccp-network-watchdog` is its log; the repair
+and its verification are in [`PRIMARY_DOWN.md`](PRIMARY_DOWN.md#the-watchdog-on-the-host).
+
+Scheduled workflows are disabled after 60 days without repository activity, so an
+empty `gh run list -w watch-site` is not proof the site is up. Before mainnet,
+add a check that pages a person directly instead of relying on an issue.
 
 ## Reading order for a new operator
 
