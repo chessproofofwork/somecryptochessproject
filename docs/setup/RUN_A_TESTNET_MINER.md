@@ -309,6 +309,7 @@ options while testing:
 | --- | --- |
 | `--iterations N` | Stop after N relay polls instead of running until interrupted. |
 | `--poll-seconds 1.0` | Wait between polls (must be positive). |
+| `--heartbeat-file PATH` | Touch this file after every poll, so a healthcheck can tell a wedged miner from a quiet one (the testnet stack's miners all use it). |
 | `--max-games-per-epoch N` | Availability quota this miner offers (default: the round count). |
 | `--nonce-secret HEX` | Availability secret; the miner commits and reveals by itself each epoch. |
 | `--nonce-secret-file PATH` | Read that secret from a file instead of the command line. |

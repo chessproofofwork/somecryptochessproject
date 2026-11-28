@@ -1036,6 +1036,76 @@ def test_miner_run_reports_its_ticks(
     assert payload["resignations"] == []
 
 
+def test_miner_run_touches_the_heartbeat_after_every_poll(
+    tmp_path: Path, env: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The healthcheck's whole input is this file, so every poll has to move it.
+
+    `autoheal` restarts a miner whose heartbeat stopped; if the loop only beat once
+    at start-up, every miner would be restarted every window, and if it never beat
+    at all the deployment would restart all four forever.
+    """
+    from sccp.miner.engine_miner import EngineMiner, MinerTick
+    from sccp.miner.heartbeat import Heartbeat
+
+    assert _new(tmp_path, env, "--network", "devnet").exit_code == 0
+    heartbeat_file = tmp_path / "run" / "miner.heartbeat"
+    stamps: list[int] = []
+
+    def run_once(self: EngineMiner) -> MinerTick:
+        # -1 means the file is not there yet: the CLI beats once before the first
+        # poll, so a mistyped path fails at start-up instead of hours later.
+        stamps.append(heartbeat_file.stat().st_mtime_ns if heartbeat_file.exists() else -1)
+        return MinerTick()
+
+    monkeypatch.setattr(EngineMiner, "run_once", run_once)
+    result = runner.invoke(
+        app,
+        [
+            "--json",
+            "miner",
+            "run",
+            "--network",
+            "devnet",
+            "--key",
+            str(tmp_path / "wallet.key"),
+            "--engine-profile",
+            "mock",
+            "--iterations",
+            "3",
+            "--poll-seconds",
+            "0.01",
+            "--heartbeat-file",
+            str(heartbeat_file),
+        ],
+        env=env,
+    )
+    assert result.exit_code == 0, result.output
+    assert len(stamps) == 3
+    assert stamps[0] > 0, "the start-up beat did not land"
+    assert stamps[1] > stamps[0] and stamps[2] > stamps[1], "a poll did not move the heartbeat"
+    assert Heartbeat(heartbeat_file).fresh(300)
+
+
+def test_miner_run_refuses_a_heartbeat_it_cannot_write(tmp_path: Path) -> None:
+    """A heartbeat nobody can write is a healthcheck that can only ever fail."""
+    blocker = tmp_path / "blocked"
+    blocker.write_text("a file, not a directory", encoding="utf-8")
+    result = runner.invoke(
+        app,
+        [
+            "miner",
+            "run",
+            "--key",
+            str(tmp_path / "wallet.key"),
+            "--heartbeat-file",
+            str(blocker / "heartbeat"),
+        ],
+    )
+    assert result.exit_code == 2
+    assert "--heartbeat-file" in result.output
+
+
 def test_matchmaker_run_refuses_bad_sweep_settings(tmp_path: Path) -> None:
     config = tmp_path / "relay.json"
     config.write_text("{}", encoding="utf-8")

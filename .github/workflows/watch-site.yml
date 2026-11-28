@@ -1,0 +1,132 @@
+name: watch-site
+
+# The external check docs/operations/README.md asks for: not "does the page
+# load" but "does the public API answer, and is the chain advancing".
+#
+# A failed run opens one "Site down" issue and leaves it open until a later run
+# sees the site healthy, so an outage cannot go unnoticed for days. GitHub also
+# emails the user who last edited this cron when a scheduled run fails.
+#
+# GitHub disables scheduled workflows after 60 days without repository activity,
+# so an empty run history is not proof the site is up; `workflow_dispatch` is the
+# manual equivalent of a tick.
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: watch-site
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    name: probe the public surfaces
+    runs-on: ubuntu-latest
+    env:
+      API: https://app.proofofchess.com/v1/status
+      RELAY: https://app.proofofchess.com/relay/v1/status
+      LANDING: https://proofofchess.com/
+      ISSUE_TITLE: "Site down: the public testnet is not answering"
+    steps:
+      - name: Check the site
+        id: check
+        # Never fails on purpose: the next two steps decide what a failure means,
+        # and the run is marked red there so the issue step cannot mask it.
+        run: |
+          set -uo pipefail
+          ok=1
+          details=""
+          fail() { details="${details}- FAIL: $1"$'\n'; echo "FAIL: $1"; ok=0; }
+          pass() { details="${details}- ok: $1"$'\n'; echo "ok: $1"; }
+
+          code=$(curl -sS -o /tmp/api.json -w '%{http_code}' --max-time 20 "$API") || code=000
+          if [[ "$code" != "200" ]]; then
+            fail "GET $API answered ${code:-nothing}"
+          else
+            pass "GET $API answered 200"
+            network=$(jq -r '.network // empty' /tmp/api.json 2>/dev/null || true)
+            height=$(jq -r '.height // empty' /tmp/api.json 2>/dev/null || true)
+            if [[ "$network" != "testnet" ]]; then
+              fail "the node reports network '${network:-unknown}', not testnet"
+            else
+              pass "network is testnet at height ${height:-unknown}"
+            fi
+          fi
+
+          code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 20 "$RELAY") || code=000
+          if [[ "$code" != "200" ]]; then
+            fail "GET $RELAY answered ${code:-nothing}"
+          else
+            pass "GET $RELAY answered 200"
+          fi
+
+          code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 20 "$LANDING") || code=000
+          if [[ "$code" != "200" ]]; then
+            fail "GET $LANDING answered ${code:-nothing}"
+          else
+            pass "GET $LANDING answered 200"
+          fi
+
+          # A node that answers but has not mined in a minute is the failure a
+          # status page cannot see: CHAIN_STALLED, not PRIMARY_DOWN.
+          if [[ -n "${height:-}" ]]; then
+            sleep 60
+            later=$(curl -sS --max-time 20 "$API" | jq -r '.height // empty' 2>/dev/null || true)
+            if [[ -n "$later" ]] && ((later > height)); then
+              pass "height advanced from $height to $later in 60s"
+            else
+              fail "height did not advance in 60s (${height} -> ${later:-unknown})"
+            fi
+          fi
+
+          {
+            echo "status=$([[ $ok -eq 1 ]] && echo up || echo down)"
+            echo "details<<PROBE_DETAILS"
+            printf '%s' "$details"
+            echo "PROBE_DETAILS"
+          } >>"$GITHUB_OUTPUT"
+
+      - name: Open the outage issue
+        if: steps.check.outputs.status == 'down'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DETAILS: ${{ steps.check.outputs.details }}
+        # One issue per outage: a repeat failure only keeps the run red, so a
+        # week-long outage does not comment every fifteen minutes.
+        run: |
+          set -euo pipefail
+          number=$(gh issue list --state open --search "in:title \"$ISSUE_TITLE\"" \
+            --json number --jq '.[0].number // empty')
+          if [[ -n "$number" ]]; then
+            echo "issue #$number is already open for this outage"
+          else
+            {
+              printf 'The scheduled probe at %s found the public testnet unhealthy.\n\n' \
+                "$(date -u +%FT%TZ)"
+              printf '%s\n' "$DETAILS"
+              printf '\nRun: %s/%s/actions/runs/%s\n' \
+                "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
+              printf '\nRunbook: docs/operations/PRIMARY_DOWN.md\n'
+            } >/tmp/issue.md
+            gh issue create --title "$ISSUE_TITLE" --body-file /tmp/issue.md
+          fi
+          exit 1
+
+      - name: Close the outage issue
+        if: steps.check.outputs.status == 'up'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          number=$(gh issue list --state open --search "in:title \"$ISSUE_TITLE\"" \
+            --json number --jq '.[0].number // empty')
+          if [[ -n "$number" ]]; then
+            gh issue comment "$number" --body "The probe at $(date -u +%FT%TZ) passed: $API answered 200 and the height advanced. Closing."
+            gh issue close "$number"
+          fi

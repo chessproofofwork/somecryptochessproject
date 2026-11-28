@@ -14,17 +14,19 @@
 # run; reset with `docker compose down -v` before changing the image.
 name: sccp-testnet
 
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 x-sccp-service: &sccp-service
   image: ${SCCP_IMAGE:-sccp-testnet:local}
   build: .
   # Bounded logs. Every service here is `restart: unless-stopped` and can run for
   # weeks between deploys; the traffic generator also prints a line per cycle, so
   # an uncapped json-file driver grows until the 20 GB disk is full.
-  logging:
-    driver: json-file
-    options:
-      max-size: "10m"
-      max-file: "3"
+  logging: *logging
 
 services:
   init:
@@ -83,6 +85,11 @@ services:
       - "8645:8645"
     volumes:
       - node-data:/data
+    labels:
+      # Restart this container if it goes unhealthy: a wedged node keeps its CPU
+      # and its memory and never exits, so `restart:` alone never fires. See the
+      # `autoheal` service at the end of this file.
+      autoheal: "true"
     healthcheck:
       test:
         - CMD
@@ -92,7 +99,11 @@ services:
       interval: 5s
       timeout: 3s
       retries: 24
-      start_period: 10s
+      # Generous, because a node that starts against an existing volume replays
+      # `chain.sqlite` before it binds 8645 — minutes, not seconds. A start period
+      # shorter than that reports `unhealthy` mid-replay and autoheal restarts it,
+      # which is a loop that can never finish the replay it keeps interrupting.
+      start_period: 300s
     depends_on:
       init:
         condition: service_completed_successfully
@@ -171,6 +182,10 @@ services:
       - "8646:8646"
     volumes:
       - stack:/stack
+    labels:
+      # The relay is the other public surface (matches, beacons, reputation); a
+      # wedged relay looks exactly like a wedged node from outside: 502.
+      autoheal: "true"
     healthcheck:
       test:
         - CMD
@@ -416,8 +431,29 @@ services:
       # those seats actually cost when a search is milliseconds long.
       - --poll-seconds
       - "0.5"
+      # A healthcheck needs a signal the process itself produces: this file is
+      # touched after every relay poll, so a hung engine call or a request that
+      # never returns shows up as a stale mtime (see the healthcheck below).
+      - --heartbeat-file
+      - /tmp/sccp-miner-heartbeat
     volumes:
       - stack:/stack
+    labels:
+      # A wedged miner stops block production without exiting, which `restart:`
+      # never sees. This is the failure the healthcheck can actually catch.
+      autoheal: "true"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import sys; from sccp.miner.heartbeat import Heartbeat; sys.exit(0 if Heartbeat().fresh(300) else 1)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      # Slower than any poll, move or quiet epoch: the loop ticks whether or not
+      # this seat has a game, so five minutes of silence means the loop stopped.
+      start_period: 300s
     depends_on:
       relay:
         condition: service_healthy
@@ -475,8 +511,29 @@ services:
       # those seats actually cost when a search is milliseconds long.
       - --poll-seconds
       - "0.5"
+      # A healthcheck needs a signal the process itself produces: this file is
+      # touched after every relay poll, so a hung engine call or a request that
+      # never returns shows up as a stale mtime (see the healthcheck below).
+      - --heartbeat-file
+      - /tmp/sccp-miner-heartbeat
     volumes:
       - stack:/stack
+    labels:
+      # A wedged miner stops block production without exiting, which `restart:`
+      # never sees. This is the failure the healthcheck can actually catch.
+      autoheal: "true"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import sys; from sccp.miner.heartbeat import Heartbeat; sys.exit(0 if Heartbeat().fresh(300) else 1)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      # Slower than any poll, move or quiet epoch: the loop ticks whether or not
+      # this seat has a game, so five minutes of silence means the loop stopped.
+      start_period: 300s
     depends_on:
       relay:
         condition: service_healthy
@@ -537,8 +594,29 @@ services:
       # those seats actually cost when a search is milliseconds long.
       - --poll-seconds
       - "0.5"
+      # A healthcheck needs a signal the process itself produces: this file is
+      # touched after every relay poll, so a hung engine call or a request that
+      # never returns shows up as a stale mtime (see the healthcheck below).
+      - --heartbeat-file
+      - /tmp/sccp-miner-heartbeat
     volumes:
       - stack:/stack
+    labels:
+      # A wedged miner stops block production without exiting, which `restart:`
+      # never sees. This is the failure the healthcheck can actually catch.
+      autoheal: "true"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import sys; from sccp.miner.heartbeat import Heartbeat; sys.exit(0 if Heartbeat().fresh(300) else 1)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      # Slower than any poll, move or quiet epoch: the loop ticks whether or not
+      # this seat has a game, so five minutes of silence means the loop stopped.
+      start_period: 300s
     depends_on:
       relay:
         condition: service_healthy
@@ -595,11 +673,66 @@ services:
       # those seats actually cost when a search is milliseconds long.
       - --poll-seconds
       - "0.5"
+      # A healthcheck needs a signal the process itself produces: this file is
+      # touched after every relay poll, so a hung engine call or a request that
+      # never returns shows up as a stale mtime (see the healthcheck below).
+      - --heartbeat-file
+      - /tmp/sccp-miner-heartbeat
     volumes:
       - stack:/stack
+    labels:
+      # A wedged miner stops block production without exiting, which `restart:`
+      # never sees. This is the failure the healthcheck can actually catch.
+      autoheal: "true"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import sys; from sccp.miner.heartbeat import Heartbeat; sys.exit(0 if Heartbeat().fresh(300) else 1)"
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      # Slower than any poll, move or quiet epoch: the loop ticks whether or not
+      # this seat has a game, so five minutes of silence means the loop stopped.
+      start_period: 300s
     depends_on:
       relay:
         condition: service_healthy
+    restart: unless-stopped
+
+  # The last line of defence inside the stack. Docker's `restart:` policy only
+  # fires when a process exits, and the failures that matter here are the other
+  # kind: on 2026-11-28 the node was alive at 24% CPU, replaying, had never bound
+  # 8645, and nothing was ever going to act on that. The host was reachable, every
+  # container said `running`, and the public API returned 502 for hours.
+  #
+  # The node, relay and miner healthchecks already notice; this container turns
+  # `unhealthy` into a restart. Only containers wearing the `autoheal=true` label
+  # are touched. The miners are on that list because a seat has no port to probe
+  # and stalls the chain without exiting: each touches a heartbeat file after every
+  # relay poll and its healthcheck measures that instead. The witnesses are not,
+  # because the failure that stops them is a key the relay does not trust, which a
+  # restart cannot repair.
+  autoheal:
+    # Pinned: upstream rebuilds `latest` daily, and an unsupervised restart of the
+    # node is the last place to want an unreviewed upstream change.
+    image: willfarrell/autoheal:1.1.0
+    # It speaks only to the Docker socket, and a container holding that socket
+    # should not also be reachable from the stack's own network.
+    network_mode: none
+    environment:
+      AUTOHEAL_CONTAINER_LABEL: autoheal
+      AUTOHEAL_INTERVAL: "5"
+      # `docker compose up -d` starts this alongside a bootstrap job and a node
+      # bring-up; a slow first two minutes is not yet an outage.
+      AUTOHEAL_START_PERIOD: "120"
+      # Long enough for the node to close SQLite on SIGTERM, short enough that a
+      # genuinely wedged process is not kept around for a minute.
+      AUTOHEAL_DEFAULT_STOP_TIMEOUT: "30"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    logging: *logging
     restart: unless-stopped
 
 volumes:

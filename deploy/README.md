@@ -7,10 +7,15 @@ three clock witnesses and two extra role miners (a deliberately slow seat and a
 GNU Chess seat). It starts from the pinned `testnet` genesis, funds and registers
 all four fixed miners for their variants, registers the witnesses, commits/reveals
 availability, opens a matchable epoch, plays one game per variant per round and
-settles the winning proofs on chain. `sccp devnet up` remains the fast in-process
-demo; this stack exercises the real multi-process, HTTP and SQLite path. The
-merge-to-deploy workflow and its monthly cost are in
-[`docs/setup/TESTNET_DEPLOYMENT.md`](../docs/setup/TESTNET_DEPLOYMENT.md).
+settles the winning proofs on chain. It also runs `autoheal`, a sidecar that
+restarts the node, the relay or a miner when its healthcheck has failed: `restart:
+unless-stopped` only fires when a process exits, and a wedged process never does.
+The node and the relay answer on a port. A miner does not, so each one touches
+`/tmp/sccp-miner-heartbeat` after every relay poll and its healthcheck fails after
+5 minutes without a touch.
+`sccp devnet up` remains the fast in-process demo; this stack exercises the real
+multi-process, HTTP and SQLite path. The merge-to-deploy workflow and its monthly
+cost are in [`docs/setup/TESTNET_DEPLOYMENT.md`](../docs/setup/TESTNET_DEPLOYMENT.md).
 
 This page is about building the stack. When it is already running and something is
 wrong with it, [`docs/operations/`](../docs/operations/README.md) is the triage
@@ -26,12 +31,33 @@ at `https://proofofchess.com/`; see
 
 ```bash
 docker compose up --build
-curl http://127.0.0.1:8645/v1/status    # node: height, mempool, peers
-curl http://127.0.0.1:8646/v1/status     # relay: beacon, matches, reputation
-curl http://127.0.0.1:8646/v1/matches    # what the miners are playing
+curl http://127.0.0.1:8645/v1/status       # node: height, mempool, peers
+curl http://127.0.0.1:8646/v1/status       # relay: beacon, matches, reputation
+curl http://127.0.0.1:8646/v1/matches      # what the miners are playing
 docker compose logs -f bootstrap seed drip miner-1
-docker compose down -v                   # resets the chain and relay state
+docker compose down -v                     # resets the chain and relay state
 ```
+
+## The host network watchdog
+
+`host/` is the one piece of the deployment that is not a container: a systemd
+timer on the VM that recovers the guest NIC when systemd-networkd's DHCP client
+has given up. It exists because on 2026-11-24 that is exactly what happened —
+networkd logged `ens4: Failed`, kept the stale address until a later live
+migration took it, and left the instance `RUNNING` and unreachable for four days
+while every container stayed healthy.
+
+```console
+$ sudo host/install-network-watchdog.sh          # install and start the timer
+$ systemctl list-timers sccp-network-watchdog.timer
+$ journalctl -t sccp-network-watchdog -n 20      # silent while the link is fine
+$ sudo host/install-network-watchdog.sh --uninstall
+```
+
+`deploy-testnet-miners.yml` installs it on every merge, so a rebuilt VM gets it
+back automatically. The incident write-up, the serial-console signature and the
+repair ladder are in
+[`docs/operations/PRIMARY_DOWN.md`](../docs/operations/PRIMARY_DOWN.md#the-watchdog-on-the-host).
 
 ## The ETH bridge environment
 

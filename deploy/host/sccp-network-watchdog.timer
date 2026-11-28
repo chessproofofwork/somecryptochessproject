@@ -1,0 +1,13 @@
+[Unit]
+Description=Check the guest NIC every minute and repair it if it is dead
+
+[Timer]
+# Late enough that boot-time DHCP has had its own chance to finish, so a normal
+# boot never counts as a failure.
+OnBootSec=90s
+OnUnitActiveSec=60s
+AccuracySec=5s
+Unit=sccp-network-watchdog.service
+
+[Install]
+WantedBy=timers.target

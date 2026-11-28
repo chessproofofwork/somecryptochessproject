@@ -13,7 +13,11 @@ version 1 — a 33-byte program committing to the 1985-byte hybrid public key.
 
 from __future__ import annotations
 
+import os
 import re
+import subprocess
+import sys
+import time
 from pathlib import Path
 
 import httpx
@@ -24,6 +28,7 @@ from deploy.init_testnet_stack import DEFAULT_PASSPHRASE, write_stack
 
 from sccp.config import C960_VARIANT, TESTNET
 from sccp.crypto.address import validate_address
+from sccp.miner.heartbeat import Heartbeat
 
 COMPOSE = Path(__file__).resolve().parents[2] / "docker-compose.yml"
 """The stack file the deploy workflow uploads to the VM."""
@@ -179,3 +184,114 @@ def test_the_stack_runs_three_clock_witnesses() -> None:
     assert "8647:8647" not in text and "8648:8648" not in text, (
         "the witnesses are internal evidence sources, not a published API"
     )
+
+
+def _service_block(text: str, name: str) -> str:
+    """The lines of one compose service, from its header to the next sibling."""
+    lines = text.splitlines()
+    start = lines.index(f"  {name}:")
+    block: list[str] = []
+    for line in lines[start + 1 :]:
+        if line.strip() and not line.startswith("    "):
+            break
+        block.append(line)
+    return "\n".join(block)
+
+
+def test_a_wedged_node_or_relay_is_restarted_not_left_running() -> None:
+    """`restart:` fires on exit; the failures here never exit.
+
+    On 2026-11-28 the node was alive at 24% CPU, replaying, and had never bound
+    8645: the host answered, every container said `running`, and the public API
+    returned 502 for hours. The healthcheck is what notices; the autoheal sidecar
+    is what acts on it.
+    """
+    text = COMPOSE.read_text(encoding="utf-8")
+    sidecar = _service_block(text, "autoheal")
+    assert "willfarrell/autoheal:" in sidecar, "the restart-on-unhealthy sidecar is gone"
+    assert "/var/run/docker.sock:/var/run/docker.sock" in sidecar
+    assert "AUTOHEAL_CONTAINER_LABEL: autoheal" in sidecar
+
+    # The miners belong on this list for the same reason the node does: a seat that
+    # wedges stops producing blocks while its container still reports `running`, so
+    # only its own healthcheck can see it (see the heartbeat test below).
+    labelled = ("node", "relay", "miner-1", "miner-2", "miner-3", "miner-4")
+    for name in labelled:
+        assert 'autoheal: "true"' in _service_block(text, name), f"{name} opted out of autoheal"
+
+    # The witnesses and the generators stay unlabelled on purpose: they are
+    # read-only observers, a restart cannot fix a clock witness whose key the relay
+    # does not trust, and their failures already surface as refused claims and a
+    # flat height rather than as a container state.
+    for name in ("witness-2", "witness-3", "traffic", "drip"):
+        assert "autoheal" not in _service_block(text, name)
+
+
+def test_the_node_healthcheck_covers_a_replay() -> None:
+    """A start period shorter than a replay makes autoheal fight the replay."""
+    node = _service_block(COMPOSE.read_text(encoding="utf-8"), "node")
+    period = re.search(r"start_period:\s*(\d+)s", node)
+    assert period is not None, "the node healthcheck lost its start period"
+    assert int(period.group(1)) >= 300, (
+        "a node replaying chain.sqlite takes minutes; a shorter start period lets "
+        "autoheal restart it mid-replay, a loop that never finishes"
+    )
+
+
+def _miner_healthchecks(text: str) -> list[str]:
+    """The `python -c` payload each miner's healthcheck runs."""
+    payloads: list[str] = []
+    for index in range(1, 5):
+        block = _service_block(text, f"miner-{index}")
+        match = re.search(r'^\s+- "([^"]*sccp\.miner\.heartbeat[^"]*)"$', block, re.MULTILINE)
+        assert match is not None, f"miner-{index} lost its heartbeat healthcheck"
+        payloads.append(match.group(1))
+    return payloads
+
+
+def _run_healthcheck(payload: str, heartbeat: Path) -> int:
+    """Run a healthcheck payload the way Docker does, against ``heartbeat``."""
+    result = subprocess.run(
+        [sys.executable, "-c", payload],
+        env={**os.environ, "SCCP_MINER_HEARTBEAT": str(heartbeat)},
+        capture_output=True,
+        check=False,
+    )
+    return result.returncode
+
+
+def test_a_wedged_miner_is_restarted_by_its_heartbeat(tmp_path: Path) -> None:
+    """A miner that stops polling never exits, so its healthcheck measures progress.
+
+    `sccp miner run --heartbeat-file` touches the file after every poll: a hung
+    engine or a request that never returns stops the touches while the process and
+    its container stay up, which is the one miner failure `restart:` cannot see.
+
+    This runs the payload the compose healthcheck actually executes, so a typo in
+    that one-liner fails here instead of during an outage.
+    """
+    text = COMPOSE.read_text(encoding="utf-8")
+    payloads = _miner_healthchecks(text)
+    assert len(set(payloads)) == 1, "the four miners must agree on what health means"
+
+    # The healthcheck reads `DEFAULT_HEARTBEAT` while the miner writes the path it
+    # was given; a drift between the two restarts a healthy miner forever.
+    arguments = _option_arguments(text, "--heartbeat-file")
+    assert arguments == ["/tmp/sccp-miner-heartbeat"] * 4
+
+    # Docker only judges a container unhealthy after start_period plus the retries,
+    # and the loop ticks whether or not this seat has a game, so five minutes of
+    # silence is a stopped loop rather than a quiet epoch.
+    period = re.search(r"start_period:\s*(\d+)s", _service_block(text, "miner-1"))
+    assert period is not None, "the miner healthcheck lost its start period"
+    assert int(period.group(1)) >= 300
+
+    heartbeat = tmp_path / "heartbeat"
+    assert _run_healthcheck(payloads[0], heartbeat) == 1, "a missing heartbeat is unhealthy"
+
+    Heartbeat(heartbeat).beat()
+    assert _run_healthcheck(payloads[0], heartbeat) == 0, "a polling miner is healthy"
+
+    stale = time.time() - 301
+    os.utime(heartbeat, (stale, stale))
+    assert _run_healthcheck(payloads[0], heartbeat) == 1, "a silent loop must go unhealthy"
