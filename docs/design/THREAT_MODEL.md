@@ -212,7 +212,7 @@ Goal: replace history without playing chess
 │   ├── Claim k * WIN_UNIT of chess work anyway
 │   │   └── rejected: work is credited by proofs carried, so the block earns
 │   │       its seal work alone (difficulty.earned_block_work)
-│   └── Fold the pool into one proofless block to re-freeze the chain
+│   └── Fold the pool into one proofless block to starve the next boundary
 │       └── rejected: a proofless block carries exactly one transaction
 ├── Let the hash tie-break favour the proofless branch
 │   └── no longer applies: at equal height a branch carrying proofs is heavier

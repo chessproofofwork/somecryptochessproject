@@ -28,6 +28,24 @@ format.
   without editing JSON by hand. The pending journal and token notes are local
   state; neither is gossiped.
 
+### Changed
+
+- **The six-miner testnet is documented as it runs.** `README.md`,
+  `deploy/README.md`, the setup pages and the operations runbooks now distinguish
+  the four fixed Stockfish seats from the two traffic-owned role seats, describe
+  the relay's own witness plus the two independent `sccp witness run` services,
+  and state the testnet clock and bond values that ship (`coinbase_maturity` 40,
+  `claim_window` 128, `clock_witness_quorum` 1, witness bond 1 coin). The init and
+  bootstrap docstrings and the relay-config instructions now match the code: a
+  fresh bootstrap writes `relay.json`, while a run against an already
+  bootstrapped chain keeps the existing file. The setup and operations pages also
+  state the finite match window: fixed miners and witnesses are registered for
+  `registration_epochs` (20 testnet epochs) and nothing renews them, so a long-run
+  stack needs the `down -v` reset. The incident pages also distinguish a
+  proof-bearing block from a proofless heartbeat block: a rising RPC `height` is
+  not evidence that matches run, so triage reads `witnesses` and each block's
+  `proofs` instead.
+
 ## [0.42.0] - 2026-11-28
 
 The 2026-11-28 audit (`docs/audits/DEEPSEEK_AUDIT_11_28_26.md`) is remediated

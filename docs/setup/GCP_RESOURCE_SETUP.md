@@ -161,9 +161,10 @@ gcloud compute firewall-rules create sccp-testnet-node-api \
 
 ### Relay, only if external miners connect
 
-In this deployment all four miners run on the same VM and reach the relay over
-the Compose network. Leave `8646` closed unless someone outside the VM needs to
-submit proofs through the relay:
+In this deployment every stack miner, including the two traffic-owned role
+seats, runs on the same VM and reaches the relay over the Compose network. Leave
+`8646` closed unless someone outside the VM needs to submit proofs through the
+relay:
 
 ```bash
 gcloud compute firewall-rules create sccp-testnet-relay \
@@ -262,12 +263,12 @@ echo "$STATIC_IP"
 ```
 
 Create the VM. The existing deployment keeps its `e2-standard-2` (2 vCPU / 8 GB)
-shape: four miners at 5 000 nodes per move share the two cores, with the node and
-relay answering between searches. The `traffic` service runs with
-`--extra-miners 0` on this VM, because a fifth miner would compete with the four
-fixed seats. If the logs show the miners starved, move to `e2-standard-4`; the
-20 GB balanced disk holds the Debian image, Docker layers, the chain database and
-logs.
+shape: four fixed miners plus the two traffic-owned role seats, three clock
+witnesses, the node and the relay share the two cores, with miners searching at
+5 000 nodes per move. The `traffic` service seats both role miners
+(`--extra-miners 2`), and the witnesses are cheap tens of megabytes each. If the
+logs show the miners starved, move to `e2-standard-4`; the 20 GB balanced disk
+holds the Debian image, Docker layers, the chain database and logs.
 
 ```bash
 gcloud compute instances create "$VM" \

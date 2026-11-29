@@ -6,10 +6,12 @@ four Stockfish miners -- two standard-chess seats and two Chess960 seats -- plus
 three clock witnesses and two extra role miners (a deliberately slow seat and a
 GNU Chess seat). It starts from the pinned `testnet` genesis, funds and registers
 all four fixed miners for their variants, registers the witnesses, commits/reveals
-availability, opens a matchable epoch, plays one game per variant per round and
-settles the winning proofs on chain. It also runs `autoheal`, a sidecar that
-restarts the node, the relay or a miner when its healthcheck has failed: `restart:
-unless-stopped` only fires when a process exits, and a wedged process never does.
+availability, opens a matchable epoch and settles the winning proofs on chain.
+The fixed four open one game per variant per round; the two role seats add a
+second standard-chess game once they are matchable. It also runs `autoheal`, a
+sidecar that restarts the node, the relay or a miner when its healthcheck has
+failed: `restart: unless-stopped` only fires when a process exits, and a wedged
+process never does.
 The node and the relay answer on a port. A miner does not, so each one touches
 `/tmp/sccp-miner-heartbeat` after every relay poll and its healthcheck fails after
 5 minutes without a touch.
@@ -107,9 +109,9 @@ proof to settle.
 
 | Service | Command | Purpose |
 | --- | --- | --- |
-| `init` | `python deploy/init_testnet_stack.py --out /stack` | writes the four miner keyfiles, the three witness keyfiles (and their public-key files), the availability secrets, the passphrase file and `stack.json` |
+| `init` | `python deploy/init_testnet_stack.py --out /stack` | writes the four fixed miner keyfiles, the three witness keyfiles (and their public-key files), the availability secrets, the passphrase file and `stack.json`; the traffic container adds its two role-seat keys |
 | `node` | `sccp --data-dir /data node run --network testnet --mine --miner-address ... --mine-interval-seconds 30 --no-mine-bootstrap` | node API plus the proof settler, paced at the target block spacing; chain in SQLite under `node-data` |
-| `bootstrap` | `python deploy/bootstrap_testnet_stack.py --stack /stack --node http://node:8645` | funds/registers all four miners for their variants, funds and registers the three clock witnesses, commits and reveals availability, writes `relay.json` from epoch 3 (and keeps it on a re-run) |
+| `bootstrap` | `python deploy/bootstrap_testnet_stack.py --stack /stack --node http://node:8645` | funds/registers all four fixed miners for their variants, funds and registers the three clock witnesses, commits and reveals availability, writes `relay.json` from epoch 3 (and keeps it on a re-run) |
 | `seed` | `python -m deploy.seed_testnet_demo --stack /stack --node http://node:8645` | verifies the genesis-seeded ZQWX/C960 pool and completed SCCP HTLC; falls back to creating them on a custom chain whose genesis does not |
 | `drip` | `python deploy/drip_testnet_traffic.py --node http://node:8645` | keeps one ordinary transfer in the pool so every epoch has the ledger work its blocks need |
 | `traffic` | `python deploy/synthetic_testnet_traffic.py --node http://node:8645 --relay http://relay:8646 --extra-miners 2 --no-extra-miner-churn` | creates ten reproducible wallets on startup, funds them in the first cycle, then per cycle tops up and moves coins between 2-10 of the wallets, exercises bridge HTLCs and DEX pools/swaps when funded, waits for both phases to be mined, and idles 1-5 minutes; every twelve cycles it also fires an 80-transfer burst over five waves, and it keeps the two extra role miners seated (`synthetic-miner-1` slow, `synthetic-miner-2` GNU Chess) |
@@ -161,7 +163,11 @@ a bonded `timeout_claim`; `synthetic-miner-2` plays GNU Chess (`--depth 5`, its
 own fingerprint), so the roster is not six copies of one binary. Both are fixed
 roles rather than a churn (`--no-extra-miner-churn`): their identities are
 derived from published seeds, and a seat that exits is repaired on the next
-cycle.
+cycle. Their registration has the same 20-epoch lifetime as the fixed seats: a
+role seat re-registers only when the fleet starts it again, and the fixed four
+never renew. Once that window closes, every seat that stayed up and all three
+witnesses have lapsed; `/v1/status` reports `witnesses: 0`, no round opens, and
+only a reset restores matchmaking.
 
 The seats are children of the `traffic` process, not Compose services, so
 `docker compose ps` cannot show them. The fleet writes what it holds to
@@ -172,7 +178,7 @@ fit them says so in that file, with the measured reason.
 
 ## The keys and engine are reproducible on purpose
 
-`deploy/init_testnet_stack.py` derives all four miners from fixed seeds and the
+`deploy/init_testnet_stack.py` derives all four fixed miners from fixed seeds and the
 stack passphrase is published (`sccp-testnet-stack`). The image installs Debian's
 Stockfish as `/usr/games/stockfish`; the bootstrap registers that binary's
 fingerprint and every miner runs it, with `UCI_Chess960` enabled for the Chess960
@@ -183,28 +189,31 @@ seeds, that passphrase or that bond on mainnet.**
 
 `/stack/stack.json` lists each miner's address, keyfile and availability nonce
 secret, and `/stack/keys/miner-N.nonce` holds that secret for
-`sccp miner run --nonce-secret-file`. The bootstrap rewrites `/stack/relay.json`
-from the chain's epoch 3 beacon and roster every time it runs.
+`sccp miner run --nonce-secret-file`. A fresh bootstrap writes `/stack/relay.json`
+from the chain's epoch 3 beacon and roster; a run against an already bootstrapped
+chain keeps the existing file, because its beacons describe a different chain.
 
 ## Keeping the chain moving
 
 The bootstrap commits availability for the epochs it can reach, but it is a
-one-shot job: without help the roster and the chain both stop once those reveals
-are used up. Two things keep the stack alive past that point:
+one-shot job: without help the roster stops growing once those reveals are used
+up, and height can only creep on heartbeat blocks. Two things keep the stack
+alive past that point:
 
 - Each miner runs with `--nonce-secret-file`, so it commits availability two
   epochs ahead and reveals it every epoch. The roster therefore keeps growing
   instead of emptying.
 - The relay runs with `--node http://node:8645`, so it moves onto each epoch the
   chain opens instead of matching forever for epoch 3. `docker compose logs -f
-  relay` shows `relay moved to epoch N with 2 matchable miner(s)`.
+  relay` shows `relay moved to epoch N with 6 matchable miner(s)` once the two
+  traffic-owned role seats have joined the four fixed miners.
 
 Between decisive games the chain still has to advance, and a block needs either a
 proof or at least one transaction: a draw produces no proof, so the availability
 and reveal transactions double as the heartbeat that carries the chain into the
 next epoch. The builder puts exactly one transaction in a proofless block, so
 each pending transaction buys one block and an epoch of five blocks needs five
-pieces of ledger work. The four-miner roster supplies eight per epoch
+pieces of ledger work. The six-miner roster supplies up to twelve per epoch
 (availability plus reveal each), so the heartbeat is self-sustaining even when
 both variants draw. A game that ends on the clock also files a bonded timeout
 claim, and that claim is an ordinary transaction, so it moves the ledger even
@@ -222,12 +231,13 @@ Two further settings make that arithmetic hold even when the games do not:
   difficulty retarget reads those timestamps, so a settler that built a block on
   every one-second poll made the chain look thirty times too fast; the schedule
   answered by raising `wins_required` to `2`, which asks one block to carry two
-  wins by the same miner -- more than the roster supplies in an epoch -- and the
-  chain stopped at the first block that demanded it. At one block per target
-  interval the retarget is neutral and `wins_required` stays `1`.
+  wins by the same miner -- more than the roster supplies in an epoch -- so no
+  proof could settle from the first block that demanded it. Heartbeat blocks
+  could still advance height while transactions remained. At one block per
+  target interval the retarget is neutral and `wins_required` stays `1`.
 
 Two equal Stockfish builds mostly draw, and a draw is not a proof, so all four
-stack miners run with `--resign-after-plies 60`: on its own turn a miner resigns once
+fixed stack miners run with `--resign-after-plies 60`: on its own turn a miner resigns once
 the game reaches 60 plies and both seats co-sign a `resignation` result, which
 the winner proves like any other win. Without that policy `GET /v1/matches`
 shows `"termination": "draw"` on every session and the tip can sit mid-epoch.
@@ -301,12 +311,15 @@ observation-only alternative.
 
 The relay also counts them: started with `--node`, it reads `witnesses` from the
 node's `/v1/status` on every poll and refuses to open a round while the epoch's
-active witness count is below the network's `clock_witness_quorum` (3 on
-testnet). A flag that fewer witnesses signed can never settle a `timeout_claim`,
+active witness count is below the network's `clock_witness_quorum` (1 on
+testnet, 3 on mainnet). A flag that fewer witnesses signed can never settle a `timeout_claim`,
 so the round would only produce games whose losses cannot reach the chain. This
-stack registers all three witnesses in the bootstrap, so the gate is satisfied;
-the devnet stack writes `require_witnesses: false` instead, because it runs no
-witness service.
+stack registers all three witnesses in the bootstrap, so the gate is satisfied
+while their registrations cover the epoch (20 testnet epochs). Nothing in the
+stack renews a witness registration and `register_witness` refuses a second one,
+so a stack that must run past that window needs a reset (the deploy workflow
+starts with `docker compose down -v`). The devnet stack writes
+`require_witnesses: false` instead, because it runs no witness service.
 
 ## The devnet stack, without Compose
 

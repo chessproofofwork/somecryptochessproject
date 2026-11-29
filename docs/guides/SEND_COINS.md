@@ -117,7 +117,7 @@ The three buckets mean:
 
 - **spendable** — available to a transfer right now.
 - **bonded** — locked behind a miner registration; `wallet send` cannot touch it.
-- **immature** — a block reward still inside `coinbase_maturity` (20 blocks on
+- **immature** — a block reward still inside `coinbase_maturity` (40 blocks on
   testnet, 100 on mainnet).
 
 The faucet transaction must be included in a block before the coins are

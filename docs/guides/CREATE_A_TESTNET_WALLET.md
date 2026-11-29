@@ -80,7 +80,7 @@ a script needs structured output:
 ## 3. Point at a testnet node
 
 Use the `SCCP_NODE` you set in [`INSTALL.md`](INSTALL.md#point-at-a-node): the
-local stack (`http://127.0.0.1:8645`) or the hosted four-miner deployment
+local stack (`http://127.0.0.1:8645`) or the hosted six-miner deployment
 (`http://app.proofofchess.com:8645`). Two facts are specific to the hosted one:
 
 - it is reset on every deployment, so addresses and balances from an earlier
@@ -98,7 +98,7 @@ curl -sS "$SCCP_NODE/v1/status" | jq '{network, height, tip_hash, mempool}'
 {"network": "testnet", "height": 19, "tip_hash": "...", "mempool": {"transactions": 0, "proofs": 0}}
 ```
 
-`height: 19` is the normal post-bootstrap height of the four-miner stack.
+`height: 19` is the normal post-bootstrap height of the six-miner stack.
 
 ---
 

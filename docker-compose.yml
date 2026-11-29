@@ -1,7 +1,9 @@
-# The four-miner testnet deployment: one node, one relay, one bootstrap job, two
-# standard miners, two Chess960 miners and the traffic generators that keep the
-# chain in use. Each variant has its own pair, and the relay matches within a
-# variant, so a round opens one standard and one Chess960 game.
+# The six-miner testnet deployment: one node, one relay, one bootstrap job, four
+# fixed Stockfish seats (two standard, two Chess960) and the traffic generators
+# that keep the chain in use and seat the slow and GNU Chess role miners. Each
+# variant has its own pair, and the relay matches within a variant, so the fixed
+# four open one standard and one Chess960 game; the two role seats add a second
+# standard-chess game once they are matchable.
 # `deploy/bootstrap_testnet_stack.py` builds the funded, registered, matchable
 # chain once; see deploy/README.md and docs/operations/RUNBOOK.md.
 #
@@ -69,7 +71,7 @@ services:
       # Pace blocks at the network's target spacing. A block's timestamp is the
       # wall clock and the difficulty retarget reads it: settling on every poll
       # makes the chain look far faster, so the schedule raises `wins_required`
-      # past what the four-miner roster can win per epoch and the chain stops.
+      # past what the six-miner roster can win per epoch and no proof settles.
       # At one block per `target_block_seconds` the retarget is neutral.
       - --mine-interval-seconds
       - "30"
@@ -312,10 +314,9 @@ services:
       - http://node:8645
       - --poll-seconds
       - "2"
-    # Keep ledger work in the pool: an epoch is five blocks but the roster only
-    # generates four availability/reveal transactions, so an epoch without a
-    # decisive game would run one block short and stop the chain. See
-    # deploy/README.md.
+    # Keep ledger work in the pool: an epoch is five blocks and the six-miner
+    # roster can generate up to twelve availability/reveal transactions, but a
+    # slow or restarted seat can still leave an epoch short. See deploy/README.md.
     depends_on:
       bootstrap:
         condition: service_completed_successfully

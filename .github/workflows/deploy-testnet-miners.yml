@@ -1,9 +1,9 @@
 name: deploy-testnet-miners
 
 # Runs on every merge to main: builds the stack image, then (when a target is
-# configured) resets and redeploys the four-miner testnet (two standard, two
-# Chess960) plus the two extra role miners the traffic container seats (slow and
-# GNU Chess) over SSH.
+# configured) resets and redeploys the six-miner testnet -- four fixed seats (two
+# standard, two Chess960) plus the two role miners the traffic container seats
+# (slow and GNU Chess) over SSH.
 #
 # Required repository configuration:
 #   vars.TESTNET_DEPLOY_HOST     user@host of the deployment VM
@@ -67,7 +67,7 @@ jobs:
           cache-to: type=gha,mode=max
 
   deploy:
-    name: redeploy four miners
+    name: redeploy testnet stack
     needs: build
     # A repository without a deployment target still gets a green image build;
     # set vars.TESTNET_DEPLOY_HOST to turn the remote job on.

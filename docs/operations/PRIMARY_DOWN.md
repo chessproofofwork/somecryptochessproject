@@ -232,9 +232,11 @@ curl -fsS https://app.proofofchess.com/v1/status | jq '{height, tip_hash}'
 
 The smoke test waits for the bootstrap height and the relay's attestation, so
 "it exits zero" is a stronger statement than "the container is Up". It does not
-wait for a game to finish, so confirm the chain is *advancing* by calling
-`/v1/status` twice a minute apart — a stack can be healthy and the chain frozen,
-which is a different page.
+wait for a game to finish, so confirm a proof is still landing: check `.proofs`
+on the last few rows of `/v1/blocks` (or `mined height ... proof(s)` in the node
+log), not just `height`. The drip keeps height moving on heartbeat blocks even
+after the roster or witnesses have lapsed, so a rising tip alone is not evidence
+that matches run; see [`CHAIN_STALLED.md`](CHAIN_STALLED.md).
 
 ## What this page does not fix
 
@@ -249,10 +251,12 @@ which is a different page.
 
 1. The external check exists: `.github/workflows/watch-site.yml` runs every
    fifteen minutes, asserts the API answers `testnet` and that `height` advanced
-   over a minute, and opens an issue it closes again on recovery. A frozen chain
-   trips it, not just a page that will not load. Scheduled workflows stop after
-   60 days without repository activity — check `gh run list -w watch-site` before
-   trusting the silence.
+   over a minute, and opens an issue it closes again on recovery. That catches a
+   node that stops mining, not a page that will not load. A heartbeat-only chain
+   still passes it, so a match stall needs the proof check in
+   [`CHAIN_STALLED.md`](CHAIN_STALLED.md). Scheduled workflows stop after 60 days
+   without repository activity — check `gh run list -w watch-site` before trusting
+   the silence.
 2. The host watchdog above, so a NIC that loses DHCP recovers by itself instead
    of waiting for a human. A disk and memory alert on the VM is still missing:
    both failures present as "the API is down" and both are visible an hour early

@@ -19,9 +19,10 @@ invisible to the relay:
 * the account needs ``min_bond`` plus fees before it can register, paid through a
   caller-supplied ``grant`` callable -- the traffic generator already owns the
   nonce-safe faucet path, so this module does not sign transfers of its own;
-* registration only lasts ``registration_epochs``. A miner that comes back after
-  a pause is re-registered with another ``register`` (the same transaction the
-  bootstrap uses) before it is started, so it can commit availability again.
+* registration only lasts ``registration_epochs``. When the fleet starts a seat
+  that is unregistered, or whose registration ends before it could play, it
+  re-registers it with another ``register`` (the same transaction the bootstrap
+  uses) before it starts the child; a child that stays up does not renew itself.
 
 Seating has a budget: every miner is an engine process next to the node, the
 relay, the four fixed miners, the witnesses and the traffic generator itself.
@@ -62,8 +63,11 @@ from sccp.crypto.wallet import KdfParams, create_wallet, read_header
 from sccp.errors import ConfigError
 from sccp.protocol.models import Transaction, TxType
 
-FIXED_MINERS: Final = 2
-"""The miners ``docker-compose.yml`` runs itself; churn happens beside them."""
+FIXED_MINERS: Final = 4
+"""The number of fixed miners ``docker-compose.yml`` runs itself.
+
+The traffic container seats the role miners beside them.
+"""
 
 MAX_EXTRA_MINERS: Final = 2
 """How many extra miners the pool defines."""
@@ -115,8 +119,8 @@ MINER_POLL_SECONDS: Final = 0.5
 
 The fixed miners use 0.1s. Six seats polling a relay that answers in
 milliseconds is the binding CPU cost on a two-vCPU host, so the extra seats pick
-their work up half a second later instead of competing with the four that cap
-the round.
+their work up half a second later instead of competing with the four fixed seats
+for the relay.
 """
 
 RESIGN_AFTER_PLIES: Final = 60

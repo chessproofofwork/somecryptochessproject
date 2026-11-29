@@ -24,8 +24,9 @@ reward.
 > game hashing; commit/reveal beacons, deterministic pairing, signed match
 > certificates and the timed relay; the account ledger, block validation, fork
 > choice, difficulty, SQLite storage and block builder; the node API, gossip and
-> pull-sync; the unattended engine miner; and a funded two-miner testnet with a
-> public faucet, automated deployment and operator runbooks. Normative formats
+> pull-sync; the unattended engine miner; and a funded six-miner testnet (four
+> fixed seats plus two traffic-owned role seats) with a public faucet, automated
+> deployment and operator runbooks. Normative formats
 > are in [`docs/design/PROTOCOL.md`](docs/design/PROTOCOL.md); next steps and
 > improvement areas are in
 > [`docs/design/IMPLEMENTATION_PLAN.md`](docs/design/IMPLEMENTATION_PLAN.md).
@@ -48,11 +49,13 @@ reward.
 > relay's witness key it was configured with, and the miner refuses to build a
 > claim it cannot reproduce. `sccp matchmaker run --witness-key` signs the
 > receipts, `--round-seconds` adds the opt-in round scheduler, and
-> `sccp miner run --relay-witness-key` trusts that witness. The formats are
-> normative in [`docs/design/PROTOCOL.md`](docs/design/PROTOCOL.md) section 8.4
-> and 10.4. The ledger rules, clock evidence and local claim verification are
-> implemented; the remaining integration gap is automatic submission of a
-> timeout claim from the demo/CLI path.
+> `sccp miner run --relay-witness-key --node` trusts that witness and submits
+> the bonded claim by default; `--no-submit-timeout-claims` keeps it local. The
+> formats are normative in
+> [`docs/design/PROTOCOL.md`](docs/design/PROTOCOL.md) section 8.4 and 10.4. The
+> ledger rules, clock evidence, local claim verification and automatic claim
+> submission from the engine miner are implemented; the standalone
+> `scripts/play_miner.py` demo still holds its claim locally.
 
 > **Naming.** The repository and project name is `somecryptochessproject`. The
 > Python package and console command use the short form `sccp` (import `sccp`,
@@ -106,12 +109,17 @@ matchmaking protocol, the proof format, the anti-collusion rules and the chain.
 | **Wallet** | Hybrid Ed25519 + ML-DSA-65 keys (the only scheme), version-1 bech32 addresses, signs transactions, certificates and results | none |
 | **Engine miner** | Registers, commits availability, connects to a relay, plays assigned games with a UCI engine, submits win proofs | none for correctness; it only hurts itself by cheating |
 | **Matchmaker / relay** | Runs epoch rounds, derives pairings from the beacon, relays moves, collects co-signatures, stores match transcripts | **untrusted**: any node can recompute the pairing and verify the transcript |
+| **Clock witness** | Polls the relay, re-runs the protocol's clock arithmetic, co-signs every move receipt and flag, and serves the signed bundle a `timeout_claim` needs | **trusted for the clock only**; a bond and slashable equivocation evidence price a lie, and the relay's own witness covers the normal path |
 | **Full node** | Gossips blocks and transactions, validates the chain, serves the HTTP API | none |
 | **Verifier** | Part of every full node: checks signatures, pairing, PGN legality, uniqueness and claim rules | none; every check is decidable from the record |
 
 A matchmaker is *not* a trusted third party. It is a convenience service: it
 cannot invent a pairing, change an opening, forge a move or fabricate a result
-without the resulting proof failing verification.
+without the resulting proof failing verification. A clock witness is a narrow
+exception: it is trusted to report the clock, not to choose pairings or
+outcomes. A timeout claim needs `clock_witness_quorum` matching signatures, and
+`register_witness` bonds the key so conflicting receipts can be slashed;
+`sccp witness run` adds independent witnesses beside the relay's own key.
 
 ---
 
@@ -248,9 +256,14 @@ hash and signature, so testnet transactions and proofs are invalid on mainnet.
 | Block subsidy | 50 coins | 50 coins, halves every 210,000 blocks |
 | Max supply | none (test coins) | 21,000,000 ZQWX; C960's custom-token cap is 21,000,000 |
 | Genesis allocation | 1,000,000 ZQWX faucet, a 5 ZQWX/5 C960 demo pool and a completed 1-ZQWX HTLC | 2 bps ZQWX (4,200) bootstrap grant; no token allocation |
-| Coinbase maturity | 20 blocks | 100 blocks |
+| Coinbase maturity | 40 blocks | 100 blocks |
 | Registration bond | 10 coins | 500 coins |
-| Claim window | 64 blocks | 144 blocks |
+| Registration validity | 20 epochs | 30 epochs |
+| Claim window | 128 blocks | 144 blocks |
+| Timeout dispute window | 4 blocks | 6 blocks |
+| Timeout claim bond | 1 coin | 10 coins |
+| Unbonding delay | 100 blocks | 1,000 blocks |
+| Clock witness bond / quorum | 1 coin / 1 signature | 50 coins / 3 signatures |
 | Game length | 20-300 plies | 30-400 plies |
 | Engines allowed | any UCI engine, incl. mock | pinned Stockfish builds |
 | Move-quality arbitration | none | none (see [`PROTOCOL.md` §9.2](docs/design/PROTOCOL.md#92-why-quality-is-not-arbitrated-on-chain)) |
@@ -282,7 +295,7 @@ Anvil (chain id `31337`), testnet to Sepolia (`11155111`) and mainnet to Ethereu
 
 ## 5. Repository layout
 
-Every module below ships in the 0.13.0 tree. Comments name the module's main
+Every module below ships in the 0.43.0 tree. Comments name the module's main
 responsibility rather than a construction phase.
 
 ```text
@@ -292,12 +305,13 @@ responsibility rather than a construction phase.
 ├── pyproject.toml                # packaging, deps, ruff/mypy/pytest config
 ├── Makefile                      # test / lint / typecheck / devnet / stack / dist
 ├── Dockerfile                    # image used by every stack service
-├── docker-compose.yml            # node + relay + bootstrap + 2 miners + traffic
+├── docker-compose.yml            # node + relay + bootstrap + witnesses + 4 fixed miners + traffic and role seats
 ├── .github/workflows/ci.yml      # ruff + mypy + pytest (3.11–3.13); web (22, 24)
 ├── .github/workflows/deploy-testnet-miners.yml  # image + hosted testnet deploy
 ├── .github/workflows/deploy-explorer.yml        # hosted app + landing page
 ├── docs/
 │   ├── README.md                     # index: every page, grouped by task
+│   ├── audits/                       # external review write-ups
 │   ├── design/                       # what the chain is and why
 │   │   ├── PROTOCOL.md               # normative wire formats and consensus rules
 │   │   ├── WHITEPAPER.md             # the implementation end to end, in prose
@@ -314,14 +328,17 @@ responsibility rather than a construction phase.
 │   │   ├── EXPLORE_THE_CHAIN.md      # build the web explorer and read its pages
 │   │   ├── TEST_DEVNET_BRIDGE_DEX.md # bridge, DEX and Chess960/C960 devnet test
 │   │   └── TEST_TESTNET_BRIDGE.md    # Sepolia ETH, EthHtlc deploy and testnet swap
-│   └── operations/                   # run, deploy and repair the network
-│       ├── RUN_A_DEVNET.md           # a whole devnet from source
-│       ├── RUN_A_TESTNET_MINER.md    # operator guide: relay, miner and registration
-│       ├── RUNBOOK.md                # restart, faucet, mining, incidents
-│       ├── TESTNET_DEPLOYMENT.md     # CI deployment and monthly cost estimate
-│       ├── GCP_RESOURCE_SETUP.md     # project, VM, firewall and deploy wiring
-│       ├── EXPLORER_DEPLOYMENT.md    # publish the explorer: proxy, DNS, rollback
-│       └── DOMAIN_MIGRATION.md       # move the deployment to a new project/domain
+│   ├── setup/                        # stand up a devnet, miner, VM or deployment
+│   │   ├── RUN_A_DEVNET.md           # a whole devnet from source
+│   │   ├── RUN_A_TESTNET_MINER.md    # relay, miner and clock-witness operator guide
+│   │   ├── TESTNET_DEPLOYMENT.md     # CI deployment and monthly cost estimate
+│   │   ├── GCP_RESOURCE_SETUP.md     # project, VM, firewall and deploy wiring
+│   │   ├── EXPLORER_DEPLOYMENT.md    # publish the explorer: proxy, DNS, rollback
+│   │   └── DOMAIN_MIGRATION.md       # move the deployment to a new project/domain
+│   └── operations/                   # run and repair an existing deployment
+│       ├── README.md                 # incident index and severity model
+│       ├── RUNBOOK.md                # health, restarts, faucet, stuck chain, reorgs
+│       └── ...                       # one page per failure mode
 ├── data/
 │   ├── openings.json             # curated opening lines, shipped in the wheel
 │   └── engines.json              # pinned Stockfish URLs + SHA-256 per platform
@@ -332,15 +349,25 @@ responsibility rather than a construction phase.
 ├── deploy/
 │   ├── README.md                 # what the compose stack does and does not do
 │   ├── explorer/                 # Caddy + nginx + compose for app and landing
-│   ├── init_testnet_stack.py     # deterministic testnet stack keys
+│   ├── host/                     # systemd network watchdog for the VM
+│   ├── init_testnet_stack.py     # deterministic fixed-miner + witness stack keys
+│   ├── bootstrap_testnet_stack.py # chain, registration and relay config
+│   ├── seed_testnet_demo.py      # genesis demo check
+│   ├── drip_testnet_traffic.py   # faucet and transfer traffic
+│   ├── check_testnet_stack.py    # stack health assertions
+│   ├── synthetic_miner_creation.py # extra role seats
+│   ├── synthetic_testnet_traffic.py # slow and GNU Chess traffic
 │   ├── setup_devnet_stack.py     # devnet keys + bootstrap chain + relay config
 │   ├── init_devnet_stack.py      # keyfile half, importable on its own
 │   └── bootstrap_devnet_stack.py # chain half, importable on its own
-├── genesis/{devnet,testnet,mainnet}.json
+├── genesis/{devnet,testnet,mainnet,mainnet-premine}.json
 ├── scripts/
 │   ├── fetch_engine.py           # verified Stockfish download
 │   ├── make_genesis.py
 │   ├── make_openapi_fixture.py   # regenerate the API contract snapshot
+│   ├── make_web_vectors.py       # regenerate browser protocol vectors
+│   ├── make_web_wordlist.py      # regenerate the browser backup wordlist
+│   ├── devnet_up.py              # the `sccp devnet up` entry point
 │   ├── play_miner.py             # play a timed relay match by hand
 │   ├── export_block_games.py     # export a block's games as PGN + manifest
 │   └── check_release_version.py  # pyproject/version.py/tag agreement
@@ -356,7 +383,11 @@ responsibility rather than a construction phase.
 │   ├── node/                     # FastAPI app, gossip, services, faucet,
 │   │                             # proof settler
 │   ├── miner/                    # matchmaker/relay, block builder, engine miner
+│   ├── witness/                  # clock witness: observe, audit, co-sign
+│   ├── bridge/                   # ETH↔ZQWX HTLC orders and configuration
 │   ├── wallet/                   # key files and wallet service
+│   ├── ratings.py                # Glicko-2 miner ratings
+│   ├── token_notes.py            # local token review notes
 │   ├── transport.py              # synchronous ASGI transport for httpx
 │   ├── devnet.py                 # in-process local network
 │   └── cli.py                    # Typer CLI
@@ -387,7 +418,7 @@ responsibility rather than a construction phase.
 Every step below is a thin wrapper over a library call, so the CLI, tests and
 services exercise the same code path.
 
-The hosted two-miner testnet is available at
+The hosted six-miner testnet is available at
 `http://app.proofofchess.com:8645`. The quickstart below starts
 local processes so you can change code without depending on it; use the hosted
 URL as `--node` or `SCCP_NODE` when you want the shared deployment instead.
@@ -420,7 +451,15 @@ sccp verify proof proof.json --context context.json --network testnet
 
 # Spin up a node, a relay and four mock miners, and mine ten blocks
 sccp devnet up --miners 4 --blocks 10 --engines mock
-sccp --json devnet up --miners 2 --blocks 4
+
+# Run an independent clock witness beside the relay's own witness key. The
+# stack bootstrap registers three bonded witnesses; this one audits the relay
+# and serves a co-signed bundle that `sccp miner run --witness-url` can use when
+# the relay cannot produce one.
+sccp --passphrase-file ./stack/passphrase witness run --network testnet \
+    --key ./stack/keys/witness-2.key \
+    --relay-witness-key-file ./stack/keys/witness-1.pub \
+    --relay http://127.0.0.1:8646 --node http://127.0.0.1:8645
 
 # Serve a full node (chain in ./data/chain.sqlite, API on port 8645)
 sccp --data-dir ./data node run --network testnet --port 8645
@@ -462,7 +501,8 @@ sccp miner run --network testnet \
     --node http://127.0.0.1:8645 \
     --relay-witness-key <relay-witness-public-key-hex>
 
-# The whole testnet stack (node + relay + bootstrap + two Stockfish miners)
+# The whole testnet stack (node, relay, bootstrap, three clock witnesses,
+# four fixed Stockfish seats and two traffic-owned role seats)
 docker compose up --build
 
 # Play a timed relay match yourself, by hand: solo mode builds the relay and one
@@ -513,7 +553,7 @@ each one needs and where it ends, in [`docs/README.md`](docs/README.md):
 | [`guides/PLAY_AND_EXPORT.md`](docs/guides/PLAY_AND_EXPORT.md) | play on-chain and export the block's games |
 | [`guides/EXPLORE_THE_CHAIN.md`](docs/guides/EXPLORE_THE_CHAIN.md) | build the web app and read the explorer and wallet |
 | [`setup/RUN_A_DEVNET.md`](docs/setup/RUN_A_DEVNET.md) | a whole devnet from source, step by step |
-| [`setup/RUN_A_TESTNET_MINER.md`](docs/setup/RUN_A_TESTNET_MINER.md) | relay, engine miner, registration, availability |
+| [`setup/RUN_A_TESTNET_MINER.md`](docs/setup/RUN_A_TESTNET_MINER.md) | relay, engine miner, clock witness, registration, availability |
 | [`guides/TEST_DEVNET_BRIDGE_DEX.md`](docs/guides/TEST_DEVNET_BRIDGE_DEX.md) | bridge, DEX and Chess960 end to end |
 | [`guides/TEST_TESTNET_BRIDGE.md`](docs/guides/TEST_TESTNET_BRIDGE.md) | Sepolia ETH, `EthHtlc` deployment and a testnet bridge swap |
 
@@ -524,7 +564,7 @@ The same user actions are available from the CLI under `sccp dex` and
 and the remaining work (the optional federated `wETH` asset, more bridge chains
 and an external audit of `contracts/EthHtlc.sol`).
 
-To put the two-miner testnet on a GCP VM and connect the deploy workflow, see
+To put the six-miner testnet on a GCP VM and connect the deploy workflow, see
 [`docs/setup/GCP_RESOURCE_SETUP.md`](docs/setup/GCP_RESOURCE_SETUP.md).
 The current deployment is published at `http://app.proofofchess.com:8645`; the
 workflow connects to the VM over SSH
@@ -590,7 +630,7 @@ stops after `N` relay polls, which is how the CLI tests drive it.
 Protocol v1 and the testnet release are complete. The reference implementation
 includes the wallet and keyfile tooling, the chess proof pipeline, the timed
 relay, the ledger and consensus rules, the node and gossip layer, the unattended
-miner, the funded two-miner testnet with an automated deploy path, and a web
+miner, the funded six-miner testnet with an automated deploy path, and a web
 explorer, in-tab wallet, DEX and bridge (`src/web`). The legacy `#/play`
 route remains reachable but is unsupported and is not advertised.
 
@@ -842,8 +882,9 @@ at the future and median-time bounds, replayed blocks/transactions/receipts, and
 the mempool, gossip-cache and peer-ban bounds.
 
 `docker-compose.yml` (with `Dockerfile` and `deploy/`) runs the same software as
-one node, one relay, a deterministic bootstrap and two Stockfish miners on
-testnet. `deploy/README.md` explains the stack and its published keys,
+one node, one relay, a deterministic bootstrap, three clock witnesses, four fixed
+Stockfish seats and two traffic-owned role seats on testnet. `deploy/README.md`
+explains the stack and its published keys,
 [`docs/operations/RUNBOOK.md`](docs/operations/RUNBOOK.md) covers operations and
 [`docs/setup/TESTNET_DEPLOYMENT.md`](docs/setup/TESTNET_DEPLOYMENT.md)
 documents the merge-to-deploy workflow and its monthly cost. When the deployed
