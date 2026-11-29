@@ -169,7 +169,10 @@ What that means in practice:
 - **Longer passphrase.** At least 12 characters, because the same passphrase now
   protects both schemes.
 - **Harder KDF.** scrypt runs at `N=2**17`; `--kdf-n` exists only so tests can be
-  fast.
+  fast. A keyfile that asks for more than the profile allows (`n` above `2**20`,
+  `r` above 16, `p` above 4, or `n*r` above `2**23`) is refused before a byte is
+  derived, so an edited header cannot turn "open this wallet" into a
+  denial of service.
 - **The same key plays, witnesses and spends.** Match certificates, results,
   moves and clock receipts use the Ed25519 half of this key and are anchored by
   hybrid commitments, so there is one keyfile per participant and no second

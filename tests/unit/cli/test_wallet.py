@@ -53,6 +53,40 @@ def test_new_prints_address_and_writes_keyfile(
     assert again.stdout.strip() == address
 
 
+def test_the_env_passphrase_still_works_but_is_flagged(tmp_path: Path, env: dict[str, str]) -> None:
+    """A variable is inherited by child processes; a 0600 file is not.
+
+    The fallback keeps existing devnet scripts working, so it is used -- and
+    every command that uses it says so, because silence would mean an operator
+    never learns that the passphrase is readable from the environment of every
+    process this one spawns.
+    """
+    result = _new(tmp_path, env)
+    assert result.exit_code == 0, result.output
+    assert f"warning: the passphrase came from {PASSPHRASE_ENV}" in result.stderr
+
+
+def test_a_passphrase_file_is_the_quiet_form(
+    tmp_path: Path, env: dict[str, str], passphrase: str
+) -> None:
+    secret = _write_secret(tmp_path / "passphrase", passphrase + "\n")
+    result = runner.invoke(
+        app,
+        [
+            "--passphrase-file",
+            str(secret),
+            "wallet",
+            "new",
+            "--out",
+            str(tmp_path / "wallet.key"),
+            *FAST,
+        ],
+        env={PASSPHRASE_ENV: ""},
+    )
+    assert result.exit_code == 0, result.output
+    assert "warning" not in result.stderr
+
+
 def test_new_json_output(tmp_path: Path, env: dict[str, str]) -> None:
     result = runner.invoke(
         app, ["--json", "wallet", "new", "--out", str(tmp_path / "w.key"), *FAST], env=env

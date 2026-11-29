@@ -875,6 +875,46 @@ $ cd /Users/nate/Code/somecryptochessproject && .venv/bin/python -m pytest \
 
 ---
 
+## Appendix B — Remediation status
+
+All eight action items are implemented on this branch (`deepseek-audit-11-29-26`).
+Nothing here changes consensus: the two mainnet blockers (H-01, M-02) are confined
+to the node's HTTP surface and its in-memory gossip cache.
+
+| Item | Finding | Change | Where | Test |
+| --- | --- | --- | --- | --- |
+| A1 | H-01 step 1 | An object id is recorded only once the object has been *applied*; a refused envelope drops the id again, so the genuine object is no longer answered as a duplicate | `GossipCache.forget`, `NodeService.handle_gossip` | `test_a_refused_envelope_does_not_burn_its_object_id`, `test_the_cache_forgets_ids_that_were_not_applied` |
+| A2 | M-02 | `/v1/gossip` is async, spends the write guard's token and runs behind its own `GOSSIP_CONCURRENCY = 2` limiter, separate from the proof limiter | `node/api/node.py`, `node/app.py` | `test_the_gossip_route_spends_the_write_budget` |
+| A3 | H-01 step 2 | A transaction id is `sha256(txid + signature)`; a proof id is the digest of the whole signed proof; the cancel binding is unchanged | `node/p2p.py: object_id_of` | `test_a_transaction_id_binds_the_signature_so_a_forger_cannot_burn_it`, `test_a_proof_id_binds_the_whole_proof_so_a_forgery_cannot_burn_it`, `test_a_rejected_transaction_does_not_burn_the_wallets_copy` |
+| A4 | L-03 | scrypt cost bounded where a header is built (`n` in `2**10..2**20`, `r <= 16`, `p <= 4`, `n*r <= 2**23`), in the loader and the writer, and in the browser parser; `derive_key`'s docstring no longer claims a bound it does not enforce | `crypto/wallet.py`, `web/src/lib/keystore.ts` | `test_the_loader_bounds_what_a_header_may_cost`, `test_the_writer_cannot_emit_a_keyfile_it_would_refuse`, `keystore.test.ts` |
+| A5 | L-04 | CSP, `X-Frame-Options: DENY` and `Referrer-Policy: no-referrer` on every location of both origins; a unit test walks the config, and the site prober checks the deployed header | `deploy/explorer/nginx.conf`, `watch-site.yml` | `test_deploy_explorer_headers.py` |
+| A6 | I-05 | The `/v1/gossip` docstring now says what the route does: the signature is checked when the sender's key is known, not unconditionally | `node/api/node.py` | documentation; the route's prose is part of the published OpenAPI page |
+| A7 | I-06 | `--nonce-secret-file` documented first, the argv and environment forms warn on stderr, and `SCCP_WALLET_PASSPHRASE` is a flagged fallback rather than the advertised path | `cli/_support.py`, `cli/miner.py`, `cli/__init__.py` | `test_the_env_passphrase_still_works_but_is_flagged`, `test_the_availability_secret_warns_when_it_is_an_argument` |
+| A8 | scoping | Confirmed: nothing in the tree POSTs to `/v1/gossip` except the tests, so H-01's blast radius was whatever relay or pusher a deployment runs beside the node | none | — |
+
+Two places where the implementation deliberately differs from the sketch in §6:
+
+- The proof id is a digest of the whole proof, not `sha256(proof_id + signature)`.
+  A proof has no single signature (both seats sign, in `result_signatures`), and
+  `proof_id` covers only `game_hash`, `match_id` and `winner` — the PGN, `loser`,
+  result and certificate sit outside it — so a digest of the id plus one
+  signature would still let a forger keep the id and rewrite the PGN. Hashing the
+  whole object closes that and delivers the property `object_id_of`'s docstring
+  always claimed.
+- The KDF bound lives in `KeyfileHeader` (which the reader and the writer both
+  build) rather than in `KdfParams.__post_init__`, so every path that turns a
+  file into work is covered while `KdfParams` still constructs any shape-valid
+  cost — which is what keeps the A.2 harness above runnable, since it measures
+  what a hostile header *would* have cost.
+
+Verification on this branch: `python -m pytest` (1,483 passed, under the default
+`addopts` markers), `ruff check`, `ruff format --check`, `mypy`, `npm test`
+(244 passed in `src/web`) and `npm run typecheck` all clean. The A.1 PoC now
+prints `proof id recorded in the dedupe cache: False` and stops at the
+honest-gossip step, which is the fix working.
+
+---
+
 ## Sign-off
 
 Two findings need action before mainnet: H-01 (an unauthenticated client can

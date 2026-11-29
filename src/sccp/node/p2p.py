@@ -12,8 +12,12 @@ Design rules:
   signs ``sha256(domain + 0x00 + canonical_json(...))`` in the
   ``sccp/v1/gossip`` domain, so an envelope cannot be replayed on another
   network or re-labelled as another kind.
-- Objects are deduplicated by their *content* id (txid, proof id, block hash,
-  order-cancel id, peer URL), never by anything the sender chooses.
+- Objects are deduplicated by their *content* id (the block hash, the peer URL,
+  the signed transaction, proof or cancel), never by anything the sender chooses.
+  Where an object's own id does not cover the signature that makes it valid --
+  a txid, a ``proof_id``, a ``cancel_id`` -- the gossip id hashes that signature
+  in (for a proof: the whole signed object), so a forged copy cannot burn the id
+  of a genuine object; see :func:`object_id_of`.
 - Fanout goes to a random subset of eligible peers (default four) and never
   back to the sender.
 - Failures raise the peer's abuse score; enough failures ban it for a while.
@@ -47,7 +51,7 @@ from sccp.protocol.models import (
     Transaction,
     WinProof,
 )
-from sccp.serialization import Domain
+from sccp.serialization import Domain, canonical_json
 
 MAX_FANOUT = 4
 """Default number of peers an envelope is relayed to."""
@@ -225,14 +229,36 @@ def object_id_of(kind: GossipKind, payload: Mapping[str, object]) -> str:
     Ids are recomputed from the object itself, so a sender cannot make two
     different blocks look like one. Raises :class:`GossipError` when the
     payload is malformed or of the wrong kind.
+
+    A dedupe id is also a *claim*: the first copy of an id that reaches a node
+    is remembered, and every later envelope carrying it is dropped as a
+    duplicate. So an id must only be derivable from an object this node would
+    accept, or a rejected forgery becomes a way to suppress the genuine
+    article at that node. ``proof_id``, ``txid`` and ``cancel_id`` do not cover
+    the signature that makes the object valid, so for those kinds the id hashes
+    the signature in as well.
     """
     try:
         if kind is GossipKind.TRANSACTION:
             item = Transaction.model_validate(payload.get("transaction"))
-            return txid(item)
+            # A transaction's txid covers the body but not its hybrid
+            # signature, so a copy with a garbage signature hashes to the same
+            # id: an attacker could have the node reject it and then watch the
+            # genuine transaction be dropped as a duplicate. Hashing the
+            # signature in means only the sender's key can mint that id.
+            return sha256(bytes.fromhex(txid(item) + (item.signature or ""))).hexdigest()
         if kind is GossipKind.PROOF:
             proof = WinProof.model_validate(payload.get("proof"))
-            return proof.proof_id
+            # A proof has no single signature -- both seats sign it, in
+            # ``result_signatures`` -- and ``proof_id`` is a digest of public
+            # fields only (game hash, match id, winner). Anyone can recompute
+            # it, so an id read from the claimed ``proof_id`` could be burnt by
+            # a bogus proof. The gossip id is the digest of the whole signed
+            # proof instead: it covers every field including both signatures and
+            # the PGN, so altering anything yields a different id and only a
+            # genuine proof can mint a genuine proof's id.
+            body = canonical_json(proof.model_dump(mode="json"))
+            return sha256(body).hexdigest()
         if kind is GossipKind.BLOCK:
             block = Block.model_validate(payload.get("block"))
             return block_hash(block.header)
@@ -449,6 +475,9 @@ class GossipCache:
     cheap kind (unique peer URLs, say) cannot evict the ids that stop this node
     re-validating expensive blocks and proofs, and an id that is seen again is
     refreshed rather than left at the head of the eviction queue.
+
+    The cache records what this node has *applied*, not what it has been asked
+    to consider: :meth:`forget` drops an id again when the application fails.
     """
 
     max_entries: int = MAX_SEEN_OBJECTS
@@ -470,6 +499,21 @@ class GossipCache:
         while len(ids) > self.max_entries:
             del ids[next(iter(ids))]
         return first
+
+    def forget(self, kind: GossipKind | str, object_id: str) -> None:
+        """Drop ``object_id``, so the next envelope carrying it is not a duplicate.
+
+        :meth:`check_and_add` records an id before the object is applied;
+        ``handle_gossip`` calls this when the application fails. Without it a
+        rejected forgery would keep its id in the cache, and the genuine object
+        -- the only one that can mint that id -- would be dropped as a duplicate
+        for as long as the entry lived. Forgetting an id that is not there is a
+        no-op, so the call site does not have to care whether the entry was
+        evicted or never added.
+        """
+        ids = self.seen.get(str(kind))
+        if ids is not None:
+            ids.pop(object_id, None)
 
 
 def choose_fanout(

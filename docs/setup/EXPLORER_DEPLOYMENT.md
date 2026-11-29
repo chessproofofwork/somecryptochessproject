@@ -391,6 +391,20 @@ proxy unless the node knows the browser's address:
 The numbers themselves are on `GET /v1/policy`; they are node policy, not
 consensus, and `/v1/params` never carries them.
 
+### Response headers
+
+Both origins send a `Content-Security-Policy`, `X-Frame-Options: DENY` and
+`Referrer-Policy: no-referrer` from every location in
+`deploy/explorer/nginx.conf`. The wallet origin is where a keyfile passphrase is
+typed, so it must not be frameable and must not be able to run a script from
+anywhere but itself; the landing page has no script at all and says so.
+
+nginx inherits an `add_header` only into a location that declares none of its
+own, and every location here sets `Cache-Control`, so the block is repeated in
+each one. A new location that forgets it loses the policy silently — which is
+why `tests/unit/test_deploy_explorer_headers.py` walks every location, and why
+`watch-site.yml` checks the deployed header every fifteen minutes.
+
 ## Rollback
 
 The last five releases stay on disk for each origin. List them and move the

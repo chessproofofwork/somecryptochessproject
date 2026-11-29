@@ -337,6 +337,46 @@ def test_invalid_kdf_params(n: int, r: int, p: int) -> None:
         KdfParams(n=n, r=r, p=p)
 
 
+def test_the_loader_bounds_what_a_header_may_cost(
+    tmp_path: Path, fast_kdf: KdfParams, passphrase: str
+) -> None:
+    """A header names its own scrypt cost, so opening one is a request to burn that much CPU.
+
+    ``n=2**22`` is 4 GiB and ten seconds per guess and ``p`` multiplies on top
+    (a measured ``n=2**19, p=524287`` is about seven CPU-days), so an edited
+    header would turn one unlock into a denial of service. Each axis is refused
+    before a single byte is derived, in the loader and in the writer alike.
+    """
+    path = tmp_path / "wallet.key"
+    create_wallet(path, "testnet", passphrase, seed=OTHER_SEED, kdf=fast_kdf)
+    document = _document(path)
+    for kdf, message in (
+        ({"n": 2**22}, "scrypt n must be between"),
+        ({"n": 2**9}, "scrypt n must be between"),
+        ({"r": 32}, "scrypt r must be at most"),
+        ({"p": 524_287}, "scrypt p must be at most"),
+        # Memory is 128*n*r bytes: 2 GiB is refused even though each figure on
+        # its own is inside its ceiling.
+        ({"n": 2**20, "r": 16}, "scrypt n\\*r must be at most"),
+    ):
+        edited = copy.deepcopy(document)
+        edited["kdf"].update(kdf)
+        _rewrite(path, edited)
+        with pytest.raises(KeyfileError, match=message):
+            read_header(path)
+
+
+def test_the_writer_cannot_emit_a_keyfile_it_would_refuse(tmp_path: Path, passphrase: str) -> None:
+    with pytest.raises(KeyfileError, match="scrypt n must be between"):
+        create_wallet(
+            tmp_path / "wallet.key",
+            "testnet",
+            passphrase,
+            seed=OTHER_SEED,
+            kdf=KdfParams(n=2**22),
+        )
+
+
 def test_derive_key_rejects_bad_salt_length(fast_kdf: KdfParams) -> None:
     with pytest.raises(KeyfileError):
         derive_key("pass", bytes(15), fast_kdf)

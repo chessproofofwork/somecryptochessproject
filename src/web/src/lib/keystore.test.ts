@@ -46,6 +46,27 @@ describe("keyfile parsing", () => {
   it("refuses a truncated ciphertext", () => {
     expect(() => parseKeyfile({ ...pin.document, ciphertext: "00ff" })).toThrow(/ciphertext/);
   });
+
+  it("refuses scrypt parameters that would hang the tab", () => {
+    // The header is attacker-supplied and names its own cost: 4 GiB and ten
+    // seconds per guess at n=2**22, and p multiplies that. Each axis is bounded
+    // before a single byte is derived.
+    const kdf = pin.document.kdf;
+    expect(() => parseKeyfile({ ...pin.document, kdf: { ...kdf, n: 2 ** 22 } })).toThrow(
+      /scrypt n must be between/,
+    );
+    expect(() => parseKeyfile({ ...pin.document, kdf: { ...kdf, p: 524_287 } })).toThrow(
+      /scrypt p must be at most/,
+    );
+    expect(() => parseKeyfile({ ...pin.document, kdf: { ...kdf, r: 32 } })).toThrow(
+      /scrypt r must be at most/,
+    );
+    // Memory is 128*n*r bytes, so n and r are bounded together: 2**20 * 16 is
+    // two GiB even though each figure is inside its own ceiling.
+    expect(() => parseKeyfile({ ...pin.document, kdf: { ...kdf, n: 2 ** 20, r: 16 } })).toThrow(
+      /scrypt n\*r must be at most/,
+    );
+  });
 });
 
 describe("unlocking a CLI keyfile", () => {
@@ -106,6 +127,16 @@ describe("creating a keyfile", () => {
     });
     const unlocked = await unlockKeyfile(created.document, "a long enough passphrase");
     expect(toHex(unlocked.seed)).toBe(toHex(created.keypair.seed));
+  });
+
+  it("refuses to write a keyfile it would not open", async () => {
+    await expect(
+      createKeyfile({
+        network: "devnet",
+        passphrase: "a long enough passphrase",
+        kdf: { n: 2 ** 21 },
+      }),
+    ).rejects.toThrow(/scrypt n must be between/);
   });
 });
 

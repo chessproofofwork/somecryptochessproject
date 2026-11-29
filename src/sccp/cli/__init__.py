@@ -61,7 +61,11 @@ def main(
         Path | None,
         typer.Option(
             "--passphrase-file",
-            help="File holding the wallet passphrase (mode 0600, first line used).",
+            help=(
+                "File holding the wallet passphrase (mode 0600, first line used). "
+                "Preferred over SCCP_WALLET_PASSPHRASE, which every child process "
+                "inherits."
+            ),
         ),
     ] = None,
     log_level: Annotated[

@@ -1024,6 +1024,15 @@ it is the only version. A version-1 (Ed25519-only) keyfile, or a `scheme` other
 than `ed25519-mldsa65`, is refused with a typed error rather than upgraded in
 place: silent upgrading would be a downgrade attack waiting to happen.
 
+The header also names its own scrypt cost, which makes opening a keyfile a
+request to spend whatever the file asks for, so the cost is bounded wherever a
+header is built — the loader and the writer alike: `2**10 <= n <= 2**20`,
+`r <= 16`, `p <= 4` and `n * r <= 2**23` (scrypt memory is `128 * n * r` bytes,
+so the ceiling is 1 GiB). `DEFAULT_KDF` (`N=2**17, r=8, p=1`) sits well inside
+them; a header outside them is refused before a byte is derived.
+`src/web/src/lib/keystore.ts` applies the same bounds, because the browser and
+the CLI have to agree on which files they will open.
+
 **Nothing classical is left.** The dual-path plumbing of the earlier optional
 feature is gone, not deprecated:
 
@@ -1479,7 +1488,7 @@ and how fast it accepts writes. Four limits are therefore local, published on
   `/v1/proofs`, and 2 MiB for `/v1/blocks` and `/v1/gossip` -- each at least
   twice the largest object the protocol lets that route carry.
 - A token bucket per client in front of `/v1/tx`, `/v1/proofs`, `/v1/blocks`,
-  `/v1/faucet`, `/v1/orders`, `/v1/orders/{id}/takes` and
+  `/v1/gossip`, `/v1/faucet`, `/v1/orders`, `/v1/orders/{id}/takes` and
   `/v1/orders/{id}/cancels` (`429` with `Retry-After` above it; default 20
   writes/second with a burst of 100).
 - Mempool bounds: bytes of pending transactions, bytes of pending proofs, and a
@@ -1487,7 +1496,10 @@ and how fast it accepts writes. Four limits are therefore local, published on
   (by fee per canonical byte) to make room; it never splits a sender's nonce
   chain. A transaction below this node's own fee-per-byte floor is refused even
   when it clears the consensus minimum.
-- Proof replays run two at a time; everything else keeps answering meanwhile.
+- Proof replays run two at a time, and so do gossip applications (a gossiped
+  proof is a replay too); the two limits are separate, so a flood of envelopes
+  cannot starve `/v1/proofs` and vice versa. Everything else keeps answering
+  meanwhile.
 
 The client a limit is keyed on is the socket's peer address. A node behind a
 reverse proxy has to opt in (`SCCP_TRUST_PROXY=1` or `sccp node run
@@ -1536,19 +1548,38 @@ when that key is the order's maker and the order has no take; a relayed copy wit
 a forged signature is dropped without touching the book, so relaying a cancel is
 a favour to the maker and never a lever against it.
 
-Object ids are recomputed from content, never taken from the sender: the txid,
-the proof id, the block hash, the peer URL, or a cancel id hashed together with
-its signature. The dedupe cache is bounded *per kind* — 4096 ids each for
-`transaction`, `proof`, `block`, `peer` and `cancel` — and evicts the least
-recently seen id, so a flood of one cheap kind cannot make a block or proof look
-new again. Binding the signature into a cancel id is what keeps that cache from
-becoming a lever: the body of a cancel is public, so an id derived from the body
-alone could be burnt by any relayer with a garbage signature, and the maker's
-genuine cancel would then be discarded as a duplicate. A duplicate is
-acknowledged with `duplicate: true` and is not applied again. Fanout picks up to
-four eligible peers at random and never includes the peer the envelope arrived
-from; only peers the operator named (`sccp node run --peer`) are eligible, so a
-gossiped URL is never a target this node pushes traffic at.
+Object ids are recomputed from content, never taken from the sender: the block
+hash; the peer URL; for a transaction, its txid hashed together with its
+signature; for a cancel, its id hashed together with its signature; for a proof,
+the digest of the whole signed proof. The dedupe cache is bounded *per kind* —
+4096 ids each for `transaction`, `proof`, `block`, `peer` and `cancel` — and
+evicts the least recently seen id, so a flood of one cheap kind cannot make a
+block or proof look new again.
+
+Binding the signature into an id is what keeps that cache from becoming a
+lever. A dedupe id is a claim on the object: whichever copy reaches a node first
+is remembered, and every later envelope carrying that id is answered
+`duplicate: true` without being applied. `txid`, `cancel_id` and `proof_id` all
+leave out the signature that makes their object valid — `proof_id` is
+`H("sccp/v1/proof", {game_hash, match_id, winner})`, three public values — so an
+id derived from them alone could be burnt by a relayer holding the genuine
+object's id and a garbage body: the node rejects the forgery *after* recording
+the id, and the maker's or winner's real transaction, cancel or proof is then
+discarded as a duplicate. Hashing the signature in means only the signer's key
+can mint that id: a copy whose signature or body differs is a different id, and
+the forgery is refused without touching the cache entry of the genuine object.
+
+For the same reason the id is recorded only once the object has been *applied*:
+a refused envelope leaves the cache exactly as it found it (`GossipCache.forget`),
+so a forged `peer` envelope — the one kind whose id is not bound to a signature,
+because the URL is the object — cannot pre-empt the sender's own advertisement.
+That is also why `POST /v1/gossip` spends the write guard's token and runs behind
+its own small concurrency limit, like `/v1/proofs`: applying a gossiped object
+costs what submitting it directly costs, and the route is open to anyone.
+A duplicate is acknowledged with `duplicate: true` and is not applied again.
+Fanout picks up to four eligible peers at random and never includes the peer the
+envelope arrived from; only peers the operator named (`sccp node run --peer`) are
+eligible, so a gossiped URL is never a target this node pushes traffic at.
 
 ### 14.3 Peer scoring and pull-sync
 

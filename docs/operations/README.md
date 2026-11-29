@@ -113,7 +113,10 @@ Three answers split the whole problem space:
 `.github/workflows/watch-site.yml` probes the public surfaces every fifteen
 minutes and asserts the two things a status page cannot: that the API answers,
 and that `height` moved (a node that answers but has stopped mining is in
-[`CHAIN_STALLED.md`](CHAIN_STALLED.md)). Because the drip keeps height moving on
+[`CHAIN_STALLED.md`](CHAIN_STALLED.md)). It also asserts that the wallet origin
+sends a `Content-Security-Policy` that forbids framing — a header that is
+missing because a deploy skipped `nginx.conf` is invisible on the page and
+obvious there. Because the drip keeps height moving on
 heartbeat blocks, this probe passes while the roster or witnesses are expired;
 watch block `.proofs` (or the node log's `mined height ... proof(s)` lines) for
 that case. A failed run opens one "Site down" issue
