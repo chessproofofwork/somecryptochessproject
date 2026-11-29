@@ -5,6 +5,64 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
+## [0.44.0] - 2026-11-29
+
+A maintainability release. Nothing here changes behaviour, a consensus rule, a
+wire format or the CLI surface: `sccp --help` renders byte for byte what 0.43.0
+rendered, the generated OpenAPI document is unchanged, and the test count only
+moves for a parametrisation. What changes is where the code lives. The three
+places where unrelated domains shared one file -- `cli.py`, `create_app` and
+`test_cli.py` -- are now packages that mirror the domains they serve, and a
+complexity budget keeps them from re-merging.
+
+### Added
+
+- **A cyclomatic-complexity budget.** `ruff`'s `C901` is now selected with
+  `max-complexity = 20`, so `make lint` rejects a new function above that
+  instead of leaving it to be noticed in review. The thirteen functions already
+  over the line carry `# noqa: C901  complexity N` with the score at the call
+  site, so the debt is visible where it is paid; the worst is
+  `protocol/verification.py:verify_win_proof` at 57. The follow-up is to lower
+  the threshold and delete the matching `noqa` as each function comes apart.
+
+### Changed
+
+- **`src/sccp/cli.py` is now a package.** The 5,002-line module became
+  `src/sccp/cli/`, one module per sub-app (`wallet`, `node`, `token`, `miner`,
+  `chain`, `dex`, `bridge`, `verify`, `matchmaker`, `witness`, `devnet`,
+  `faucet`) plus `_support` for the shared option validation and output
+  helpers, `_node_client` for the node HTTP client, `_apps` for the `Typer`
+  objects and the wiring order, and `__init__` for the root callback. The
+  largest module is now 968 lines rather than 5,002, and a command's module
+  answers "what does this sub-app do" without scrolling past twelve others.
+  `src/sccp/cli:app` is still the entry point and `python -m sccp.cli` still
+  works, so scripts and the console script are unaffected.
+
+- **`create_app` is five routers.** `node/app.py` fell from 784 lines to 324:
+  the route declarations moved to `node/api/{node,chain,ledger,chess,defi}.py`,
+  each exposing `register(app, service)` over the domain it names. `app.py`
+  keeps the middleware, the exception handlers and the assembly order. The
+  modules register on the app directly rather than through
+  `APIRouter`/`include_router`, because FastAPI 0.162 keeps inclusion lazy: an
+  included router is a marker in `app.routes`, not a flattened route, and the
+  pinned test that walks `app.routes` would no longer see the endpoints.
+
+- **`tests/unit/test_cli.py` is now `tests/unit/cli/`.** The 4,186-line module
+  became a `conftest.py`, a `_helpers.py` and one `test_<sub-app>.py` per CLI
+  module, so a failing command test names its own domain. The split moved every
+  `monkeypatch.setattr(cli, ...)` onto the module that now reads the name --
+  a test that patched the old namespace would otherwise pass while patching
+  nothing -- and `recorded_node` now patches `NodeClient` at both construction
+  sites, since `_support` and `_node_client` each import it.
+
+- **The three monster commands are sequences of named steps.** `node run` went
+  from 159 body lines to 52, `miner run` from 131 to 79 and
+  `dex register-token` from 94 to 44, which also drops them under the new
+  complexity budget. The steps carry the resolved options in small dataclasses
+  (`_NodeRunLimits`, `_MinerTally`, `_TokenRegistration`), so the transaction a
+  command signs and the `--json` document it prints are built from one value
+  instead of two traversals of the same arguments.
+
 ## [0.43.0] - 2026-11-28
 
 This release gives the node's HTTP API a CLI counterpart: the views the explorer
@@ -27,6 +85,24 @@ format.
   selected network -- so a rejected or replaced transaction can be dropped
   without editing JSON by hand. The pending journal and token notes are local
   state; neither is gossiped.
+
+### Changed
+
+- **The six-miner testnet is documented as it runs.** `README.md`,
+  `deploy/README.md`, the setup pages and the operations runbooks now distinguish
+  the four fixed Stockfish seats from the two traffic-owned role seats, describe
+  the relay's own witness plus the two independent `sccp witness run` services,
+  and state the testnet clock and bond values that ship (`coinbase_maturity` 40,
+  `claim_window` 128, `clock_witness_quorum` 1, witness bond 1 coin). The init and
+  bootstrap docstrings and the relay-config instructions now match the code: a
+  fresh bootstrap writes `relay.json`, while a run against an already
+  bootstrapped chain keeps the existing file. The setup and operations pages also
+  state the finite match window: fixed miners and witnesses are registered for
+  `registration_epochs` (20 testnet epochs) and nothing renews them, so a long-run
+  stack needs the `down -v` reset. The incident pages also distinguish a
+  proof-bearing block from a proofless heartbeat block: a rising RPC `height` is
+  not evidence that matches run, so triage reads `witnesses` and each block's
+  `proofs` instead.
 
 ## [0.42.0] - 2026-11-28
 

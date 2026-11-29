@@ -95,7 +95,10 @@ curl -fsS https://app.proofofchess.com/v1/status | jq '{height, tip_hash}' || ec
 
 A stack left at `height 0` with `init` exited zero is a bootstrap problem; a stack
 at the bootstrap height with a relay that has no matches is a relay problem; a
-stack that reaches height 19 and stops is the roster, not the deploy.
+stack that reaches the bootstrap height and never settles a proof is the roster
+or its witnesses, not the deploy. Height alone does not separate them: the drip
+keeps heartbeat blocks landing after the roster expires. See
+[`CHAIN_STALLED.md`](CHAIN_STALLED.md).
 
 ## Rolling back
 

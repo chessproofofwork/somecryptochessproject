@@ -1,7 +1,9 @@
 name: watch-site
 
 # The external check docs/operations/README.md asks for: not "does the page
-# load" but "does the public API answer, and is the chain advancing".
+# load" but "does the public API answer, and is height still moving". Height
+# alone does not prove proofs settle: the drip's proofless heartbeat blocks keep
+# it moving after the roster or witnesses expire.
 #
 # A failed run opens one "Site down" issue and leaves it open until a later run
 # sees the site healthy, so an outage cannot go unnoticed for days. GitHub also

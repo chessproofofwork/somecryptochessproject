@@ -312,7 +312,7 @@ class VariantParams(BaseModel):
         )
 
     @model_validator(mode="after")
-    def _check_invariants(self) -> Self:
+    def _check_invariants(self) -> Self:  # noqa: C901  complexity 27
         ruleset = ruleset_for(self.ruleset or self.name)
         if self.rules != ruleset.pgn_rules:
             raise ConfigError(

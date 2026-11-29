@@ -172,7 +172,7 @@ class Account:
         return document
 
     @classmethod
-    def from_dict(cls, document: Mapping[str, object]) -> Account:
+    def from_dict(cls, document: Mapping[str, object]) -> Account:  # noqa: C901  complexity 21
         """Rebuild an account from :meth:`as_dict` output."""
 
         def _int(key: str, default: int = 0) -> int:

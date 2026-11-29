@@ -230,7 +230,8 @@ def proofless_allowed(params: NetworkParams, height: int) -> bool:
     are also the chain's clock, and an epoch of ``epoch_length`` blocks can only
     end if the ledger supplies that many blocks' worth of work. Folding a whole
     pool into one proofless block would spend that work while producing one
-    block, which lets a miner re-freeze the chain at the next boundary.
+    block, leaving the chain unable to reach the next boundary until another
+    transaction arrives.
     """
     return height > bootstrap_end_height(params)
 
@@ -460,7 +461,7 @@ def _proof_context(
     )
 
 
-def check_proof(
+def check_proof(  # noqa: C901  complexity 27
     work: State,
     params: NetworkParams,
     header: BlockHeader,
@@ -610,9 +611,9 @@ def _check_proof_count(params: NetworkParams, block: Block) -> None:
     A proofless block must carry exactly one transaction. Blocks are the chain's
     clock, so letting one block absorb the whole pool would spend an epoch's
     ledger work without producing the blocks that work was meant to buy; a
-    miner could then re-freeze the chain at the next boundary (PROTOCOL.md
-    12.2). This is a consensus rule, and the builder's limit is only a mirror
-    of it.
+    miner could then leave the chain unable to reach the next boundary until
+    another transaction arrived (PROTOCOL.md 12.2). This is a consensus rule,
+    and the builder's limit is only a mirror of it.
     """
     header = block.header
     required = required_proofs(params, header.height, header.wins_required)

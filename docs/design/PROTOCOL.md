@@ -536,11 +536,6 @@ replay their SAN list on load and live clocks are re-based as described above.
  "roster": {"sccpt1...": {"public_key": "hex", "engine": "sha256-or-mock-id",
                            "max_games": 3}},
  "timeout_seconds": 300,
- "lag_grace_ms": 250,
- "timeout_dispute_window": 2,
- "min_timeout_bond": 1,
- "clock_witness_quorum": 1,
- "clock_witness_bond": 1,
  "round_seconds": 900,
  "open_round": 0,
  "require_witnesses": true}
@@ -550,10 +545,13 @@ replay their SAN list on load and live clocks are re-based as described above.
 is optional and opens one round at startup. `round_seconds` (or
 `--round-seconds`) is relay policy, not consensus: while the relay serves, a
 background loop sweeps the clocks and opens the next round once the interval has
-passed, up to `rounds_per_epoch`. `--witness-key` makes the relay sign its
-receipts. A miner given the matching `--relay-witness-key` (the witness's public
-key in hex) verifies those receipts locally before it builds a `timeout_claim`;
-without it the claim is refused rather than guessed at.
+passed, up to `rounds_per_epoch`. The clock limits (`lag_grace_ms`,
+`timeout_dispute_window`, `clock_witness_quorum`) and bonds (`min_timeout_bond`,
+`clock_witness_bond`) come from the selected network, not the relay document.
+`--witness-key` makes the relay sign its receipts. A miner given the matching
+`--relay-witness-key` (the witness's public key in hex) verifies those receipts
+locally before it builds a `timeout_claim`; without it the claim is refused
+rather than guessed at.
 
 `require_witnesses` (default `true`) is also relay policy: a relay started with
 `--node` reads the node's `/v1/status` on every poll, and while the epoch's
@@ -1242,8 +1240,9 @@ outrun a branch of equal length that carries proofs. Exactly one transaction is
 a consensus rule, not a builder policy: a block is also the chain's clock, and an
 epoch of `epoch_length` blocks can only end if the ledger supplies that many
 blocks' worth of work. A miner that folded the whole pool into one proofless
-block would spend that work while producing one block, re-freezing the chain at
-the next boundary; the validator rejects such a block.
+block would spend that work while producing one block, leaving the chain unable
+to reach the next boundary until another transaction arrives; the validator
+rejects such a block.
 
 The same reasoning bounds the transactions a *proof* block carries. A proof
 block is one of the epoch's blocks without spending any ledger work, so the
@@ -1252,10 +1251,11 @@ epoch has left and adds only the surplus (the epoch's last block flushes what
 remains, still bounded by `max_block_bytes`). Packing
 a whole pool into one proof block spends an epoch's work without buying the
 epoch's blocks; if the pool then runs dry before the epoch's last block, the
-next epoch never opens, the proofs that only settle from that boundary are never
-selectable, and the chain stops for good. During the bootstrap window, where no
-proof is required, the builder carries the whole pool, because the deploy
-scripts seed those blocks offline one scripted height at a time.
+chain cannot open the next epoch until another transaction arrives, and the
+proofs that only settle from that boundary stay unselectable in the meantime.
+During the bootstrap window, where no proof is required, the builder carries the
+whole pool, because the deploy scripts seed those blocks offline one scripted
+height at a time.
 
 ### 12.3 Order of block checks
 

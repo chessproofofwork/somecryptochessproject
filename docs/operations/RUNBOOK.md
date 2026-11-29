@@ -2,8 +2,9 @@
 
 This is the short, operational companion to the design docs. It covers the
 stack in `docker-compose.yml`: one node, one relay, the deterministic bootstrap,
-two Stockfish miners and the two traffic generators that keep the chain in use.
-For deployment setup and cost, see
+the relay's own witness key plus two independent witness services, four fixed
+Stockfish seats and the two traffic-owned role seats (slow and GNU Chess). For
+deployment setup and cost, see
 [`../setup/TESTNET_DEPLOYMENT.md`](../setup/TESTNET_DEPLOYMENT.md). For the
 cloud-side resource checklist, see [`../setup/GCP_RESOURCE_SETUP.md`](../setup/GCP_RESOURCE_SETUP.md).
 
@@ -26,7 +27,7 @@ curl -fsS http://127.0.0.1:8646/v1/matches  # per-game status and ply count
 docker compose exec -T witness-2 python -c \
   "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8647/v1/status').read().decode())"
 docker compose ps
-docker compose logs --tail=100 node bootstrap relay miner-1 miner-2 drip traffic
+docker compose logs --tail=100 node bootstrap relay miner-1 miner-2 miner-3 miner-4 drip traffic
 ```
 
 From anywhere, check the public node endpoint and the page:
@@ -51,13 +52,22 @@ Healthy after a deploy means:
   witness key signs no receipts, so no timeout can be claimed;
 - each witness `/v1/status` reports `audited` matches with no `refusals` once a
   game has been flagged, and `quorum` 1 on testnet;
-- `miner-1`/`miner-2` log an engine fingerprint (the Stockfish SHA-256), not an
-  engine crash; `synthetic-miner-2` logs GNU Chess's binary hash;
+- `miner-1` through `miner-4` log an engine fingerprint (the Stockfish
+  SHA-256), not an engine crash; `synthetic-miner-2` logs GNU Chess's binary hash;
 - `drip` logs an occasional `dripped` line and `traffic` logs a `cycle N: ...`
   line every few minutes, including the extra-miner line
   (`miners: started ...; online: synthetic-miner-1, synthetic-miner-2`);
 - when a game is decisive, the node log contains `mined height 20: 1 proof(s) ...`
   (draws produce no proof).
+
+Those criteria describe a fresh deploy. The bootstrap registers the fixed miners
+and all three witnesses once for `registration_epochs` (20 testnet epochs,
+roughly 50 minutes at the configured five-block, 30-second epoch), and no service
+renews a fixed seat or a witness while it stays up. After that window the node
+and the drip still run, so height advances on heartbeat blocks, but the bootstrap
+registrations have lapsed: `/v1/status` reports `witnesses: 0`, and the relay
+opens no rounds until the stack is reset. A role seat re-registers only when the
+traffic fleet starts it again.
 
 `deploy/check_testnet_stack.py` automates the first two checks. The deploy
 workflow runs it inside the node container, then runs it a second time inside the
@@ -78,8 +88,8 @@ Two containers keep the chain busy, so a testnet nobody is watching still
 exercises the paths a user takes:
 
 - `drip` (`deploy/drip_testnet_traffic.py`) signs one faucet transfer whenever the
-  pool is empty. An epoch is five blocks and the four-miner roster usually supplies
-  eight availability/reveal transactions, but a restarted miner or a slow reveal
+  pool is empty. An epoch is five blocks and the six-miner roster can supply up to
+  twelve availability/reveal transactions, but a restarted miner or a slow reveal
   can leave a boundary without enough ledger work; the drip closes that gap.
 - `traffic` (`deploy/synthetic_testnet_traffic.py`) is ordinary usage on top of
   that. It creates its whole pool of ten wallets on startup and funds them in the
@@ -110,7 +120,7 @@ One more segment can appear on that same line, and it is on by default in
 `docker-compose.yml`:
 
 ```
-cycle 7: 6 wallets, funded 6 (2 faucet, 4 key), 5 transfers, 11 confirmed | bridge: locked 1.00000000 ZQWX and claimed htlc 1a2b3c4d5e6f | dex: swapped 1.00000000 ZQWX for 0.99003187 C960 in pool 693fa9c228d7 | miners: started extra-miner-1; online: extra-miner-1
+cycle 7: 6 wallets, funded 6 (2 faucet, 4 key), 5 transfers, 11 confirmed | bridge: locked 1.00000000 ZQWX and claimed htlc 1a2b3c4d5e6f | dex: swapped 1.00000000 ZQWX for 0.99003187 C960 in pool 693fa9c228d7 | miners: started synthetic-miner-1; online: synthetic-miner-1
 ```
 
 - `| bridge: ...` is an HTLC lock plus either a claim (odd cycles, revealing the
@@ -132,8 +142,8 @@ cycle 7: 6 wallets, funded 6 (2 faucet, 4 key), 5 transfers, 11 confirmed | brid
   start of the next cycle, and
   `/stack/synthetic-fleet.json` is rewritten with what is seated.
   Capacity is measured, not assumed: half a core and 256 MiB per miner, one core
-  reserved for the node and relay, so an `e2-standard-2` (2 vCPU, 8 GB) fits both
-  seats. A host that
+  reserved for the node, relay and witnesses, so an `e2-standard-2` (2 vCPU, 8 GB)
+  fits both seats. A host that
   cannot fit one logs
   `miners: no change; online: none (the host has ... leave room for 0)` and runs
   wallet traffic only; `--extra-miners 0` removes the seats entirely.
@@ -313,21 +323,20 @@ comparing their span with `target_block_seconds * (retarget_interval - 1)`. A
 settler that builds a block on every poll makes a 30-second chain look
 one-second fast, and the retarget answers by raising `wins_required` -- one block
 then has to carry two verified wins by the same miner, which the roster cannot
-supply in one epoch, so the chain stops there. `30` is testnet's
-`target_block_seconds`: one block per half minute keeps the retarget window in its
-neutral band and `wins_required` at `1`. `GET /v1/difficulty` reports the current
+supply in one epoch, so no chess proof settles at that difficulty. `30` is
+testnet's `target_block_seconds`: one block per half minute keeps the retarget
+window in its neutral band and `wins_required` at `1`. `GET /v1/difficulty` reports
 values and the retarget history. The bootstrap script paces its synthesized
 timestamps the same way.
 
 After height 19 a block needs a proof, or exactly one transaction when it is a
-proofless heartbeat block. The stack's
-miners commit and reveal availability every epoch, so those transactions carry
-the chain forward even when a round ends in a draw; without them (a miner started
-without `--nonce-secret-file`) the chain can only advance when somebody plays a
-decisive game. The stack's `drip` service covers the remaining gap: an epoch is
-five blocks and the roster generates four transactions, so
+proofless heartbeat block. The stack's miners commit and reveal availability
+every epoch, so those transactions carry the chain forward even when a round ends
+in a draw; without them (a miner started without `--nonce-secret-file`) only a
+decisive game supplies work. The stack's `drip` service covers that gap: an epoch
+is five blocks and the six-miner roster generates up to twelve transactions, so
 `deploy/drip_testnet_traffic.py` submits one ordinary faucet transfer whenever the
-pool is empty.
+pool is empty, and height keeps moving even when no proof does.
 
 ## Stuck chain or mempool
 
@@ -344,25 +353,25 @@ pool is empty.
   tip's `timestamp` in `GET /v1/blocks?limit=1`: the difference is how long the
   wait still has to run. The same symptom appears if the host clock is stepped
   backwards (NTP) after a block was stamped.
-- **Height 19 forever, relay games active:** check the miners are running and
-  their logs show moves. CPU-starved miners make slow progress; the 10+0 clock is
-  real even on testnet.
-- **Height 19 forever, relay games drawn:** draws earn nothing, so no proof
-  arrives. The miners' availability/reveal transactions are the heartbeat that
-  still produces blocks; if `GET /v1/mempool` is empty, restart the miners with
-  `--nonce-secret-file` (section 4.3 of
+- **No proof settles while relay games are active:** height can still creep on
+  heartbeat blocks, so check the miners are running and their logs show moves.
+  CPU-starved miners make slow progress; the 10+0 clock is real even on testnet.
+- **Height advances but every relay game is drawn:** draws earn nothing, so no
+  proof arrives. The miners' availability/reveal transactions and the drip's
+  transfer are the heartbeat that still produces blocks; if `GET /v1/mempool`
+  stays empty, restart the miners with `--nonce-secret-file` (section 4.3 of
   [`RUN_A_TESTNET_MINER.md`](../setup/RUN_A_TESTNET_MINER.md)).
 - **The tip stops mid-epoch with an empty mempool:** a block needs a proof or a
   transaction, and a proofless block takes exactly one transaction, so an epoch
-  of `epoch_length` blocks needs that much ledger work to end. The two stack
-  miners supply four items per epoch (availability plus reveal each), so one
-  decisive game -- or a timeout claim, which is a transaction too -- carries the
-  epoch; a roster of three or more miners is self-sustaining. The stack's `drip`
+  of `epoch_length` blocks needs that much ledger work to end. The six stack
+  miners supply up to twelve items per epoch (availability plus reveal each), so
+  one decisive game -- or a timeout claim, which is a transaction too -- carries
+  the epoch; a roster of three or more miners is self-sustaining. The stack's `drip`
   service refills an empty pool with one ordinary transfer, so a pool that is
   empty *and* stays empty means the drip is not running (`docker compose logs -f
   drip`). `GET /v1/mempool` shows which proof ids and tx ids are still waiting,
   and the relay log shows rounds that never end.
-- **The tip stops with `wins_required` above what the roster can win:** check
+- **No proof settles with `wins_required` above what the roster can win:** check
   `GET /v1/difficulty`. The chain was mined faster than `target_block_seconds`,
   the retarget raised `k` at an epoch boundary, and one block now has to carry `k`
   wins by the same miner at the same height. Blocks with transactions still
@@ -381,7 +390,7 @@ pool is empty.
   and `--resign-after-plies` on either miner is the fix.
 - **The relay keeps matching epoch N while the node is on a later epoch:** start
   the relay with `--node http://<node>:8645`. It logs
-  `relay moved to epoch N+1 with 2 matchable miner(s)` and swaps in the chain's
+  `relay moved to epoch N+1 with 6 matchable miner(s)` and swaps in the chain's
   beacon and roster; proofs for the old epoch are refused as
   `epoch ... is not matchable`.
 - **A miner's proofs are all refused with "committed no availability":** that
@@ -404,8 +413,8 @@ python deploy/bootstrap_testnet_stack.py --stack /stack --node http://node:8645
 ```
 
 The bootstrap is idempotent when the node is already past height 19: it rebuilds
-the deterministic chain in memory and rewrites the relay config without posting
-duplicate blocks.
+the deterministic chain in memory, posts no duplicate blocks and keeps the
+existing relay config, whose epoch 3 beacon belongs to the chain that is running.
 
 ## Clock witnesses and time forfeits
 
@@ -417,8 +426,8 @@ Three witnesses are registered in the bootstrap chain: the relay itself
 ```bash
 docker compose logs -f relay witness-2 witness-3
 curl -fsS http://127.0.0.1:8646/v1/status | jq '{witness, matches, open}'
-# Neither witness publishes a host port: they are evidence sources for the
-# miners inside the compose network, not a public API.
+# The independent witnesses publish no host port: they are evidence sources for
+# the miners inside the compose network, not a public API.
 docker compose exec -T witness-2 python -c \
   "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8647/v1/status').read().decode())" | jq '{address, polls, matches, audited, refusals}'
 docker compose exec -T witness-2 python -c \
@@ -430,7 +439,8 @@ What each piece does:
 - the **relay** signs a receipt per accepted move and a flag receipt when a clock
   reaches zero (`--witness-key`). This is what makes a `timeout_claim` possible
   at all; without the key, receipts are unsigned and every claim is refused.
-- the **two witnesses** poll the relay every two seconds, verify the relay's
+- the **two independent witnesses** (`witness-2` and `witness-3`, beside the
+  relay's own witness key) poll the relay every two seconds, verify the relay's
   signature, re-run the protocol's clock arithmetic, and co-sign each receipt and
   the evidence checkpoint with their own keys. They serve the bundle at
   `GET /v1/matches/{id}/receipts`, so a miner can settle a timeout even if the
@@ -439,16 +449,22 @@ What each piece does:
 
 Race and reporting:
 
-- **the relay refuses to open a round** with a message like `epoch 12 has 2
-  active clock witness(es) and needs 3; refusing to pair`. That is the pairing
-  gate, not a bug: a flag signed by fewer witnesses than `clock_witness_quorum`
-  can never settle a `timeout_claim`, so the relay stops instead of producing
-  unplayable games. `curl -fsS http://127.0.0.1:8645/v1/status | jq .witnesses`
-  shows the count it is reading. Bring a witness back (`docker compose up -d
-  witness-2 witness-3`) or re-run the stack bootstrap, which re-posts the
-  `register_witness` transactions, and the next poll opens the round by itself.
-  Never "fix" this on testnet or mainnet with `--allow-unwitnessed-rounds`; that
-  flag is for a devnet, which runs no witness service at all.
+- **the relay refuses to open a round** with a message like `epoch 12 has 0
+  active clock witness(es) and needs 1; refusing to pair` on testnet (`needs 3`
+  on mainnet). That is the pairing gate, not a bug: a flag signed by fewer
+  witnesses than `clock_witness_quorum` can never settle a `timeout_claim`, so
+  the relay stops instead of producing unplayable games. `curl -fsS
+  http://127.0.0.1:8645/v1/status | jq .witnesses` shows the count it is reading.
+  Bring a witness back (`docker compose up -d witness-2 witness-3`), and the next
+  poll opens the round by itself while its on-chain registration still covers the
+  epoch. Registration is not permanent: the bootstrap registers each witness once
+  for `registration_epochs` (20 testnet epochs), `register_witness` refuses a
+  second registration from the same key, and neither the stack nor the CLI renews
+  one. If the window has expired, only a freshly bootstrapped chain restores it:
+  redeploy the stack rather than re-running the bootstrap against the running node,
+  which posts no blocks. Never "fix" this on testnet or mainnet with
+  `--allow-unwitnessed-rounds`; that flag is for a devnet, which runs no witness
+  service at all.
 - **a claim the chain refuses** means quorum was not met or a receipt did not
   verify: read the miner log for `the match was flagged but no witness has a
   complete bundle` (no witness polled the flag) or `evidence does not verify`

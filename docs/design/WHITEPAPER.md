@@ -2,7 +2,7 @@
 
 ## Chess as proof of work
 
-**Whitepaper for protocol v1 · reference implementation 0.43.0 · November 2026**
+**Whitepaper for protocol v1 · reference implementation 0.44.0 · November 2026**
 
 > **Scope.** This document explains how the current reference implementation
 > works end to end: identity, chess proofs, matchmaking, the ledger, consensus,
@@ -12,8 +12,9 @@
 > [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md). If this whitepaper and
 > `PROTOCOL.md` disagree, `PROTOCOL.md` wins.
 >
-> **Status.** Protocol v1, the timed relay and the two-miner testnet are
-> implemented. So are the variant assets (Chess960/C960), the constant-product
+> **Status.** Protocol v1, the timed relay and the six-miner testnet (four fixed
+> seats plus two traffic-owned role seats) are implemented. So are the variant
+> assets (Chess960/C960), the constant-product
 > DEX and the ETH↔ZQWX hash-lock bridge, which are exercised on devnet and
 > testnet. Mainnet parameters exist, but no
 > mainnet has been launched or audited. Testnet and devnet coins have no value.
@@ -308,8 +309,8 @@ Exactly one transaction is a consensus rule, not a builder policy, and it
 matters. Blocks are the chain's clock, so an epoch of `epoch_length` blocks can
 only end if the ledger can supply `epoch_length` blocks' worth of work. Packing
 the whole mempool into a single proofless block spends the same work while
-producing one block, which is how a proofless epoch freezes one block short of
-its end; the validator rejects it.
+producing one block, which is how a proofless epoch stalls one block short of
+its end until another transaction arrives; the validator rejects it.
 
 The same arithmetic bounds a *proof* block. It already is one of the epoch's
 blocks, so the reference builder keeps one pending transaction in reserve for
@@ -318,9 +319,10 @@ flushes the rest, and `max_block_bytes` still caps the body). Packing the pool
 into proof blocks spends the epoch's work without buying the epoch's blocks: a
 run with four transactions and three proofs per epoch can then run dry before
 the boundary whose blocks make the next epoch's proofs settleable, and the chain
-stops for good. During the bootstrap window, where no proofs are owed, the
-builder carries the whole pool instead, because the deploy scripts seed those
-blocks offline one scripted height at a time.
+cannot advance past that boundary until another transaction arrives. During the
+bootstrap window, where no proofs are owed, the builder carries the whole pool
+instead, because the deploy scripts seed those blocks offline one scripted height
+at a time.
 
 ### 5.3 The epoch cycle
 
@@ -2024,7 +2026,7 @@ strong chess. Do not describe a proof as "proof of honest play".
 | SQLite persistence with replayed, snapshot-checked state | Implemented |
 | REST node API, proof settler and CLI | Implemented |
 | Wallet, devnet, multi-miner demo, unit/integration tests | Implemented |
-| Public faucet, deterministic bootstrap and two-miner testnet stack | Implemented |
+| Public faucet, deterministic bootstrap and six-miner testnet stack | Implemented |
 | Variant assets: Chess960/C960, per-variant issuance and per-variant pairing | Implemented |
 | Constant-product DEX: pools, LP shares, swaps, reserves committed in `state_root` | Implemented |
 | ETH↔ZQWX bridge: consensus HTLCs, `EthHtlc` contract and Foundry tests, off-consensus order book, CLI and web flows | Implemented; the deployed ETH contract is operator configuration |
@@ -2216,9 +2218,12 @@ It polls the relay's open matches, re-checks the clock arithmetic with the
 protocol's own verifier and co-signs what it observed, serving its bundle on
 `GET /v1/matches/{id}/receipts`. The witness is read-only towards the relay: it
 cannot move a clock or a move, and a receipt the relay signed with no key at all
-is still co-signed and reported, because that attests to nothing on its own. On
-mainnet, where `clock_witness_quorum` is 3, independent witnesses are what make
-a flag settleable without trusting the relay.
+is still co-signed and reported, because that attests to nothing on its own. Its
+key must be registered on chain with `register_witness`, which locks
+`clock_witness_bond` (1 testnet coin, 50 mainnet coins); only registered witness
+signatures count towards `clock_witness_quorum`. On mainnet, where the quorum is
+3, independent witnesses are what make a flag settleable without trusting the
+relay.
 
 ### 18.7 Run a miner
 

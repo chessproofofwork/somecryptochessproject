@@ -13,7 +13,7 @@ quickly and deterministically (`DEVNET` in `src/sccp/config.py`):
 | Difficulty retarget | off | every 10 blocks |
 | Genesis timestamp | fixed (`1_700_000_000`) | fixed |
 | Block subsidy | 50 coins | 50 coins |
-| Coinbase maturity | 20 blocks | 20 blocks |
+| Coinbase maturity | 20 blocks | 40 blocks |
 | Minimum fee | 0.00001 coins | 0.00001 coins |
 | Proof-bearing game length | 20 to 300 plies | 20 to 300 plies |
 
@@ -61,7 +61,7 @@ sccp --version
 ```
 
 ```text
-sccp 0.43.0 (protocol v1)
+sccp 0.44.0 (protocol v1)
 ```
 
 `-e` keeps `src/sccp` in place, so an edit to the checkout is the code you run.

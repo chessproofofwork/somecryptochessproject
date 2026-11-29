@@ -341,7 +341,7 @@ class MatchSession:
         }
 
     @classmethod
-    def from_document(
+    def from_document(  # noqa: C901  complexity 30
         cls,
         document: Mapping[str, Any],
         *,
@@ -706,7 +706,7 @@ class Matchmaker:
 
     # -- persistence ---------------------------------------------------------
 
-    def _load(self) -> None:
+    def _load(self) -> None:  # noqa: C901  complexity 21
         if self._store is None or not self._store.exists():
             return
         try:

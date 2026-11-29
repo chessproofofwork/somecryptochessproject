@@ -1,9 +1,10 @@
 """Write the keys for the local testnet docker-compose stack.
 
-``docker compose up`` runs one ``init`` container with this script, then the
-bootstrap service builds the first chain blocks, followed by the node, the relay
-and four miners (two standard, two Chess960), all on the test network. Everything
-here is derived from fixed seeds, so the stack is reproducible: the same four
+``docker compose up`` runs one ``init`` container with this script and brings up
+the node, the bootstrap service builds the first chain blocks, and the relay and
+four fixed miners (two standard, two Chess960) follow, all on the test network.
+The traffic container then seats two more role miners on top. Everything here is
+derived from fixed seeds, so the stack is reproducible: the same four fixed
 addresses on every run.
 
 Those seeds and the passphrase are published on purpose. Testnet coins have no
@@ -38,11 +39,11 @@ DEFAULT_PASSPHRASE = "sccp-testnet-stack"
 """The published stack passphrase; see the module docstring."""
 
 MINER_COUNT = 4
-"""Four miners: two standard-chess seats and two Chess960 seats.
+"""Four fixed miners: two standard-chess seats and two Chess960 seats.
 
-Each variant needs its own pair, and matching is within a variant, so the VM
-runs exactly two matches per round. The VM is sized for four miner containers;
-the synthetic traffic generator no longer adds a churned fifth miner.
+Each variant needs its own pair, and matching is within a variant, so the fixed
+four run exactly two matches per round. The traffic container adds the slow and
+GNU Chess role seats on top, making the deployed roster six.
 """
 
 AVAILABILITY_EPOCH = 2

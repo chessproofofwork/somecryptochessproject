@@ -1,18 +1,21 @@
-"""Build and publish the bootstrap chain for the four-miner testnet stack.
+"""Build and publish the bootstrap chain for the four fixed miners of the
+six-miner testnet stack.
 
 A fresh testnet cannot mine its first proof: availability is committed two epochs
 ahead, so somebody has to build the empty bootstrap blocks, fund the miners,
 register them for their variants, and commit/reveal availability before a relay
 has a matchable epoch. This script does exactly that once, deterministically,
 against a running node, and then writes the relay config from the epoch the
-chain opened. The stack has two standard miners and two Chess960 miners, which
-is one match per variant per round.
+chain opened. The fixed roster has two standard miners and two Chess960 miners,
+which is one match per variant per round; the traffic container adds the slow and
+GNU Chess role seats after the bootstrap.
 
 It is a testnet convenience, not a miner and not a consensus shortcut. Every
 block is built with the same :class:`~sccp.miner.block_builder.BlockBuilder` a
 miner uses, submitted through the node's public ``POST /v1/blocks``, and
 validated by the node like any other block. The only special input is the
-published genesis faucet key, which funds the four stack miners.
+published genesis faucet key, which funds the four fixed miners and the three
+clock witnesses.
 
 Usage::
 
@@ -328,8 +331,10 @@ def _transactions_for(
         The bond is locked in this block and the chain records each witness's
         hybrid public key, which is what a timeout claim verifies receipts and
         checkpoints against. Registration lasts ``registration_epochs`` like a
-        miner's; the stack's witnesses are re-registered by the same block policy
-        when the bootstrap window is rebuilt.
+        miner's, and this is the only place the stack registers a witness: a
+        re-run against the existing chain posts no blocks, ``register_witness``
+        refuses a second registration from the same key, and no service renews
+        one. Rebuilding the bootstrap window (a fresh chain) registers them again.
         """
         for witness in witnesses:
             tx = wallet().build_register_witness(

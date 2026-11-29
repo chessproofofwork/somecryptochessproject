@@ -1,6 +1,6 @@
 # Next steps and improvement areas
 
-> Status: protocol v1 through release 0.43.0 is implemented -- the chain, the
+> Status: protocol v1 through release 0.44.0 is implemented -- the chain, the
 > relay, the engine miner, the hybrid wallet, the browser wallet and explorer,
 > variant assets, the native DEX and the HTLC bridge. This is a forward-looking
 > engineering document. It lists the work still needed, in priority order, and
@@ -36,15 +36,15 @@ The reference implementation covers the full wallet-to-block path:
   settler.
 - Unattended engine miner with `--variant`, block builder, in-process devnet and
   the complete `sccp` command surface (`wallet`, `verify`, `matchmaker`, `node`,
-  `miner`, `chain`, `devnet`, `faucet`, `dex`, `bridge`).
+  `miner`, `witness`, `chain`, `devnet`, `faucet`, `dex`, `bridge`).
 - The web app in `src/web`: an explorer (blocks, transactions, accounts, games
   with their full PGN and proof, ratings) and a browser wallet that creates,
   restores, opens, funds, sends and exports the CLI's keyfile, plus DEX and
   Bridge pages, served beside a landing page from the hosted origins. The
   legacy Play route is hidden and unsupported.
-- A funded four-miner testnet (two standard, two Chess960) with a public
-  faucet, deterministic bootstrap, Docker Compose stack, automated deploy
-  workflow and operator runbooks. The stack still resets on every deploy.
+- A funded six-miner testnet (four fixed seats plus two traffic-owned role seats)
+  with a public faucet, deterministic bootstrap, Docker Compose stack, automated
+  deploy workflow and operator runbooks. The stack still resets on every deploy.
 
 The remaining work is about operational confidence, closing the gap between the
 DEX design and the shipped transaction set, removing trusted edges and preparing

@@ -118,8 +118,8 @@ class BlockBuilder:
         into a block therefore spends an epoch's work without buying the
         epoch's blocks, and an epoch that cannot reach its last block cannot
         open the next one -- so the proofs that only become settleable at that
-        boundary (see :func:`sccp.chain.mempool._settleable`) are stranded and
-        the chain stops for good.
+        boundary (see :func:`sccp.chain.mempool._settleable`) stay stranded
+        until another transaction arrives.
 
         A block that already carries its proofs is one of the epoch's blocks
         without touching the pool, so it only carries the transactions the

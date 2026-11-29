@@ -450,7 +450,7 @@ def _check_outcome(
         )
 
 
-def validate_pgn(
+def validate_pgn(  # noqa: C901  complexity 28
     pgn_text: str | bytes,
     *,
     params: NetworkParams,

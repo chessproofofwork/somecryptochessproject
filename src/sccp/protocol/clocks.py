@@ -822,7 +822,7 @@ def verify_receipt_signatures(
     return frozenset(seen)
 
 
-def verify_clock_evidence(
+def verify_clock_evidence(  # noqa: C901  complexity 36
     evidence: ClockEvidence,
     *,
     certificate: MatchCertificate,

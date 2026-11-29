@@ -439,7 +439,7 @@ def _parse_pools(params: NetworkParams, raw: object) -> tuple[GenesisPool, ...]:
     return tuple(pools)
 
 
-def _parse_htlcs(params: NetworkParams, raw: object) -> tuple[GenesisHtlc, ...]:
+def _parse_htlcs(params: NetworkParams, raw: object) -> tuple[GenesisHtlc, ...]:  # noqa: C901  complexity 23
     if raw is None:
         return ()
     if not isinstance(raw, list):

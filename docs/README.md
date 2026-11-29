@@ -17,7 +17,7 @@ folder table below it.
 | deploy the bridge against Sepolia and run a testnet swap | [`guides/TEST_TESTNET_BRIDGE.md`](guides/TEST_TESTNET_BRIDGE.md) |
 | see what is still unfinished | [`design/IMPLEMENTATION_PLAN.md`](design/IMPLEMENTATION_PLAN.md) |
 
-## The four folders
+## The five folders
 
 | Folder | For | Authority |
 | --- | --- | --- |
@@ -25,6 +25,7 @@ folder table below it.
 | [`setup/`](setup) | standing things up: a devnet, a miner, a VM, a deploy workflow, a domain move | describes how this repository is built and deployed |
 | [`operations/`](operations) | running what is already deployed: health, failure scenarios, incidents | describes how this deployment is repaired |
 | [`design/`](design) | the protocol, the threat model, the design and the roadmap | `PROTOCOL.md` is **normative**; the rest is explanatory |
+| [`audits/`](audits) | point-in-time security reviews and their findings | records what was reviewed, at which commit |
 
 `guides/INSTALL.md` is the shared first step for every guide: the editable
 install, the node URL and the `--network` rule. Start there if `sccp` is not on
@@ -52,7 +53,7 @@ running; none of them assumes it already is.
 | Page | What it covers |
 | --- | --- |
 | [`RUN_A_DEVNET.md`](setup/RUN_A_DEVNET.md) | a complete devnet from source: install, chain, node, web, wallet, miner |
-| [`RUN_A_TESTNET_MINER.md`](setup/RUN_A_TESTNET_MINER.md) | relay and engine miner: register, availability, proofs |
+| [`RUN_A_TESTNET_MINER.md`](setup/RUN_A_TESTNET_MINER.md) | relay, engine miner and the independent clock witness: register, availability, proofs |
 | [`TESTNET_DEPLOYMENT.md`](setup/TESTNET_DEPLOYMENT.md) | what the merge-to-deploy workflow does, and the monthly cost |
 | [`GCP_RESOURCE_SETUP.md`](setup/GCP_RESOURCE_SETUP.md) | project, VM, firewall, deploy user and workflow wiring |
 | [`EXPLORER_DEPLOYMENT.md`](setup/EXPLORER_DEPLOYMENT.md) | publish the app and landing page: proxies, TLS, rollback |
@@ -73,7 +74,7 @@ what to do now, what to do afterwards, and how to prove the fix.
 | [`INCIDENT_RESPONSE.md`](operations/INCIDENT_RESPONSE.md) | any incident: roles, order of operations, comms, postmortem |
 | [`RUNBOOK.md`](operations/RUNBOOK.md) | health checks, traffic, restarts, faucet, stuck chain, reorgs |
 | [`PRIMARY_DOWN.md`](operations/PRIMARY_DOWN.md) | nothing answers |
-| [`CHAIN_STALLED.md`](operations/CHAIN_STALLED.md) | the API answers and the height does not move |
+| [`CHAIN_STALLED.md`](operations/CHAIN_STALLED.md) | the API answers but no proof settles, though height may creep on heartbeat blocks |
 | [`DATA_LOSS.md`](operations/DATA_LOSS.md) | a volume, a database, a key, or the disk |
 | [`TLS_AND_DNS.md`](operations/TLS_AND_DNS.md) | certificates, ACME, records, port 80 |
 | [`DEPLOY_FAILURES.md`](operations/DEPLOY_FAILURES.md) | a red deploy, or a green one that changed nothing |
@@ -90,6 +91,12 @@ what to do now, what to do afterwards, and how to prove the fix.
 | [`BIG_PICTURE.md`](design/BIG_PICTURE.md) | wallet, variant assets, DEX and the ETH bridge, and what remains |
 | [`THREAT_MODEL.md`](design/THREAT_MODEL.md) | assets, adversaries, each mitigation and its residual risk |
 | [`IMPLEMENTATION_PLAN.md`](design/IMPLEMENTATION_PLAN.md) | prioritized next steps, acceptance criteria, working agreements |
+
+## Audits
+
+| Page | What it covers |
+| --- | --- |
+| [`DEEPSEEK_AUDIT_11_28_26.md`](audits/DEEPSEEK_AUDIT_11_28_26.md) | pre-mainnet review of the consensus, bridge and CLI paths at `1f143a7` |
 
 ## Writing a page
 

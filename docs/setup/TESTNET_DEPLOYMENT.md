@@ -1,4 +1,4 @@
-# Deploying the four-miner testnet
+# Deploying the six-miner testnet
 
 Every merge to `main` runs
 [`deploy-testnet-miners.yml`](../../.github/workflows/deploy-testnet-miners.yml):
@@ -123,14 +123,28 @@ The deployment is deliberately destructive: `down -v` deletes the chain and
 relay state before every deploy. That is what lets the deterministic bootstrap
 start at height 0. Do not point this workflow at a chain whose history matters.
 
+## Match window and registration lifetime
+
+The bootstrap registers the four fixed miners and the three witnesses once, for
+`registration_epochs` (20 testnet epochs: five blocks each at a 30-second target,
+so roughly 50 minutes). The two role seats register when the traffic fleet starts
+them, and re-register only when it starts them again. Nothing renews a fixed
+seat's or a witness's registration while it stays up, so a deploy has a finite
+match window: after it the bootstrap registrations have lapsed, `/v1/status`
+reports `witnesses: 0`, and the relay opens no rounds. The node API and the drip
+still run, so height keeps advancing on one-transaction heartbeat blocks, but no
+game or proof can settle. `down -v` plus a fresh bootstrap is the supported reset,
+and is the only way to restore an expired witness registration.
+
 ## Monthly cost estimate
 
 The stack is six miners (four fixed plus two role seats: a deliberately slow one
-and a GNU Chess one), three clock witnesses, one node, one relay and the traffic
-generator, all small single-threaded processes. The existing 2 vCPU / 8 GB VM
-runs them at 0.5 s polling with 5 000 nodes per move; the witnesses are cheap
-tens of megabytes each. A 4 vCPU / 8 GB VM leaves more headroom, and is only
-worth paying for if 0.1 s miner responsiveness is a product requirement.
+and a GNU Chess one), three clock witnesses, one node, one relay, the one-shot
+bootstrap and seed jobs, and two traffic generators, all small single-threaded
+processes. The existing 2 vCPU / 8 GB VM runs them at 0.5 s polling with 5 000
+nodes per move; the witnesses are cheap tens of megabytes each. A 4 vCPU / 8 GB
+VM leaves more headroom, and is only worth paying for if 0.1 s miner
+responsiveness is a product requirement.
 
 | Line item | Assumption | Monthly estimate |
 | --- | --- | ---: |
@@ -153,8 +167,13 @@ What is not included: a public RPC/load balancer, DDoS protection, a managed
 database, or long-term log storage. The node uses one SQLite file and the relay a
 JSON store, so there is nothing else to run at this scale.
 
-The estimate assumes the chain is reset on each deploy and therefore only
-produces the three games the bootstrap epoch allows. A continuously running
-public testnet needs a miner availability/reveal loop and a larger game quota;
-budget another 2 vCPU per additional pair of miners if you keep the one-core per
-miner assumption.
+The line items assume the VM runs continuously between deploys; they do not imply
+that matches run continuously. During the roughly 50-minute registration window
+the four fixed miners commit and reveal availability every epoch, the traffic
+generator keeps ordinary wallets and the two role seats active, and the drip
+keeps a transfer in the pool. Afterwards the node and transfer traffic remain
+alive, advancing height on heartbeat blocks, but no round opens until the next
+reset. Each deploy also resets the chain,
+so block history never grows past what the storage line assumes. Budget another
+2 vCPU per additional pair of miners if you keep the one-core per miner
+assumption.

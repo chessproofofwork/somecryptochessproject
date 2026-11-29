@@ -15,13 +15,14 @@ There are three ways to see a miner run:
 
 > **Status.** Relay play, engine mining, win-proof construction, faucet funding
 > and on-chain proof settlement work today. [`deploy/README.md`](../../deploy/README.md)
-> runs the whole loop with two standard and two Chess960 Stockfish miners, and
-> [`RUNBOOK.md`](../operations/RUNBOOK.md) covers operating it. Use `sccp devnet up` for the
-> fast in-process demo, and the relay flow below for a miner you run yourself.
+> runs the whole loop with four fixed Stockfish seats plus two traffic-owned role
+> seats, and [`RUNBOOK.md`](../operations/RUNBOOK.md) covers operating it. Use
+> `sccp devnet up` for the fast in-process demo, and the relay flow below for a
+> miner you run yourself.
 >
 > The current public node is at
 > `http://app.proofofchess.com:8645`. Its relay is exposed on
-> `8646`, but the deployed two-miner stack is a demonstration, not a shared
+> `8646`, but the deployed six-miner stack is a demonstration, not a shared
 > mining pool; run your own relay while developing a miner.
 
 ---
@@ -105,7 +106,9 @@ has the exact heights and why a game costs five blocks.
 
 ## 4. Run a relay and miners (works today)
 
-This is the same wiring as `docker compose up`, without Docker.
+This is the same fixed-seat wiring as `docker compose up`, without Docker; the
+Compose traffic container adds the two role seats separately (see
+[`deploy/README.md`](../../deploy/README.md)).
 
 ### 4.1 Create a local stack
 
@@ -115,27 +118,35 @@ python deploy/init_testnet_stack.py --out ./stack
 
 ```text
 stack for testnet in stack
-  miner-1: sccpt1qrvwy92...
-  miner-2: sccpt1qrrx3yp3...
+  miner-1: sccpt1q87tje7...
+  miner-2: sccpt1q9l8ptm...
+  miner-3: sccpt1q8samj3...
+  miner-4: sccpt1qychc3g...
+  witness-1: sccpt1qxhs30d...
+  witness-2: sccpt1qxd9tmj...
+  witness-3: sccpt1qyhm6zx...
 ```
 
 It writes:
 
 | Path | Contents |
 | --- | --- |
-| `stack/keys/miner-1..2.key` | Two encrypted keyfiles, derived from fixed, published seeds. |
+| `stack/keys/miner-1..4.key` | Four encrypted keyfiles, derived from fixed, published seeds: two standard-chess seats and two Chess960 seats. |
+| `stack/keys/witness-1..3.key` and `.pub` | Three clock-witness keyfiles. Witness 1 is the relay's own signing key; witnesses 2 and 3 are independent auditors. The `.pub` file holds the hybrid public key that miners and other witnesses verify against. |
+| `stack/keys/miner-1..4.nonce` | The availability secret each miner uses to commit and reveal for itself every epoch. |
 | `stack/passphrase` | The published stack passphrase, mode `0600`. |
-| `stack/stack.json` | Addresses, keyfile paths and availability nonce secrets. |
+| `stack/stack.json` | Addresses, keyfile paths, witness public-key paths, endpoints and availability nonce secrets. |
 
 These keys and that passphrase are **public on purpose**. Testnet coins have no
 value. Never reuse them on another network.
 
-Two roster entries of the same variant are the minimum for a match. The bootstrap
-rewrites `stack/relay.json` after it has funded/registered all four miners for
-their variants, registered the three clock witnesses and opened a matchable
-epoch; on a node that is already bootstrapped it leaves the existing file alone
-(a second build has different beacons, so overwriting it would point the relay at
-a chain that does not exist).
+Two roster entries of the same variant are the minimum for a match, so the two
+standard seats pair with each other and the two Chess960 seats pair with each
+other. The bootstrap writes `stack/relay.json` after it has funded/registered all
+four fixed miners for their variants, registered the three clock witnesses and
+opened a matchable epoch; on a node that is already bootstrapped it leaves the
+existing file alone (a second build has different beacons, so overwriting it
+would point the relay at a chain that does not exist).
 
 A fresh testnet has no proofs to mine, so start a local node and run the
 deterministic bootstrap once:
@@ -150,8 +161,10 @@ python deploy/bootstrap_testnet_stack.py \
 
 The bootstrap writes 19 blocks (`height 19`) and `stack/relay.json` for epoch 3.
 It funds each miner with 100 test coins, registers a 10-coin bond and commits
-availability for three games. `--dry-run` builds the same chain in memory without
-touching the node.
+availability for three games. It also funds the three clock witnesses, registers
+each with its 1-coin bond, and records their endpoints in `relay.json`; witness 1
+is the relay's own signing identity and witnesses 2 and 3 are the independent
+auditors. `--dry-run` builds the same chain in memory without touching the node.
 
 ### 4.2 Start the relay
 
@@ -161,38 +174,42 @@ sccp matchmaker run \
     --config ./stack/relay.json \
     --store ./stack/relay-state.json \
     --node http://127.0.0.1:8645 \
+    --witness-key ./stack/keys/witness-1.key \
     --host 127.0.0.1 \
     --port 8646
 ```
 
 ```text
-matchmaker on 127.0.0.1:8646 for testnet epoch 3 (1 matches, round 0, witness none)
+matchmaker on 127.0.0.1:8646 for testnet epoch 3 (2 matches, round 0, witness sccpt1qxhs30d...)
 ```
 
 - `--store` persists sessions and reputation across a relay restart.
 - `--node URL` makes the relay follow the chain. `relay.json` pins epoch 3, and
   once the chain opens epoch 4 the relay swaps in that epoch's beacon and roster
-  (`relay moved to epoch 4 with 2 matchable miner(s)`), so matches keep
+  (`relay moved to epoch 4 with 4 matchable miner(s)`), so matches keep
   referencing an epoch whose proofs the node still accepts. `--node-poll-seconds`
   sets how often (default 2 s) the relay asks for the tip height. Without
   `--node` the relay stays on the epoch in the config file.
-- `--round-seconds 900` makes the relay open the next round every 15 minutes.
-  Without it, only the round named in `relay.json` (or `--round N`) is opened.
+- `relay.json` opens a fresh round every 60 seconds. `--round-seconds 900`
+  overrides that interval (15 minutes); without a configured interval only the
+  round named in `relay.json` (or `--round N`) is opened.
 - The relay also refuses to open a round while the epoch's clock witnesses are
-  below `clock_witness_quorum` (3 on testnet): it reads `witnesses` from
+  below `clock_witness_quorum` (1 on testnet, 3 on mainnet): it reads `witnesses` from
   `GET /v1/status` on every `--node` poll, and a match played short of the
   quorum could never settle a flag on chain. `sccp node status` shows the same
-  number, and `sccp witness run` shows a witness going live. Pairing resumes on
-  its own when coverage returns; `--allow-unwitnessed-rounds` turns the gate off
-  (devnet only, where no witness service runs).
-- `--witness-key ./stack/keys/relay.key` signs the clock receipts. Create that
-  keyfile first with `sccp wallet new --network testnet --out stack/keys/relay.key`
-  and answer the passphrase prompt (or pass the same `--passphrase-file` when
-  starting the relay); without a witness, receipts carry no signatures and cannot
-  settle a timeout on chain. A claim only settles against a witness that is
-  registered and bonded on chain; creating the keyfile is step one, and
-  registering it as a clock witness is a separate `register_witness` transaction
-  (PROTOCOL section 10.2) that this CLI does not expose yet.
+  number, and `sccp witness run` shows an independent witness going live. Pairing
+  resumes on its own when coverage returns while the bootstrap registrations still
+  cover the epoch; after `registration_epochs` no round opens until the stack is
+  reset (section 5.1). `--allow-unwitnessed-rounds` turns the gate off (devnet
+  only, where no witness service runs).
+- `--witness-key ./stack/keys/witness-1.key` signs the clock receipts with the
+  stack's first witness. Pass the same `--passphrase-file ./stack/passphrase` if
+  you do not want the prompt. Without a witness key, receipts carry no signatures
+  and cannot settle a timeout on chain. A claim only settles against a witness
+  that is registered and bonded on chain; the bootstrap registered witness 1, so
+  the stack is ready. A witness you create yourself needs a separate
+  `register_witness` transaction (PROTOCOL section 10.2), which the CLI does not
+  expose yet.
 
 Leave the relay running.
 
@@ -209,7 +226,8 @@ sccp --passphrase-file ./stack/passphrase miner run \
     --engine-path ./bin/stockfish-macos-universal \
     --nodes-per-move 5000 \
     --relay http://127.0.0.1:8646 \
-    --node http://127.0.0.1:8645
+    --node http://127.0.0.1:8645 \
+    --relay-witness-key-file ./stack/keys/witness-1.pub
 ```
 
 The first line names the identity and the engine fingerprint:
@@ -218,10 +236,15 @@ The first line names the identity and the engine fingerprint:
 miner sccpt1q87tje79rytrvlasq2g4g86c09yzalk3g4hlepzkz7p95hdlemdxgwqrd9g on testnet polling http://127.0.0.1:8646 with 8eed61129d1493c5...
 ```
 
-Start `miner-2` the same way. A match needs both seats, so a lone miner joins and
-waits; two miners that the beacon paired play. Use the same `--engine-path` the
-bootstrap registered, otherwise the relay refuses the certificate. Progress
-looks like this:
+Start `miner-2` the same way with its own keyfile and nonce. `miner-3` and
+`miner-4` play the Chess960 pair and also need `--variant token-0960`; the two
+standard seats and the two Chess960 seats meet only inside their own variant, so
+these four seats produce two matches per round. The Compose stack's two standard
+role seats join the pool once they are matchable, so a fully seated hosted round
+opens a second standard game as well. A match needs both seats, so a lone
+miner joins and waits; two miners that the beacon paired play. Use the same
+`--engine-path` the bootstrap registered, otherwise the relay refuses the
+certificate. Progress looks like this:
 
 ```text
 stopped after 30 polls (6.22s): 1 joins, 32 moves, 0 results, 0 proofs, 0 timeout claims (0 submitted), 0 resignations
@@ -235,11 +258,12 @@ in the next block. A draw produces no proof.
 without any further help from the bootstrap. Availability is committed two
 epochs ahead and revealed one epoch ahead, so a miner that never commits
 availability is dropped from the roster and its epoch stops being matchable --
-which is how a small testnet used to freeze once the bootstrap's own reveals ran
-out. With the secret, the miner submits its own `availability` and `reveal`
-transactions each epoch (the JSON summary lists them under `pipeline`) and the
-chain keeps finding proofs. It needs `--node`; without one the flags are ignored
-with a warning. `deploy/init_testnet_stack.py` writes `<name>.nonce` next to each
+a small testnet can keep producing heartbeat blocks while no game can be paired
+once the bootstrap's own reveals run out. With the secret, the miner submits its
+own `availability` and `reveal` transactions each epoch (the JSON summary lists
+them under `pipeline`) and the chain keeps finding proofs. It needs `--node`;
+without one the flags are ignored with a warning.
+`deploy/init_testnet_stack.py` writes `<name>.nonce` next to each
 keyfile and `stack.json` records the same value, so
 `--nonce-secret-file ./stack/keys/miner-2.nonce` is enough for the second miner.
 
@@ -415,6 +439,70 @@ The `engine` value is a printable label recorded in the certificate; the real
 fingerprint of your binary is what `miner run` prints. Using the printed value
 keeps the two consistent.
 
+### 4.6 Run an independent clock witness
+
+The relay signs the receipts it issues when started with `--witness-key`, but it
+is still a single process: if it is down, or its own bundle is unavailable, a
+miner has no evidence to settle a flag. `sccp witness run` is the second pair of
+eyes. It polls the relay read-only, re-runs the protocol's clock arithmetic,
+co-signs every receipt and the flag checkpoint, and serves its own copy of the
+bundle on `GET /v1/matches/{id}/receipts`.
+
+The stack already has two independent witnesses registered on chain
+(`witness-2` and `witness-3`). Start one beside the relay:
+
+```bash
+sccp --passphrase-file ./stack/passphrase witness run \
+    --network testnet \
+    --key ./stack/keys/witness-2.key \
+    --relay http://127.0.0.1:8646 \
+    --node http://127.0.0.1:8645 \
+    --relay-witness-key-file ./stack/keys/witness-1.pub \
+    --host 127.0.0.1 \
+    --port 8647
+```
+
+```text
+witness sccpt1qxd9tmj... on testnet watching http://127.0.0.1:8646 (1 trusted key(s), quorum 1)
+signed receipts for <match-id>
+```
+
+- `--relay-witness-key-file` names the keys whose signatures the witness checks
+  before adding its own. Here it is the relay's witness key, `witness-1.pub`.
+  Without it the witness still signs what it sees, but it cannot distinguish a
+  correctly signed relay receipt from an unsigned one.
+- `--node` teaches the witness the node's custom-token registry, which it needs
+  to verify Chess960 clocks. Without it only the built-in variants are known.
+- `--host` and `--port` choose where its bundle is served (default
+  `127.0.0.1:8647`); `--poll-seconds` sets the relay poll interval.
+- It writes nothing to the chain. The bootstrap already registered this key with
+  a 1-coin bond; a witness you create yourself needs its own `register_witness`
+  transaction, which the CLI does not expose yet.
+
+Point the miners at it as a fallback. Each `--witness-url` is tried when the
+relay does not produce a complete bundle, and the matching key must also be
+trusted so the claim can verify the signature:
+
+```bash
+sccp --passphrase-file ./stack/passphrase miner run \
+    --network testnet \
+    --key ./stack/keys/miner-1.key \
+    --nonce-secret-file ./stack/keys/miner-1.nonce \
+    --engine-profile stockfish-19 \
+    --engine-path ./bin/stockfish-macos-universal \
+    --relay http://127.0.0.1:8646 \
+    --node http://127.0.0.1:8645 \
+    --relay-witness-key-file ./stack/keys/witness-1.pub \
+    --relay-witness-key-file ./stack/keys/witness-2.pub \
+    --witness-url http://127.0.0.1:8647
+```
+
+On mainnet, `clock_witness_quorum` is 3 rather than 1, so one fallback is not
+enough: run all three witnesses and pass every key. See
+[`deploy/README.md`](../../deploy/README.md#clocks-and-witnesses) for the Compose
+wiring and [`PROTOCOL.md`](../design/PROTOCOL.md#104-bonded-timeout-settlement)
+for the exact claim rules.
+
 ---
 
 ## 5. Put the miner on chain
@@ -457,7 +545,10 @@ txid: 1c9d...
   section 10.2), but this CLI has no commands for them yet, so treat the bond as
   locked for the life of the deployment.
 
-Registration is valid for `registration_epochs` (10 on testnet, 30 on mainnet).
+Registration is valid for `registration_epochs` (20 on testnet, 30 on mainnet).
+Re-run the command in section 5.1 before it lapses: the ledger accepts another
+`register` from the same key for the same variant, and it locks another bond
+(the earlier bond stays bonded). A running `miner run` does not renew itself.
 The transaction must be included in a block before the ledger changes; the CLI
 gets as far as the node's mempool (`PROTOCOL.md` section 10).
 
@@ -595,7 +686,7 @@ ok: N blocks replay to height N-1 (tip...)
 | `error: engine profile 'stockfish-19' needs an explicit binary; pass an engine path or run scripts/fetch_engine.py` | A real profile was selected without `--engine-path`. | Fetch a pinned build and pass its path, or use `--engine-profile mock`. |
 | `error: cannot start engine ...` | The binary is missing, not executable, or not a UCI engine. | Check the path and permissions; run it by hand once. |
 | `error: relay unavailable: cannot reach ...` | The relay is not listening at `--relay`. | Start `sccp matchmaker run` and check the URL/port. |
-| `error: --relay-witness-key '...' is not valid hex` | The witness key is not a hex public key. | Pass the 64-character hex `public_key` from `wallet address --json`. |
+| `error: --relay-witness-key '...' is not valid hex` | The witness key is not a hex public key. | Pass the hybrid `public_key` from `wallet address --json`, or use `--relay-witness-key-file` with the witness's `.pub` file. |
 | `error: --poll-seconds must be positive` | `--poll-seconds 0` or negative. | Use a positive number. |
 | `error: --iterations cannot be negative` | Negative poll count. | Use `0` (forever) or a positive count. |
 | `error: keyfile belongs to network '...', but --network '...' was requested` | Keyfile and relay/network disagree. | Use a keyfile for the relay's network. |
@@ -631,7 +722,7 @@ usage.
   the keyfile passphrase in a mode-0600 file or the environment, as described in
   [`OPEN_A_WALLET.md`](../guides/OPEN_A_WALLET.md).
 - **Watch maturity.** Mining rewards are `immature` until `coinbase_maturity`
-  blocks pass (20 on testnet, 100 on mainnet); they cannot pay a bond before
+  blocks pass (40 on testnet, 100 on mainnet); they cannot pay a bond before
   then.
 
 ---
