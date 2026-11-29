@@ -381,7 +381,7 @@ responsibility rather than a construction phase.
 │   ├── chain/                    # tx, blocks, state, mempool, fork choice,
 │   │                             # storage, difficulty, timeouts, genesis
 │   ├── node/                     # FastAPI app, gossip, services, faucet,
-│   │                             # proof settler
+│   │                             # proof settler (routes in node/api/)
 │   ├── miner/                    # matchmaker/relay, block builder, engine miner
 │   ├── witness/                  # clock witness: observe, audit, co-sign
 │   ├── bridge/                   # ETH↔ZQWX HTLC orders and configuration
@@ -390,7 +390,10 @@ responsibility rather than a construction phase.
 │   ├── token_notes.py            # local token review notes
 │   ├── transport.py              # synchronous ASGI transport for httpx
 │   ├── devnet.py                 # in-process local network
-│   └── cli.py                    # Typer CLI
+│   └── cli/                      # Typer CLI, one module per sub-app:
+│                                 # wallet, node, token, miner, chain, dex,
+│                                 # bridge, verify, matchmaker, witness,
+│                                 # devnet, faucet, plus _apps/_support
 ├── src/landing/                  # static, no-JS overview served at the apex
 │   ├── index.html
 │   ├── styles.css
@@ -403,7 +406,9 @@ responsibility rather than a construction phase.
 │                                 # certificates, proofs, verifier, hash vectors
 └── tests/
     ├── unit/                     # per-module tests, including test_api.py,
-    │                             # test_gossip.py, test_sync.py, test_miner_loop.py
+    │                             # test_gossip.py, test_sync.py, test_miner_loop.py;
+    │                             # the CLI tests live in unit/cli/, one module
+    │                             # per sub-app
     ├── property/                 # hypothesis
     ├── integration/              # Stockfish smoke test (-m engine)
     ├── e2e/                      # loopback network plus restart/partition/reorg drills

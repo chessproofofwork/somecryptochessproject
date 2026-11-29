@@ -142,7 +142,7 @@ def _active_witnesses(state: State, epoch: int) -> dict[str, str]:
     }
 
 
-def validate_claim(state: State, tx: Transaction, height: int) -> TimeoutClaimRecord:
+def validate_claim(state: State, tx: Transaction, height: int) -> TimeoutClaimRecord:  # noqa: C901  complexity 24
     """Validate a ``timeout_claim`` and return the record it would create."""
     params = state.params
     claim = parse_claim(tx)

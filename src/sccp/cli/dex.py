@@ -1,0 +1,693 @@
+"""``sccp dex`` commands: pools, liquidity and swaps."""
+
+from __future__ import annotations
+
+import secrets
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Annotated
+
+import typer
+
+from sccp.chain import dex
+from sccp.config import (
+    DEFAULT_TIME_CONTROL_DELAY_MS,
+    DEFAULT_TIME_CONTROL_INCREMENT_MS,
+    DEFAULT_TIME_CONTROL_INITIAL_MS,
+    coins_to_units,
+    derive_token_asset_id,
+    token_variant_name,
+)
+from sccp.crypto.wallet import Wallet
+from sccp.protocol.clocks import time_control_from_tag, time_control_tag
+from sccp.protocol.models import TimeControl, Transaction
+from sccp.wallet.service import WalletService
+
+from ._apps import dex_app
+from ._node_client import (
+    _account_source,
+    _asset_id,
+    _node_document,
+    _report_transaction,
+    _transaction_summary,
+)
+from ._support import (
+    DEFAULT_NODE_URL,
+    _coins,
+    _document_int,
+    _echo_json,
+    _fail,
+    _options,
+    _resolve_network,
+    _run,
+    _submit_transaction,
+    _wallet_for,
+)
+
+
+def _pool_document(node: str | None, pool_id: str) -> Mapping[str, object]:
+    """Fetch one pool and check it names reserves this CLI can read."""
+    document = _node_document(node, f"/v1/pools/{pool_id}")
+    for key in ("reserve_a", "reserve_b", "total_shares", "fee_bps"):
+        _document_int(document, key)
+    return document
+
+
+@dex_app.command("tokens")
+def dex_tokens(
+    ctx: typer.Context,
+    node: Annotated[str | None, typer.Option("--node", help="Node that serves the tokens.")] = None,
+) -> None:
+    """List every variant token registered on the node's chain."""
+    document = _node_document(node, "/v1/tokens")
+    if _options(ctx).json_output:
+        _echo_json(document)
+        return
+    rows = document.get("tokens")
+    if not isinstance(rows, list) or not rows:
+        typer.echo("no registered tokens on this chain")
+        return
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        maximum = row.get("max_supply")
+        cap = f" cap {maximum} coins" if maximum is not None else " uncapped"
+        ticket = row.get("ticket")
+        identity = f"ticket {ticket} " if isinstance(ticket, str) else ""
+        internal = row.get("name")
+        label = row.get("display_name") or internal
+        variant = f" [{internal}]" if internal is not None and internal != label else ""
+        typer.echo(
+            f"{label}{variant} ({row.get('symbol')}) {identity}{row.get('ruleset')} "
+            f"asset {row.get('asset')}{cap}"
+        )
+        typer.echo(
+            f"  minted {row.get('minted')} of initial {row.get('initial_supply')}, "
+            f"subsidy {row.get('subsidy')} base units every win, "
+            f"{row.get('decimals')} decimals"
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class _TokenRegistration:
+    """Everything one registration commits the chain to.
+
+    The options are resolved into this once, then handed both to the wallet
+    service and to the ``--json`` document, so the transaction and the printed
+    receipt cannot disagree about a field.
+    """
+
+    ticket: str
+    variant: str
+    ruleset: str
+    symbol: str
+    display_name: str
+    subsidy: int
+    initial_supply: int
+    decimals: int
+    halving_interval: int | None
+    max_supply: int | None
+    min_plies: int | None
+    max_games_per_block: int
+    start_fen: str | None
+    opening_book: str | None
+    openings: tuple[str, ...]
+    control: TimeControl
+    fee: int | None
+
+
+def _registration_clock(
+    time_control: str | None,
+    initial_ms: int | None,
+    increment_ms: int | None,
+    delay_ms: int | None,
+) -> TimeControl:
+    """The clock a token pins, from a PGN tag or the three raw millisecond flags."""
+    if time_control is not None:
+        if any(value is not None for value in (initial_ms, increment_ms, delay_ms)):
+            _fail(
+                "--time-control cannot be combined with --time-control-initial-ms, "
+                "--time-control-increment-ms or --time-control-delay-ms",
+                code=2,
+            )
+        return _run(lambda: time_control_from_tag(time_control))
+    return _run(
+        lambda: TimeControl(
+            initial_ms=DEFAULT_TIME_CONTROL_INITIAL_MS if initial_ms is None else initial_ms,
+            increment_ms=(
+                DEFAULT_TIME_CONTROL_INCREMENT_MS if increment_ms is None else increment_ms
+            ),
+            delay_ms=DEFAULT_TIME_CONTROL_DELAY_MS if delay_ms is None else delay_ms,
+        )
+    )
+
+
+def _register_token_transaction(
+    service: WalletService, wallet: Wallet, registration: _TokenRegistration
+) -> Transaction:
+    """Build and sign the registration on the node's account, without submitting it."""
+    return _run(
+        lambda: service.build_register_token(
+            wallet.signer,
+            ticket=registration.ticket,
+            ruleset=registration.ruleset,
+            symbol=registration.symbol,
+            display_name=registration.display_name,
+            subsidy=registration.subsidy,
+            initial_supply=registration.initial_supply,
+            decimals=registration.decimals,
+            halving_interval=registration.halving_interval,
+            max_supply=registration.max_supply,
+            min_plies=registration.min_plies,
+            max_games_per_block=registration.max_games_per_block,
+            start_fen=registration.start_fen,
+            opening_book=registration.opening_book,
+            openings=registration.openings,
+            time_control_initial_ms=registration.control.initial_ms,
+            time_control_increment_ms=registration.control.increment_ms,
+            time_control_delay_ms=registration.control.delay_ms,
+            time_control_first_moves=registration.control.first_period_moves,
+            time_control_periods=tuple(registration.control.periods),
+            fee=registration.fee,
+        )
+    )
+
+
+def _registration_payload(
+    registration: _TokenRegistration, tx: Transaction, receipt: Mapping[str, object]
+) -> dict[str, object]:
+    """The document ``--json`` prints; the plain-text lines read the same fields."""
+    control: dict[str, object] = {
+        "initial_ms": registration.control.initial_ms,
+        "increment_ms": registration.control.increment_ms,
+    }
+    if registration.control.delay_ms:
+        control["delay_ms"] = registration.control.delay_ms
+    payload: dict[str, object] = {
+        **_transaction_summary(tx, receipt),
+        "ticket": registration.ticket,
+        "variant": registration.variant,
+        "asset": derive_token_asset_id(
+            registration.ticket, registration.decimals, registration.ruleset
+        ),
+        "name": registration.display_name,
+        "symbol": registration.symbol,
+        "ruleset": registration.ruleset,
+        "initial_supply": registration.initial_supply,
+        "subsidy": registration.subsidy,
+        "time_control": control,
+    }
+    if "start_fen" in tx.payload:
+        payload["start_fen"] = tx.payload["start_fen"]
+    return payload
+
+
+@dex_app.command("register-token")
+def dex_register_token(
+    ctx: typer.Context,
+    key: Annotated[Path, typer.Option("--key", help="Keyfile that registers and funds the token.")],
+    name: Annotated[
+        str,
+        typer.Option(
+            "--name",
+            help="Display name, e.g. 'Gold Coin'. Another token may use the same name.",
+        ),
+    ],
+    ticker: Annotated[
+        str,
+        typer.Option(
+            "--ticker",
+            help="Printable ticker, e.g. GOLD. It is display metadata and may be reused.",
+        ),
+    ],
+    ruleset: Annotated[
+        str,
+        typer.Option(
+            "--ruleset",
+            help=(
+                "Ruleset that settles the token's games: standard, chess960 or any "
+                "python-chess variant (antichess, atomic, crazyhouse, giveaway, "
+                "horde, kingofthehill, racingkings, suicide, threecheck)."
+            ),
+        ),
+    ],
+    ticket: Annotated[
+        str | None,
+        typer.Option(
+            "--ticket",
+            help=(
+                "Unique registration serial: 16 lowercase hex characters "
+                "(recommended) or a short four-digit id. Omit to generate one. "
+                "It salts the token id and derives the internal variant name; "
+                "it is not the ticker."
+            ),
+        ),
+    ] = None,
+    subsidy: Annotated[int, typer.Option("--subsidy", help="Reward per win, in whole coins.")] = 10,
+    initial_supply: Annotated[
+        int,
+        typer.Option(
+            "--initial-supply", help="Coins minted to the registering key, in whole coins."
+        ),
+    ] = 0,
+    max_supply: Annotated[
+        int | None,
+        typer.Option("--max-supply", help="Lifetime coin cap; requires --halving-interval."),
+    ] = None,
+    halving_interval: Annotated[
+        int | None,
+        typer.Option("--halving-interval", help="Blocks between subsidy halvings."),
+    ] = None,
+    min_plies: Annotated[
+        int | None,
+        typer.Option("--min-plies", help="Minimum game length (default: the network's)."),
+    ] = None,
+    max_games_per_block: Annotated[
+        int,
+        typer.Option("--max-games-per-block", help="Games this token rewards in one block."),
+    ] = 1,
+    start_fen: Annotated[
+        str | None,
+        typer.Option(
+            "--start-fen",
+            help=(
+                "Pin the position every game starts from, in FEN. The halfmove and "
+                "fullmove counters are canonicalised away. Omit to use the ruleset's "
+                "own start or the beacon-selected Chess960 position."
+            ),
+        ),
+    ] = None,
+    opening_book: Annotated[
+        str | None,
+        typer.Option(
+            "--opening-book",
+            help=(
+                "Opening-book version recorded for the token (default: the network's, "
+                "or 'none' for a start FEN with no token lines)."
+            ),
+        ),
+    ] = None,
+    openings: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--opening",
+            help=(
+                "A token-specific opening line in SAN or UCI, e.g. 'e4 e5 Nf3' "
+                "(at most 40 plies), replayed from --start-fen when one is pinned. "
+                "Repeat for several lines; the beacon selects one per match."
+            ),
+        ),
+    ] = None,
+    decimals: Annotated[
+        int, typer.Option("--decimals", help="Decimal places, fixed at registration.")
+    ] = 8,
+    time_control: Annotated[
+        str | None,
+        typer.Option(
+            "--time-control",
+            help=(
+                "PGN clock tag in whole seconds: '600+0' sudden death, '600+5' "
+                "increment, or '600+5d' delay. Cannot be combined with the raw "
+                "millisecond flags."
+            ),
+        ),
+    ] = None,
+    time_control_initial_ms: Annotated[
+        int | None,
+        typer.Option(
+            "--time-control-initial-ms",
+            help=f"Starting clock, in milliseconds (default: {DEFAULT_TIME_CONTROL_INITIAL_MS}).",
+        ),
+    ] = None,
+    time_control_increment_ms: Annotated[
+        int | None,
+        typer.Option(
+            "--time-control-increment-ms",
+            help=(
+                "Fischer increment added after every move, in milliseconds "
+                f"(default: {DEFAULT_TIME_CONTROL_INCREMENT_MS})."
+            ),
+        ),
+    ] = None,
+    time_control_delay_ms: Annotated[
+        int | None,
+        typer.Option(
+            "--time-control-delay-ms",
+            help=(
+                "Per-move delay that does not count down, in milliseconds "
+                f"(default: {DEFAULT_TIME_CONTROL_DELAY_MS}). Cannot be combined "
+                "with an increment."
+            ),
+        ),
+    ] = None,
+    fee: Annotated[int | None, typer.Option("--fee", help="Fee in base units.")] = None,
+    node: Annotated[
+        str | None, typer.Option("--node", help="Node that receives the transaction.")
+    ] = None,
+    network: Annotated[str | None, typer.Option("--network", help="Require this network.")] = None,
+) -> None:
+    """Register a token under a unique ticket; immutable once mined."""
+    if initial_supply < 0:
+        _fail("--initial-supply cannot be negative", code=2)
+    if subsidy <= 0:
+        _fail("--subsidy must be positive", code=2)
+    if ticket is None:
+        ticket = secrets.token_hex(8)
+    control = _registration_clock(
+        time_control, time_control_initial_ms, time_control_increment_ms, time_control_delay_ms
+    )
+    registration = _TokenRegistration(
+        ticket=ticket,
+        variant=_run(lambda: token_variant_name(ticket)),
+        ruleset=ruleset,
+        symbol=ticker,
+        display_name=name,
+        subsidy=coins_to_units(subsidy, decimals=decimals),
+        initial_supply=coins_to_units(initial_supply, decimals=decimals),
+        decimals=decimals,
+        halving_interval=halving_interval,
+        max_supply=max_supply,
+        min_plies=min_plies,
+        max_games_per_block=max_games_per_block,
+        start_fen=start_fen,
+        opening_book=opening_book,
+        openings=tuple(openings or ()),
+        control=control,
+        fee=fee,
+    )
+    params = _resolve_network(ctx, network)
+    wallet = _wallet_for(ctx, key, network)
+    with _account_source(ctx, params, wallet.address, node) as accounts:
+        tx = _register_token_transaction(accounts.service, wallet, registration)
+    receipt = _submit_transaction(ctx, node or DEFAULT_NODE_URL, tx)
+    payload = _registration_payload(registration, tx, receipt)
+    if _options(ctx).json_output:
+        _echo_json(payload)
+        return
+    typer.echo(
+        f"registered token {registration.ticket} as {registration.display_name} "
+        f"({registration.symbol}), variant {registration.variant}, "
+        f"asset {payload['asset']}"
+    )
+    typer.echo(f"time control: {time_control_tag(registration.control)}")
+    typer.echo(f"txid: {payload['txid']}")
+
+
+@dex_app.command("pools")
+def dex_pools(
+    ctx: typer.Context,
+    node: Annotated[str | None, typer.Option("--node", help="Node that serves the pools.")] = None,
+) -> None:
+    """List every constant-product pool on the node's chain."""
+    document = _node_document(node, "/v1/pools")
+    if _options(ctx).json_output:
+        _echo_json(document)
+        return
+    rows = document.get("pools")
+    if not isinstance(rows, list) or not rows:
+        typer.echo("no pools on this chain")
+        return
+    for row in rows:
+        if not isinstance(row, Mapping):
+            continue
+        typer.echo(
+            f"{row.get('pool_id')} {row.get('asset_a') or 'ZQWX'}/"
+            f"{row.get('asset_b') or 'ZQWX'} reserves "
+            f"{row.get('reserve_a')}/{row.get('reserve_b')} "
+            f"shares {row.get('total_shares')}"
+        )
+
+
+@dex_app.command("pool")
+def dex_pool(
+    ctx: typer.Context,
+    pool_id: Annotated[str, typer.Option("--pool", help="Pool id to inspect.")],
+    node: Annotated[str | None, typer.Option("--node", help="Node that serves the pool.")] = None,
+) -> None:
+    """Show one pool's reserves, fee and LP share ledger."""
+    document = _pool_document(node, pool_id)
+    if _options(ctx).json_output:
+        _echo_json(document)
+        return
+    typer.echo(f"{pool_id} {document.get('asset_a') or 'ZQWX'}/{document.get('asset_b') or 'ZQWX'}")
+    typer.echo(
+        f"reserves {document['reserve_a']}/{document['reserve_b']} "
+        f"shares {document['total_shares']} fee {document['fee_bps']} bps"
+    )
+    shares = document.get("shares")
+    if isinstance(shares, Mapping):
+        for address, amount in shares.items():
+            typer.echo(f"  {address} {amount}")
+
+
+@dex_app.command("quote")
+def dex_quote(
+    ctx: typer.Context,
+    pool_id: Annotated[str, typer.Option("--pool", help="Pool id to quote.")],
+    amount_in: Annotated[int, typer.Option("--amount-in", help="Input amount, in whole coins.")],
+    asset_in: Annotated[
+        str | None,
+        typer.Option(
+            "--asset-in",
+            help=(
+                "Asset id, or a built-in variant name/symbol (omit for ZQWX); "
+                "registered tokens use their 64-character asset id."
+            ),
+        ),
+    ] = None,
+    slippage_bps: Annotated[
+        int,
+        typer.Option("--slippage-bps", help="Slippage used for the printed minimum."),
+    ] = 50,
+    node: Annotated[str | None, typer.Option("--node", help="Node that serves the pool.")] = None,
+) -> None:
+    """Quote a constant-product swap before signing it."""
+    if amount_in <= 0:
+        _fail("--amount-in must be positive", code=2)
+    if not 0 <= slippage_bps < 10_000:
+        _fail("--slippage-bps must be between 0 and 9999", code=2)
+    params = _resolve_network(ctx, None)
+    pool = _pool_document(node, pool_id)
+    resolved = _asset_id(params, asset_in)
+    left = pool.get("asset_a") or dex.NATIVE_ASSET
+    right = pool.get("asset_b") or dex.NATIVE_ASSET
+    if resolved not in (left, right):
+        _fail(f"pool {pool_id} does not trade {asset_in or 'ZQWX'}")
+    native_in = resolved == left
+    reserve_in = _document_int(pool, "reserve_a" if native_in else "reserve_b")
+    reserve_out = _document_int(pool, "reserve_b" if native_in else "reserve_a")
+    fee_bps = _document_int(pool, "fee_bps")
+    units_in = coins_to_units(amount_in)
+    units_out = dex.swap_output(reserve_in, reserve_out, units_in, fee_bps)
+    minimum = units_out * (10_000 - slippage_bps) // 10_000
+    if _options(ctx).json_output:
+        _echo_json(
+            {
+                "pool_id": pool_id,
+                "asset_in": resolved,
+                "amount_in": units_in,
+                "amount_out": units_out,
+                "min_amount_out": minimum,
+                "fee_bps": fee_bps,
+            }
+        )
+        return
+    typer.echo(f"in   {_coins(units_in)} at {asset_in or 'ZQWX'}")
+    typer.echo(f"out  {_coins(units_out)}")
+    typer.echo(f"min  {_coins(minimum)} ({slippage_bps / 100:.2f}% slippage)")
+
+
+@dex_app.command("create-pool")
+def dex_create_pool(
+    ctx: typer.Context,
+    key: Annotated[Path, typer.Option("--key", help="LP keyfile that funds both sides.")],
+    amount_a: Annotated[int, typer.Option("--amount-a", help="First side, in whole coins.")],
+    amount_b: Annotated[int, typer.Option("--amount-b", help="Second side, in whole coins.")],
+    asset_a: Annotated[
+        str | None,
+        typer.Option(
+            "--asset-a",
+            help=(
+                "First asset id, or a built-in variant name/symbol (omit for ZQWX); "
+                "registered tokens use their 64-character asset id."
+            ),
+        ),
+    ] = None,
+    asset_b: Annotated[
+        str | None,
+        typer.Option(
+            "--asset-b",
+            help=(
+                "Second asset id, or a built-in variant name/symbol (omit for ZQWX); "
+                "registered tokens use their 64-character asset id."
+            ),
+        ),
+    ] = None,
+    fee: Annotated[int | None, typer.Option("--fee", help="Fee in base units.")] = None,
+    node: Annotated[
+        str | None, typer.Option("--node", help="Node that receives the transaction.")
+    ] = None,
+    network: Annotated[str | None, typer.Option("--network", help="Require this network.")] = None,
+) -> None:
+    """Create a pool and deposit the first two reserves."""
+    params = _resolve_network(ctx, network)
+    wallet = _wallet_for(ctx, key, network)
+    with _account_source(ctx, params, wallet.address, node) as accounts:
+        tx = _run(
+            lambda: accounts.service.build_create_pool(
+                wallet.signer,
+                asset_a=asset_a,
+                amount_a=coins_to_units(amount_a),
+                asset_b=asset_b,
+                amount_b=coins_to_units(amount_b),
+                fee=fee,
+            )
+        )
+    receipt = _submit_transaction(ctx, node or DEFAULT_NODE_URL, tx)
+    normalized_a, _, normalized_b, _ = dex.normalize_pair(
+        _asset_id(params, asset_a), 1, _asset_id(params, asset_b), 1
+    )
+    payload = {
+        **_transaction_summary(tx, receipt),
+        "pool_id": dex.pool_id(normalized_a, normalized_b),
+    }
+    if _options(ctx).json_output:
+        _echo_json(payload)
+        return
+    typer.echo(f"created pool {payload['pool_id']}")
+    typer.echo(f"txid: {payload['txid']}")
+
+
+@dex_app.command("add-liquidity")
+def dex_add_liquidity(
+    ctx: typer.Context,
+    key: Annotated[Path, typer.Option("--key", help="LP keyfile that funds the deposit.")],
+    pool_id: Annotated[str, typer.Option("--pool", help="Pool id to add to.")],
+    amount_a: Annotated[int, typer.Option("--amount-a", help="Pool asset_a, in whole coins.")],
+    amount_b: Annotated[int, typer.Option("--amount-b", help="Pool asset_b, in whole coins.")],
+    fee: Annotated[int | None, typer.Option("--fee", help="Fee in base units.")] = None,
+    node: Annotated[
+        str | None, typer.Option("--node", help="Node that receives the transaction.")
+    ] = None,
+    network: Annotated[str | None, typer.Option("--network", help="Require this network.")] = None,
+) -> None:
+    """Add a proportional two-sided deposit to an existing pool."""
+    params = _resolve_network(ctx, network)
+    wallet = _wallet_for(ctx, key, network)
+    with _account_source(ctx, params, wallet.address, node) as accounts:
+        tx = _run(
+            lambda: accounts.service.build_add_liquidity(
+                wallet.signer,
+                pool_id=pool_id,
+                amount_a=coins_to_units(amount_a),
+                amount_b=coins_to_units(amount_b),
+                fee=fee,
+            )
+        )
+    receipt = _submit_transaction(ctx, node or DEFAULT_NODE_URL, tx)
+    _report_transaction(ctx, tx, receipt, "added liquidity")
+
+
+@dex_app.command("remove-liquidity")
+def dex_remove_liquidity(
+    ctx: typer.Context,
+    key: Annotated[Path, typer.Option("--key", help="LP keyfile that owns the shares.")],
+    pool_id: Annotated[str, typer.Option("--pool", help="Pool id to redeem.")],
+    shares: Annotated[int, typer.Option("--shares", help="Pool shares to redeem.")],
+    fee: Annotated[int | None, typer.Option("--fee", help="Fee in base units.")] = None,
+    node: Annotated[
+        str | None, typer.Option("--node", help="Node that receives the transaction.")
+    ] = None,
+    network: Annotated[str | None, typer.Option("--network", help="Require this network.")] = None,
+) -> None:
+    """Redeem pool shares for both reserves."""
+    params = _resolve_network(ctx, network)
+    wallet = _wallet_for(ctx, key, network)
+    with _account_source(ctx, params, wallet.address, node) as accounts:
+        tx = _run(
+            lambda: accounts.service.build_remove_liquidity(
+                wallet.signer,
+                pool_id=pool_id,
+                shares=shares,
+                fee=fee,
+            )
+        )
+    receipt = _submit_transaction(ctx, node or DEFAULT_NODE_URL, tx)
+    _report_transaction(ctx, tx, receipt, "removed liquidity")
+
+
+@dex_app.command("swap")
+def dex_swap(
+    ctx: typer.Context,
+    key: Annotated[Path, typer.Option("--key", help="Keyfile that pays the swap input.")],
+    pool_id: Annotated[str, typer.Option("--pool", help="Pool id to swap through.")],
+    amount_in: Annotated[int, typer.Option("--amount-in", help="Input amount, in whole coins.")],
+    asset_in: Annotated[
+        str | None,
+        typer.Option(
+            "--asset-in",
+            help=(
+                "Asset id, or a built-in variant name/symbol (omit for ZQWX); "
+                "registered tokens use their 64-character asset id."
+            ),
+        ),
+    ] = None,
+    min_out: Annotated[
+        int | None,
+        typer.Option(
+            "--min-out", help="Minimum output, in whole coins (default: quote minus slippage)."
+        ),
+    ] = None,
+    slippage_bps: Annotated[
+        int,
+        typer.Option("--slippage-bps", help="Slippage used when --min-out is omitted."),
+    ] = 50,
+    fee: Annotated[int | None, typer.Option("--fee", help="Fee in base units.")] = None,
+    node: Annotated[
+        str | None, typer.Option("--node", help="Node that receives the transaction.")
+    ] = None,
+    network: Annotated[str | None, typer.Option("--network", help="Require this network.")] = None,
+) -> None:
+    """Swap one pool side for the other, with a minimum output in the signature."""
+    if min_out is not None and min_out < 0:
+        _fail("--min-out cannot be negative", code=2)
+    if not 0 <= slippage_bps < 10_000:
+        _fail("--slippage-bps must be between 0 and 9999", code=2)
+    params = _resolve_network(ctx, network)
+    pool = _pool_document(node, pool_id)
+    resolved = _asset_id(params, asset_in)
+    left = pool.get("asset_a") or dex.NATIVE_ASSET
+    right = pool.get("asset_b") or dex.NATIVE_ASSET
+    if resolved not in (left, right):
+        _fail(f"pool {pool_id} does not trade {asset_in or 'ZQWX'}")
+    native_in = resolved == left
+    reserve_in = _document_int(pool, "reserve_a" if native_in else "reserve_b")
+    reserve_out = _document_int(pool, "reserve_b" if native_in else "reserve_a")
+    quote = dex.swap_output(
+        reserve_in, reserve_out, coins_to_units(amount_in), _document_int(pool, "fee_bps")
+    )
+    minimum = (
+        coins_to_units(min_out)
+        if min_out is not None
+        else quote * (10_000 - slippage_bps) // 10_000
+    )
+    wallet = _wallet_for(ctx, key, network)
+    with _account_source(ctx, params, wallet.address, node) as accounts:
+        tx = _run(
+            lambda: accounts.service.build_swap(
+                wallet.signer,
+                pool_id=pool_id,
+                asset_in=asset_in,
+                amount_in=coins_to_units(amount_in),
+                min_amount_out=minimum,
+                fee=fee,
+            )
+        )
+    receipt = _submit_transaction(ctx, node or DEFAULT_NODE_URL, tx)
+    _report_transaction(
+        ctx,
+        tx,
+        receipt,
+        f"swapped {_coins(coins_to_units(amount_in))} for at least {_coins(minimum)}",
+    )

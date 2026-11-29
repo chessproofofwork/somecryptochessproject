@@ -768,7 +768,7 @@ class WalletService:
         )
         return sign_transaction(keypair, tx)
 
-    def build_register_token(
+    def build_register_token(  # noqa: C901  complexity 27
         self,
         keypair: HybridKeypair,
         *,

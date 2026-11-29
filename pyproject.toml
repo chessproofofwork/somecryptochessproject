@@ -119,7 +119,14 @@ target-version = "py311"
 src = ["src", "tests"]
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF"]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF", "C90"]
+
+[tool.ruff.lint.mccabe]
+# A ratchet, not a target: 20 is the bar for new code. The functions that were
+# already above it carry a `# noqa: C901` with their score, so the debt is
+# visible at the definition and cannot grow unnoticed. Lower this number (and
+# drop the matching noqa) as those functions come apart; never raise it.
+max-complexity = 20
 
 [tool.ruff.lint.isort]
 known-first-party = ["sccp"]

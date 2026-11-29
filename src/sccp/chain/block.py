@@ -461,7 +461,7 @@ def _proof_context(
     )
 
 
-def check_proof(
+def check_proof(  # noqa: C901  complexity 27
     work: State,
     params: NetworkParams,
     header: BlockHeader,

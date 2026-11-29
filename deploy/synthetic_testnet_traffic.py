@@ -2014,7 +2014,7 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: Sequence[str] | None = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:  # noqa: C901  complexity 21
     """Parse the command line and run the generator."""
     parser = _parser()
     args = parser.parse_args(argv)
