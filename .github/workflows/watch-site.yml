@@ -35,6 +35,15 @@ jobs:
       RELAY: https://app.proofofchess.com/relay/v1/status
       LANDING: https://proofofchess.com/
       ISSUE_TITLE: "Site down: the public testnet is not answering"
+      # `gh` works out which repository to act on from the git remote, and this
+      # job never runs actions/checkout, so the workspace is not a git repository
+      # at all. Without GH_REPO every `gh issue` call dies before it reaches the
+      # API with "failed to run git: fatal: not a git repository", which is how
+      # the close step went red while the site was healthy: a red run every
+      # fifteen minutes and an outage issue nothing could close. Naming the
+      # repository is the documented fix and cheaper than checking out for four
+      # API calls.
+      GH_REPO: ${{ github.repository }}
     steps:
       - name: Check the site
         id: check

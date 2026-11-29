@@ -193,6 +193,16 @@ formats and the block rules are untouched, and the one new domain,
 
 ### Fixed
 
+- **The site probe could not open or close its issue.** `watch-site.yml` never
+  checks the repository out, and `gh` reads the repository from the git remote,
+  so every `gh issue list` died with `failed to run git: fatal: not a git
+  repository` before it reached the API. A healthy tick therefore went red on
+  "Close the outage issue" instead of closing anything, and a real outage would
+  have failed to open the issue the probe pages with. The job now names
+  `GH_REPO: ${{ github.repository }}`, which is the documented way to point `gh`
+  at a repository it cannot infer from the working directory, and a test holds
+  the workflow to it.
+
 - **The browser port knew one hash domain fewer than the node.** `canonical.ts`
   was missing `sccp/v1/asset`, so a browser that had to hash an asset id refused a
   domain the node accepts. A test now compares the TypeScript registry with
