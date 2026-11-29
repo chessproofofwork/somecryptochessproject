@@ -71,6 +71,16 @@ body adds a few hundred more -- so the same cap covers either.
 PROOF_CONCURRENCY: Final = 2
 """How many proof replays one node runs at a time."""
 
+GOSSIP_CONCURRENCY: Final = 2
+"""How many gossip envelopes one node applies at a time.
+
+A gossiped object costs the same as submitting it directly -- a block is
+rebuilt and re-checked, a proof is replayed -- so the route needs its own bound
+rather than an unbounded threadpool slot. It is deliberately a *separate*
+limiter from :data:`PROOF_CONCURRENCY`: if both shared one, a flood of cheap
+envelopes could hold the queue that proof submissions need, and vice versa.
+"""
+
 
 def body_limit_for(path: str) -> int:
     """The body cap for ``path``: the route's own, or the global maximum."""
@@ -218,10 +228,12 @@ an unknown id, 413 for a body over the route's limit, 429 for a rate-limited
 write or faucet grant and 202 for a block whose parent is unknown.
 
 The write routes are limited per client: `POST /v1/tx`, `/v1/proofs`,
-`/v1/blocks`, `/v1/orders`, `/v1/orders/{id}/takes` and
+`/v1/blocks`, `/v1/gossip`, `/v1/orders`, `/v1/orders/{id}/takes` and
 `/v1/orders/{id}/cancels` share a token bucket, and `GET /v1/policy` reports it
 along with the node's mempool bounds. Those numbers are this node's policy, not
-consensus constants -- `/v1/params` carries the latter.
+consensus constants -- `/v1/params` carries the latter. The two replay-heavy
+writes, `/v1/proofs` and `/v1/gossip`, also run behind their own small
+concurrency limits, so a flood on one cannot starve the other or the reads.
 
 The wire formats behind these routes -- transaction payloads, the epoch beacon,
 the block checklist -- are in the protocol document; this page documents the
@@ -278,6 +290,11 @@ def create_app(service: NodeService, *, web_root: Path | None = None) -> FastAPI
     # keeps the node responsive under a proof flood; the write guard above it
     # bounds how fast they can be submitted.
     proof_limiter = anyio.CapacityLimiter(PROOF_CONCURRENCY)
+    # Gossip applies whole objects -- blocks, proofs, transactions -- on the same
+    # threadpool, so it gets its own bound for the same reason and one more:
+    # /v1/gossip is reachable by anyone, and without a limit a burst of replays
+    # there would queue behind (or ahead of) every other write and read.
+    gossip_limiter = anyio.CapacityLimiter(GOSSIP_CONCURRENCY)
 
     @app.exception_handler(NotFoundError)
     async def _not_found(_: Request, exc: NotFoundError) -> JSONResponse:
@@ -301,7 +318,7 @@ def create_app(service: NodeService, *, web_root: Path | None = None) -> FastAPI
     async def _bad_request(_: Request, exc: SccpError) -> JSONResponse:
         return _error_response(400, str(exc))
 
-    register_node(app, service)
+    register_node(app, service, gossip_limiter)
     register_chain(app, service)
     register_ledger(app, service, proof_limiter)
     register_chess(app, service)

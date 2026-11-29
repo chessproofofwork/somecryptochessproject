@@ -212,7 +212,8 @@ def miner_run(
             "--nonce-secret",
             help=(
                 "32-byte hex availability secret; makes the miner submit its own "
-                "availability and reveal transactions every epoch."
+                "availability and reveal transactions every epoch. Visible in `ps`: "
+                "prefer --nonce-secret-file."
             ),
         ),
     ] = None,
@@ -220,7 +221,10 @@ def miner_run(
         Path | None,
         typer.Option(
             "--nonce-secret-file",
-            help="File holding the availability secret (instead of --nonce-secret).",
+            help=(
+                "File holding the 32-byte hex availability secret (mode 0600). "
+                "Preferred over --nonce-secret, which the process list exposes."
+            ),
         ),
     ] = None,
     relay_witness_key: Annotated[
@@ -444,7 +448,10 @@ def miner_availability(
     ] = 1,
     nonce_secret: Annotated[
         str | None,
-        typer.Option("--nonce-secret", help="32-byte hex secret (default: freshly generated)."),
+        typer.Option(
+            "--nonce-secret",
+            help="32-byte hex secret (default: freshly generated). Visible in `ps`.",
+        ),
     ] = None,
     node: Annotated[
         str | None,
@@ -504,7 +511,10 @@ def miner_reveal(
     key: Annotated[Path, typer.Option("--key", help="Keyfile revealing availability.")],
     nonce_secret: Annotated[
         str,
-        typer.Option("--nonce-secret", help="The 32-byte hex secret used in the commitment."),
+        typer.Option(
+            "--nonce-secret",
+            help="The 32-byte hex secret used in the commitment. Visible in `ps`.",
+        ),
     ],
     node: Annotated[
         str | None,

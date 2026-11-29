@@ -24,7 +24,7 @@ from sccp.config import DEVNET
 from sccp.crypto.address import encode_address
 from sccp.crypto.pq import hybrid_keypair_from_seed
 from sccp.node.app import create_app
-from sccp.node.p2p import GossipKind, sign_envelope
+from sccp.node.p2p import GossipKind, object_id_of, sign_envelope
 from sccp.node.service import HttpPeerClient, NodeService
 from sccp.wallet.service import WalletService
 
@@ -138,7 +138,9 @@ def test_a_signed_transaction_gossips_over_the_wire() -> None:
             announced = http.post("/v1/gossip", json=envelope.model_dump(mode="json"))
             pool = http.get("/v1/mempool")
         assert announced.status_code == 200, announced.text
-        assert announced.json()["object_id"] == txid(tx)
+        assert announced.json()["object_id"] == object_id_of(
+            GossipKind.TRANSACTION, {"transaction": tx.model_dump(mode="json", by_alias=True)}
+        )
         assert pool.json()["transactions"] == [txid(tx)]
     finally:
         service.close()

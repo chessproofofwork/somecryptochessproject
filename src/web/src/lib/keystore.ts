@@ -48,6 +48,22 @@ export const SCRYPT_N = 2 ** 17;
 export const SCRYPT_R = 8;
 export const SCRYPT_P = 1;
 
+/**
+ * The cost range a keyfile may ask for, matching `crypto/wallet.py`.
+ *
+ * The header is attacker-supplied, and the cost of one derivation is whatever
+ * it names: without a bound, opening a "keyfile" that claims `n: 2**22` hands a
+ * stranger control of this tab's CPU for ten seconds and 4 GiB of memory, and
+ * `p` multiplies that further. `n * r` is capped because scrypt's memory is
+ * `128 * n * r` bytes, so `2**23` is the 1 GiB ceiling the CLI uses. The floor
+ * is the cheap test profile the CLI can be asked to write.
+ */
+export const MIN_SCRYPT_N = 2 ** 10;
+export const MAX_SCRYPT_N = 2 ** 20;
+export const MAX_SCRYPT_R = 16;
+export const MAX_SCRYPT_P = 4;
+export const MAX_SCRYPT_WORK = 2 ** 23;
+
 export const SCRYPT_SALT_SIZE = 16;
 export const AES_NONCE_SIZE = 12;
 export const KEY_SIZE = 32;
@@ -116,6 +132,28 @@ function requireMapping(document: Record<string, unknown>, key: string): Record<
     throw new KeyfileError(`keyfile field "${key}" must be an object`);
   }
   return value as Record<string, unknown>;
+}
+
+/**
+ * Refuse scrypt cost parameters outside the profile's range.
+ *
+ * Mirrors `KdfParams.check_bounded` in `crypto/wallet.py`: the same file must be
+ * refused by both implementations, or a keyfile that hangs the CLI would unlock
+ * (slowly) in the browser and vice versa.
+ */
+function checkKdfBounds(n: number, r: number, p: number): void {
+  if (n < MIN_SCRYPT_N || n > MAX_SCRYPT_N) {
+    throw new KeyfileError(`scrypt n must be between ${MIN_SCRYPT_N} and ${MAX_SCRYPT_N}, not ${n}`);
+  }
+  if (r > MAX_SCRYPT_R) {
+    throw new KeyfileError(`scrypt r must be at most ${MAX_SCRYPT_R}, not ${r}`);
+  }
+  if (p > MAX_SCRYPT_P) {
+    throw new KeyfileError(`scrypt p must be at most ${MAX_SCRYPT_P}, not ${p}`);
+  }
+  if (n * r > MAX_SCRYPT_WORK) {
+    throw new KeyfileError(`scrypt n*r must be at most ${MAX_SCRYPT_WORK}, not ${n}*${r}`);
+  }
 }
 
 function requireHex(document: Record<string, unknown>, key: string, size: number): string {
@@ -207,6 +245,7 @@ export function parseKeyfile(input: string | unknown): KeyfileDocument {
     throw new KeyfileError("scrypt n must be a power of two >= 2");
   }
   if (r < 1 || p < 1) throw new KeyfileError("scrypt r and p must be positive");
+  checkKdfBounds(n, r, p);
   const salt = requireHex(kdfDocument, "salt", SCRYPT_SALT_SIZE);
 
   const cipherDocument = requireMapping(document, "cipher");
@@ -374,11 +413,18 @@ export async function createKeyfile(
   }
   const keypair =
     options.seed === undefined ? generateHybridKeypair() : hybridKeypairFromSeed(options.seed);
+  // A caller may pin cheap parameters (tests, vectors), never an expensive one:
+  // the same bound the parser applies, so this module cannot write a keyfile it
+  // would then refuse to open.
+  const n = options.kdf?.n ?? SCRYPT_N;
+  const r = options.kdf?.r ?? SCRYPT_R;
+  const p = options.kdf?.p ?? SCRYPT_P;
+  checkKdfBounds(n, r, p);
   const kdf: KdfParams = {
     name: KDF_NAME,
-    n: options.kdf?.n ?? SCRYPT_N,
-    r: options.kdf?.r ?? SCRYPT_R,
-    p: options.kdf?.p ?? SCRYPT_P,
+    n,
+    r,
+    p,
     salt: toHex(options.salt ?? randomSalt()),
   };
   const nonce = toHex(options.nonce ?? randomNonce());

@@ -52,6 +52,7 @@ from sccp.errors import (
     LedgerError,
     NotFoundError,
     ProtocolError,
+    SccpError,
 )
 from sccp.node.abuse import MAX_REQUEST_BYTES, WriteGuard
 from sccp.node.faucet import Faucet
@@ -1493,6 +1494,13 @@ class NodeService:
         accepted from a sender this node can verify, and the URL it names is
         validated before it enters the peer table.
 
+        An object's id is recorded only once this node has applied it. A
+        rejected envelope leaves the cache untouched, so the same id can still
+        arrive later from a sender whose copy is valid: an id remembered for a
+        forgery would make the node drop the genuine article as a duplicate,
+        which is a suppression primitive any client can reach through
+        ``POST /v1/gossip``.
+
         Fanout goes to trusted peers only, so a gossiped URL is never a target
         this node pushes traffic at.
         """
@@ -1506,7 +1514,15 @@ class NodeService:
         object_id = object_id_of(envelope.kind, envelope.payload)
         duplicate = not self.gossip.check_and_add(envelope.kind, object_id, now=self.clock())
         if not duplicate:
-            self.apply_gossip(envelope, signer_key=key)
+            try:
+                self.apply_gossip(envelope, signer_key=key)
+            except (SccpError, ValueError):
+                # Whatever the ledger or the book objected to, this node has not
+                # applied the object, so the id is not its to remember. Both the
+                # node's own errors (SccpError) and a pydantic validation error
+                # (ValueError) count as a refusal.
+                self.gossip.forget(envelope.kind, object_id)
+                raise
         exclude = (peer,) if peer is not None else ()
         targets = choose_fanout(
             self.peers.eligible(now=self.clock()),

@@ -46,6 +46,14 @@ DEFAULT_NETWORK = "testnet"
 
 
 PASSPHRASE_ENV = "SCCP_WALLET_PASSPHRASE"
+"""Legacy fallback for the wallet passphrase; ``--passphrase-file`` is the supported form.
+
+It is still read (a deploy or a devnet script exported it, and breaking that
+would break them silently), but every command that uses it says so on stderr:
+an environment variable is inherited by every child process and readable from
+``/proc/<pid>/environ``, while a 0600 file is visible only to the user who can
+already run the command.
+"""
 
 
 DEFAULT_NODE_URL = "http://127.0.0.1:8645"
@@ -86,6 +94,11 @@ def _fail(message: str, code: int = 1) -> NoReturn:
     raise typer.Exit(code=code)
 
 
+def _warn(message: str) -> None:
+    """A non-fatal warning on stderr; the command still runs."""
+    typer.secho(f"warning: {message}", err=True)
+
+
 def _run(action: Callable[[], T]) -> T:
     """Run a library call, turning typed errors into a clean CLI exit."""
     try:
@@ -124,6 +137,11 @@ def _passphrase(ctx: typer.Context, *, confirm: bool) -> str:
         return _run(lambda: read_passphrase_file(passphrase_file))
     from_env = os.environ.get(PASSPHRASE_ENV)
     if from_env:
+        _warn(
+            f"the passphrase came from {PASSPHRASE_ENV}, which every child process "
+            "inherits and which its environment exposes; --passphrase-file (mode 0600) "
+            "keeps it to this command"
+        )
         return from_env
     return str(typer.prompt("Passphrase", hide_input=True, confirmation_prompt=confirm))
 
@@ -168,6 +186,14 @@ def _nonce_secret(value: str | None, path: Path | None) -> str | None:
             value = path.read_text(encoding="utf-8").strip()
         except OSError as exc:
             _fail(f"cannot read {path}: {exc}")
+    elif value is not None:
+        # An argument is world-readable in `ps` and stays in shell history; the
+        # file form is the one to use on anything shared. The value is still
+        # accepted, because a fresh devnet secret on a laptop is not a secret.
+        _warn(
+            "--nonce-secret is visible in the process list and in shell history; "
+            "--nonce-secret-file (mode 0600) keeps the availability secret to this command"
+        )
     if value is None:
         return None
     try:

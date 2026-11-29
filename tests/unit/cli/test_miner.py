@@ -387,6 +387,29 @@ def test_miner_run_reads_the_availability_secret_file(
     assert seen == ["11" * 32]
 
 
+def test_the_availability_secret_warns_when_it_is_an_argument(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """``--nonce-secret`` is in ``ps`` and in shell history; the file form is quiet.
+
+    The value is still accepted, because a fresh devnet secret on a laptop is
+    not a secret -- but an operator on a shared host should be told once, by the
+    tool, rather than by a write-up.
+    """
+    from sccp.cli._support import _nonce_secret
+
+    assert _nonce_secret("11" * 32, None) == "11" * 32
+    assert "--nonce-secret-file" in capsys.readouterr().err
+
+    secret = tmp_path / "nonce.secret"
+    secret.write_text("22" * 32 + "\n", encoding="utf-8")
+    assert _nonce_secret(None, secret) == "22" * 32
+    assert capsys.readouterr().err == ""
+    # Not passing either is not a warning: the caller generates a fresh secret.
+    assert _nonce_secret(None, None) is None
+    assert capsys.readouterr().err == ""
+
+
 def test_miner_run_refuses_a_bad_availability_secret(tmp_path: Path, env: dict[str, str]) -> None:
     assert _new(tmp_path, env, "--network", "devnet").exit_code == 0
     base = [

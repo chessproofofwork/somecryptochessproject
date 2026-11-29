@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
-from fastapi import FastAPI
+import anyio
+from fastapi import FastAPI, Request
 
+from sccp.node.abuse import client_identity
 from sccp.node.models import (
     GossipResult,
     MempoolView,
@@ -15,7 +17,7 @@ from sccp.node.p2p import GossipEnvelope
 from sccp.node.service import NodeService
 
 
-def register(app: FastAPI, service: NodeService) -> None:
+def register(app: FastAPI, service: NodeService, gossip_limiter: anyio.CapacityLimiter) -> None:
     """Attach these routes to ``app``."""
 
     @app.get("/v1/status", response_model=NodeStatus, tags=["node"])
@@ -62,14 +64,28 @@ def register(app: FastAPI, service: NodeService) -> None:
         return service.policy_view()
 
     @app.post("/v1/gossip", response_model=GossipResult, tags=["node"])
-    def gossip(envelope: GossipEnvelope) -> GossipResult:
-        """Accept one signed gossip envelope from a peer.
+    async def gossip(envelope: GossipEnvelope, http_request: Request) -> GossipResult:
+        """Accept one gossip envelope from a peer, from any sender.
 
-        The node verifies the envelope's signature and content id, deduplicates
-        it and fans it out to a subset of peers. A malformed envelope is a
-        ``400``; the response reports whether it was new or already seen.
+        The envelope's network id is always checked, and its signature is
+        checked whenever this node knows the sender's public key; for an
+        unknown sender the object inside is applied on the strength of its own
+        signature and the ledger's or the book's revalidation. The object id is
+        derived from the object itself, so a copy that fails its own checks
+        cannot stand in for the genuine article. A malformed envelope, or one
+        whose object is refused, is a ``400``; the response reports whether the
+        object was new (and is now applied) or already seen.
+
+        This route does the same work as the other write routes, so it spends
+        one token from the node's write guard and runs behind its own small
+        limiter. That limiter is separate from the proof one on purpose: a
+        flood of replayed envelopes can then starve neither the proof route nor
+        the reads that share the threadpool.
         """
-        return service.handle_gossip(envelope)
+        service.guard.take(client_identity(http_request), now=service.clock())
+        return await anyio.to_thread.run_sync(
+            service.handle_gossip, envelope, limiter=gossip_limiter
+        )
 
     @app.get("/v1/peers", response_model=list[PeerView], tags=["node"])
     def peers() -> tuple[PeerView, ...]:

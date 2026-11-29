@@ -99,7 +99,12 @@ def test_block_and_proof_ids_are_recomputed(
 ) -> None:
     proof = signed_match.proof
     document = {"proof": proof.model_dump(mode="json")}
-    assert object_id_of(GossipKind.PROOF, document) == proof.proof_id
+    # A proof has no single signature and its proof_id covers only public
+    # fields, so the gossip id is the digest of the whole signed proof.
+    assert object_id_of(GossipKind.PROOF, document) != proof.proof_id
+    # Recomputed from content, so two independent dumps agree.
+    copy = {"proof": proof.model_dump(mode="json")}
+    assert object_id_of(GossipKind.PROOF, document) == object_id_of(GossipKind.PROOF, copy)
     miner = hybrid_keypair_from_seed(bytes([3]) * 32)
     block = mine_block(devnet_chain, miner)
     payload = {"block": block.model_dump(mode="json")}
@@ -107,12 +112,16 @@ def test_block_and_proof_ids_are_recomputed(
     assert object_id_of(GossipKind.PEER, {"url": "http://a"}) == "http://a"
 
 
-def test_transaction_object_id_is_the_txid(devnet_chain: Any) -> None:
+def test_transaction_object_id_binds_the_signature(devnet_chain: Any) -> None:
     tx = WalletService(DEVNET, devnet_chain.state).build_transfer(
         faucet_keypair("devnet"), BOB_ADDRESS, 1_000
     )
     document = {"transaction": tx.model_dump(mode="json", by_alias=True)}
-    assert object_id_of(GossipKind.TRANSACTION, document) == txid(tx)
+    assert object_id_of(GossipKind.TRANSACTION, document) != txid(tx)
+    copy = {"transaction": tx.model_dump(mode="json", by_alias=True)}
+    assert object_id_of(GossipKind.TRANSACTION, document) == object_id_of(
+        GossipKind.TRANSACTION, copy
+    )
 
 
 def test_object_id_rejects_malformed_payloads() -> None:
@@ -143,6 +152,56 @@ def test_a_cancel_id_binds_the_signature_so_a_forger_cannot_burn_it() -> None:
     assert genuine != cancel_id(cancel)
     # A retry of the maker's own cancel is the same id, so it still dedupes.
     assert object_id_of(GossipKind.CANCEL, {"cancel": cancel.model_dump(mode="json")}) == genuine
+
+
+def test_a_transaction_id_binds_the_signature_so_a_forger_cannot_burn_it(
+    devnet_chain: Any,
+) -> None:
+    """A txid covers the body but not the signature, so the gossip id adds it.
+
+    Any relayer can copy a transaction's body, substitute a garbage signature
+    and POST it: the node refuses it, but if the id had been the bare txid the
+    refusal would have recorded the genuine transaction's id, and the wallet's
+    real submission would then be dropped as a duplicate. Hashing the signature
+    in means the forgery has an id of its own.
+    """
+    tx = WalletService(DEVNET, devnet_chain.state).build_transfer(
+        faucet_keypair("devnet"), BOB_ADDRESS, 1_000
+    )
+    genuine = object_id_of(
+        GossipKind.TRANSACTION, {"transaction": tx.model_dump(mode="json", by_alias=True)}
+    )
+    assert tx.signature is not None
+    forged = tx.model_copy(update={"signature": "00" * (len(tx.signature) // 2)})
+    burnt = object_id_of(
+        GossipKind.TRANSACTION, {"transaction": forged.model_dump(mode="json", by_alias=True)}
+    )
+    # Only the signature differs, and the txid does not cover it...
+    assert txid(forged) == txid(tx)
+    # ...so the gossip id has to.
+    assert burnt != genuine
+
+
+def test_a_proof_id_binds_the_whole_proof_so_a_forgery_cannot_burn_it(signed_match: Any) -> None:
+    """``proof_id`` is a digest of public fields, so it cannot be the dedupe id.
+
+    ``domain_hex(Domain.PROOF, {game_hash, match_id, winner})`` uses only values
+    a loser, a relay or the winner's own node already knows, so anyone can mint a
+    *claim* to a real proof's id. An id read from that claim would let a bogus
+    proof burn the genuine one in every peer's cache; the gossip id is the
+    digest of the whole signed proof instead, so a copy whose PGN, result or
+    signatures differ has an id of its own.
+    """
+    proof = signed_match.proof
+    genuine = object_id_of(GossipKind.PROOF, {"proof": proof.model_dump(mode="json")})
+    # Same claimed proof_id, different body: the PGN is not covered by it.
+    forged = proof.model_copy(update={"pgn": "1. e4 e5 2. Ke2"})
+    assert forged.proof_id == proof.proof_id
+    burnt = object_id_of(GossipKind.PROOF, {"proof": forged.model_dump(mode="json")})
+    assert burnt != genuine
+    # The same transformation on the other signed half is covered too.
+    unsigned = proof.model_copy(update={"result_signatures": {}})
+    assert object_id_of(GossipKind.PROOF, {"proof": unsigned.model_dump(mode="json")}) != genuine
 
 
 def test_a_relayed_cancel_that_cannot_apply_is_a_no_op() -> None:
@@ -299,6 +358,21 @@ def test_gossip_cache_remembers_and_evicts_per_kind() -> None:
     assert set(fresh.seen["block"]) == {"a", "c"}
 
 
+def test_the_cache_forgets_ids_that_were_not_applied() -> None:
+    """``forget`` is the undo for a refused object, and a no-op when there is nothing to undo."""
+    cache = GossipCache()
+    cache.check_and_add(GossipKind.TRANSACTION, "ab", now=1)
+    cache.forget(GossipKind.TRANSACTION, "ab")
+    assert len(cache) == 0
+    # The next envelope for the same id is new again, not a duplicate.
+    assert cache.check_and_add(GossipKind.TRANSACTION, "ab", now=2)
+    # Other kinds are untouched, and forgetting an unknown id does not raise.
+    cache.check_and_add(GossipKind.PROOF, "ab", now=2)
+    cache.forget(GossipKind.BLOCK, "ab")
+    cache.forget(GossipKind.PEER, "never-seen")
+    assert set(cache.seen[GossipKind.PROOF]) == {"ab"}
+
+
 def test_fanout_excludes_the_sender_and_samples() -> None:
     peers = [PeerRecord(url=f"http://{index}") for index in range(6)]
     everyone = choose_fanout(peers, rng=random.Random(1), count=10)
@@ -392,7 +466,9 @@ def test_gossip_relays_transactions_for_registered_senders() -> None:
     with client_for(create_app(service)) as client:
         result = client.post("/v1/gossip", json=envelope.model_dump(mode="json"))
     assert result.status_code == 200, result.text
-    assert result.json()["object_id"] == txid(tx)
+    assert result.json()["object_id"] == object_id_of(
+        GossipKind.TRANSACTION, {"transaction": tx.model_dump(mode="json", by_alias=True)}
+    )
     assert len(service.mempool.transactions) == 1
     service.close()
 
@@ -419,4 +495,76 @@ def test_gossip_verifies_envelopes_against_an_explicit_key() -> None:
     )
     result = service.handle_gossip(envelope, public_key=MINER.public_key_hex)
     assert result.object_id == "http://k"
+    service.close()
+
+
+def test_a_refused_envelope_does_not_burn_its_object_id() -> None:
+    """The cache records what this node applied, not what it was offered.
+
+    A ``peer`` envelope from a sender the node cannot verify is refused, and the
+    URL in it is the object id, so the honest envelope for the same URL carries
+    the same id. If the refusal were recorded, the genuine advertisement would be
+    dropped as a duplicate -- anyone could suppress a peer with one POST. The
+    same envelope shape is what makes ``/v1/gossip`` a suppression primitive, so
+    the regression is cheapest to pin here.
+    """
+    service = _node()
+    refused = sign_envelope(
+        MINER, network="devnet", kind=GossipKind.PEER, payload={"url": "http://honest.example"}
+    )
+    accepted = sign_envelope(
+        FAUCET, network="devnet", kind=GossipKind.PEER, payload={"url": "http://honest.example"}
+    )
+    with client_for(create_app(service)) as client:
+        first = client.post("/v1/gossip", json=refused.model_dump(mode="json"))
+        second = client.post("/v1/gossip", json=accepted.model_dump(mode="json"))
+    assert first.status_code == 400
+    assert second.status_code == 200, second.text
+    assert second.json()["duplicate"] is False
+    assert "http://honest.example" in service.peers
+    service.close()
+
+
+def test_a_rejected_transaction_does_not_burn_the_wallets_copy() -> None:
+    """The end-to-end shape of the burn: forge, get refused, then deliver the real one."""
+    service = _node()
+    tx = WalletService(DEVNET, service.chain.state).build_transfer(FAUCET, MINER_ADDRESS, 5_000)
+    assert tx.signature is not None
+    forged = tx.model_copy(update={"signature": "00" * (len(tx.signature) // 2)})
+    forged_envelope = sign_envelope(
+        MINER,
+        network="devnet",
+        kind=GossipKind.TRANSACTION,
+        payload={"transaction": forged.model_dump(mode="json", by_alias=True)},
+    )
+    honest_envelope = sign_envelope(
+        FAUCET,
+        network="devnet",
+        kind=GossipKind.TRANSACTION,
+        payload={"transaction": tx.model_dump(mode="json", by_alias=True)},
+    )
+    with client_for(create_app(service)) as client:
+        refused = client.post("/v1/gossip", json=forged_envelope.model_dump(mode="json"))
+        accepted = client.post("/v1/gossip", json=honest_envelope.model_dump(mode="json"))
+    assert refused.status_code == 400
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()["duplicate"] is False
+    assert list(service.mempool.transactions) == [txid(tx)]
+    service.close()
+
+
+def test_the_gossip_route_spends_the_write_budget() -> None:
+    """``/v1/gossip`` is a write route: one envelope costs one token, like ``/v1/tx``."""
+    service = _node()
+    service.guard.burst = 1
+    service.guard.rate = 0.001
+    envelope = sign_envelope(
+        FAUCET, network="devnet", kind=GossipKind.PEER, payload={"url": "http://budget.example"}
+    )
+    with client_for(create_app(service)) as client:
+        first = client.post("/v1/gossip", json=envelope.model_dump(mode="json"))
+        second = client.post("/v1/gossip", json=envelope.model_dump(mode="json"))
+    assert first.status_code == 200, first.text
+    assert second.status_code == 429
+    assert "too many writes" in second.json()["detail"]
     service.close()

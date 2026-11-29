@@ -33,6 +33,7 @@ jobs:
     env:
       API: https://app.proofofchess.com/v1/status
       RELAY: https://app.proofofchess.com/relay/v1/status
+      APP: https://app.proofofchess.com/
       LANDING: https://proofofchess.com/
       ISSUE_TITLE: "Site down: the public testnet is not answering"
       # `gh` works out which repository to act on from the git remote, and this
@@ -82,6 +83,23 @@ jobs:
             fail "GET $LANDING answered ${code:-nothing}"
           else
             pass "GET $LANDING answered 200"
+          fi
+
+          # The wallet origin is where a keyfile passphrase is typed, so its
+          # responses must state a content policy that forbids framing: one
+          # injected script on that origin reads everything the page holds.
+          # The header comes from deploy/explorer/nginx.conf, and is repeated in
+          # each location there because nginx drops inherited add_header as soon
+          # as a location sets one of its own.
+          headers=$(curl -sSI --max-time 20 "$APP" 2>/dev/null | tr -d '\r' || true)
+          csp=$(printf '%s\n' "$headers" \
+            | awk 'tolower($1) == "content-security-policy:" { sub(/^[^:]*:[[:space:]]*/, ""); print; exit }')
+          if [[ -z "$csp" ]]; then
+            fail "GET $APP sends no Content-Security-Policy"
+          elif [[ "$csp" != *"frame-ancestors 'none'"* ]]; then
+            fail "the wallet origin's policy does not forbid framing: $csp"
+          else
+            pass "the wallet origin sends a framing-proof Content-Security-Policy"
           fi
 
           # A node that answers but has not mined in a minute is the failure a

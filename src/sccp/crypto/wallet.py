@@ -79,6 +79,25 @@ SCRYPT_N: Final = 2**15
 SCRYPT_R: Final = 8
 SCRYPT_P: Final = 1
 SCRYPT_SALT_SIZE: Final = 16
+MIN_SCRYPT_N: Final = 2**10
+MAX_SCRYPT_N: Final = 2**20
+MAX_SCRYPT_R: Final = 16
+MAX_SCRYPT_P: Final = 4
+MAX_SCRYPT_WORK: Final = 2**23
+"""The largest scrypt cost a keyfile header may ask for.
+
+A header is attacker-supplied input: the cost of one derivation is chosen by
+whoever wrote the file, so "open this keyfile" is a request to burn that much
+CPU. Unbounded, a header claiming ``n=2**22`` costs 4 GiB and ten seconds per
+attempt, and ``p`` is multiplied on top (a measured ``n=2**19, p=524287`` is
+about seven CPU-days), which turns one unlock into a denial of service against
+the wallet, the CLI or a node that opens keyfiles.
+
+``n * r`` is bounded rather than ``n`` and ``r`` separately because scrypt's
+memory is ``128 * n * r`` bytes: :data:`MAX_SCRYPT_WORK` is exactly 1 GiB, the
+same ceiling a browser's ``@noble/hashes`` applies by default. ``n=2**10`` is
+the floor because :data:`FAST_KDF` is the test profile.
+"""
 AES_NONCE_SIZE: Final = 12
 AES_TAG_SIZE: Final = 16
 MNEMONIC_WORD_COUNT: Final = 24
@@ -97,6 +116,28 @@ class KdfParams:
             raise KeyfileError("scrypt n must be a power of two >= 2")
         if self.r < 1 or self.p < 1:
             raise KeyfileError("scrypt r and p must be positive")
+
+    def check_bounded(self) -> KdfParams:
+        """Refuse parameters no keyfile may ask for; return ``self``.
+
+        Shape is checked in :meth:`__post_init__`; this is the cost bound, and
+        it is applied where a header is built -- :class:`KeyfileHeader` -- so
+        both the reader and the writer enforce it and a file this wallet would
+        refuse can never be produced by it.
+        """
+        if not MIN_SCRYPT_N <= self.n <= MAX_SCRYPT_N:
+            raise KeyfileError(
+                f"scrypt n must be between {MIN_SCRYPT_N} and {MAX_SCRYPT_N}, not {self.n}"
+            )
+        if self.r > MAX_SCRYPT_R:
+            raise KeyfileError(f"scrypt r must be at most {MAX_SCRYPT_R}, not {self.r}")
+        if self.p > MAX_SCRYPT_P:
+            raise KeyfileError(f"scrypt p must be at most {MAX_SCRYPT_P}, not {self.p}")
+        if self.n * self.r > MAX_SCRYPT_WORK:
+            raise KeyfileError(
+                f"scrypt n*r must be at most {MAX_SCRYPT_WORK}, not {self.n}*{self.r}"
+            )
+        return self
 
     def to_dict(self) -> dict[str, object]:
         return {"name": KDF_NAME, "n": self.n, "r": self.r, "p": self.p}
@@ -129,8 +170,13 @@ def normalize_passphrase(passphrase: str) -> bytes:
 def derive_key(passphrase: str, salt: bytes, params: KdfParams = DEFAULT_KDF) -> bytes:
     """Derive the 32-byte AES key with scrypt.
 
-    ``cryptography`` 50 is a Rust implementation with no ``maxmem`` knob; the
-    cost is bounded by the header parameters, which the loader validates.
+    ``cryptography`` 50 is a Rust implementation with no ``maxmem`` knob, so the
+    cost here is exactly the cost the parameters name. The bound therefore lives
+    one level up, in :class:`KeyfileHeader`, which refuses a header outside
+    :data:`MIN_SCRYPT_N`..:data:`MAX_SCRYPT_P` before anything is derived -- the
+    only parameters ever passed here in production come from a header. This
+    function stays unbounded on purpose so a harness can measure what a hostile
+    header would have cost; nothing else may hand it unvalidated input.
     """
     if len(salt) != SCRYPT_SALT_SIZE:
         raise KeyfileError(f"scrypt salt must be {SCRYPT_SALT_SIZE} bytes")
@@ -196,6 +242,13 @@ class KeyfileHeader:
     nonce: bytes
     created_at: int
     scheme: str = SCHEME
+
+    def __post_init__(self) -> None:
+        # Every keyfile -- read from disk or about to be written -- builds a
+        # header, so this is the one place the scrypt cost bound has to live: a
+        # file cannot ask for more work than the profile allows, and the writer
+        # cannot emit a file the reader would refuse.
+        self.kdf.check_bounded()
 
     def as_dict(self) -> dict[str, object]:
         """The canonical header mapping (names and ordering fixed by the spec).
