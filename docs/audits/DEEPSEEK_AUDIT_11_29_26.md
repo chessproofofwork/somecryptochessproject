@@ -877,9 +877,10 @@ $ cd /Users/nate/Code/somecryptochessproject && .venv/bin/python -m pytest \
 
 ## Appendix B — Remediation status
 
-All eight action items are implemented on this branch (`deepseek-audit-11-29-26`).
-Nothing here changes consensus: the two mainnet blockers (H-01, M-02) are confined
-to the node's HTTP surface and its in-memory gossip cache.
+All eight action items are implemented on this branch (`deepseek-audit-11-29-26`)
+and ship as **0.45.0**. Nothing here changes consensus: the two mainnet blockers
+(H-01, M-02) are confined to the node's HTTP surface and its in-memory gossip
+cache.
 
 | Item | Finding | Change | Where | Test |
 | --- | --- | --- | --- | --- |
@@ -907,10 +908,11 @@ Two places where the implementation deliberately differs from the sketch in §6:
   cost — which is what keeps the A.2 harness above runnable, since it measures
   what a hostile header *would* have cost.
 
-Verification on this branch: `python -m pytest` (1,483 passed, under the default
-`addopts` markers), `ruff check`, `ruff format --check`, `mypy`, `npm test`
-(244 passed in `src/web`) and `npm run typecheck` all clean. The A.1 PoC now
-prints `proof id recorded in the dedupe cache: False` and stops at the
+Verification on this branch: `python -m pytest` (`1480 passed, 12 deselected`
+under the default `addopts` markers), `ruff check`, `ruff format --check`,
+`mypy`, `npm test` (26 files, 244 tests passed in `src/web`) and
+`npm run typecheck` all clean, and `sccp --version` prints `0.45.0`. The A.1 PoC
+now prints `proof id recorded in the dedupe cache: False` and stops at the
 honest-gossip step, which is the fix working.
 
 ---

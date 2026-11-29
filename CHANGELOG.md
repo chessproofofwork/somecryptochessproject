@@ -5,6 +5,102 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
+## [0.45.0] - 2026-11-29
+
+The remediation release for the second audit of 2026-11-29
+([`docs/audits/DEEPSEEK_AUDIT_11_29_26.md`](docs/audits/DEEPSEEK_AUDIT_11_29_26.md),
+Appendix B). Two findings let anyone with HTTP access to a node take it out of
+the network without touching a consensus rule: a refused gossip envelope could
+suppress the genuine object, and `/v1/gossip` was the one write route outside
+the rate guard and outside any concurrency bound. Two more weakened the wallet
+and the deployed site: a keyfile could name a scrypt cost of seven CPU-days for
+one unlock, and the wallet origin served the bundle with no
+`Content-Security-Policy` and no anti-framing header. No block, transaction or
+envelope changes shape -- everything here is local validation, a limit or a
+header -- so a 0.44.0 node and a 0.45.0 node agree on every rule and share a
+chain.
+
+### Fixed
+
+- **A rejected gossip envelope can no longer suppress the genuine object.**
+  The dedupe cache recorded an object's id *before* applying it, and
+  `/v1/gossip` only checks an envelope's signature when the sender's key is
+  already known (a stranger may relay a block, proof or transaction because the
+  ledger re-validates it). So one unauthenticated envelope carrying a forged
+  object was enough to have the honest copy dropped as a duplicate when it
+  arrived -- a suppression primitive reachable from any client, not a
+  corruption one, since nothing forged was ever stored. `handle_gossip` now
+  calls the new `GossipCache.forget` when `apply_gossip` raises, so the cache
+  records what this node applied rather than what it was asked to consider, and
+  the id stays claimable by the genuine article.
+
+- **A gossip id is now derivable only from a valid object.** The other half of
+  the same finding was that `txid` and `cancel_id` cover a transaction's body
+  but not its signature, and `proof_id` is a digest of public fields, so any
+  forged copy recomputed the id of the object it imitated. Gossiped
+  transactions now hash `txid + signature` and gossiped proofs hash the whole
+  signed proof (`object_id_of`), which means only the signing key can mint the
+  id of an object -- the same property a block hash already had. Gossip ids are
+  receiver-local (the envelope carries no id field), but a deployment that logs
+  or relays on `object_id == txid` should expect the new form.
+
+- **`/v1/gossip` is inside the write guard.** The route applied blocks, proofs
+  and transactions -- the most expensive work a node does on request -- and ran
+  unbounded on the threadpool with no token-bucket entry, so a burst of replays
+  queued behind every read and every other write. It is now `async`, takes the
+  same `client_identity` bucket as the other writes, and runs behind
+  `GOSSIP_CONCURRENCY` (2), a limiter *separate* from `PROOF_CONCURRENCY` so a
+  flood of cheap envelopes cannot hold the queue proof submissions need (or
+  vice versa). `/v1/policy` and `PROTOCOL.md` section 14.1 list the route with
+  the others.
+
+- **A keyfile can no longer name an unaffordable scrypt cost.** The cost of one
+  derivation is chosen by whoever wrote the file, and `cryptography` 50 has no
+  `maxmem` knob, so "open this keyfile" was a request to burn as much CPU as
+  the header named -- a measured `n=2**19, p=524287` is about seven CPU-days for
+  one wrong passphrase. `KdfParams.check_bounded` now refuses `n` outside
+  `2**10`..`2**20`, `r > 16`, `p > 4` and `n*r > 2**23` (1 GiB of memory, the
+  ceiling a browser's `@noble/hashes` applies by default) in
+  `KeyfileHeader.__post_init__`, so the reader and the writer both enforce it
+  and this wallet cannot produce a file it would itself refuse. `keystore.ts`
+  mirrors the bounds in `parseKeyfile` and `createKeyfile`. `derive_key` is
+  deliberately left unbounded -- a harness has to be able to measure what a
+  hostile header would have cost -- and its docstring now says so.
+
+### Security
+
+- **The wallet and the landing page send `Content-Security-Policy`,
+  `X-Frame-Options: DENY` and `Referrer-Policy: no-referrer`.** The page was
+  served without any of them: no `frame-ancestors`, so a passphrase could be
+  collected through a framed copy of the real app, and no `script-src`, so an
+  injected script had the whole origin. The policy is `script-src 'self'`
+  (the bundle has one external module entry and no inline script),
+  `connect-src 'self'`, `object-src 'none'`, `base-uri 'none'`,
+  `frame-ancestors 'none'`, plus `'unsafe-inline'` for styles only, because
+  `index.html` carries a small inline `<style>`. The apex landing page has no
+  script at all and gets a stricter policy. nginx drops inherited `add_header`
+  as soon as a location sets one, so the block is repeated in all six locations
+  and `tests/unit/test_deploy_explorer_headers.py` walks the config to keep it
+  that way; `watch-site.yml` now fails if the deployed origin stops sending it.
+
+- **The CLI says when a secret came from a weaker place.** `--nonce-secret` is
+  visible in `ps` and in shell history, and `SCCP_WALLET_PASSPHRASE` is
+  inherited by every child process and readable from `/proc/<pid>/environ`;
+  both still work -- a fresh devnet secret on a laptop is not a secret -- but
+  each now prints a one-line warning on stderr naming
+  `--nonce-secret-file`/`--passphrase-file` (mode 0600), which are documented
+  first in `--help` and are quiet. `PASSPHRASE_ENV` is described as the legacy
+  fallback it is.
+
+### Changed
+
+- `PROTOCOL.md` section 14 documents the object-id derivation, the
+  record-only-what-was-applied rule and the two limiters; `THREAT_MODEL.md`
+  gains a suppression row and an updated write-flood row; `OPEN_A_WALLET.md`
+  documents the KDF bounds and `EXPLORER_DEPLOYMENT.md` the response headers.
+- `/v1/gossip`'s docstring now says the signature is checked when the sender's
+  key is known, which is what the code does.
+
 ## [0.44.0] - 2026-11-29
 
 A maintainability release. Nothing here changes behaviour, a consensus rule, a
