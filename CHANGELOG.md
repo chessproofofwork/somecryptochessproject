@@ -5,6 +5,18 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
+## [Unreleased]
+
+### Fixed
+
+- **The landing page's applications grid no longer ends in a blank column.**
+  Retiring the Play card left its route off the page but left its space on it:
+  the grid is six columns wide, Explorer and Wallet spanned three each, and DEX
+  and Bridge spanned two each, so the last row finished four columns in and the
+  section ended in an empty third. The four cards are now an even two-by-two
+  grid — one per row below 780px — so the block is balanced at every width
+  without advertising a route the app does not serve.
+
 ## [0.45.0] - 2026-11-29
 
 The remediation release for the second audit of 2026-11-29
