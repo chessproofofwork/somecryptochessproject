@@ -41,8 +41,15 @@ U64_MAX: Final = 2**64 - 1
 DRAND_QUICKNET_PERIOD_SECONDS: Final = 3
 """quicknet publishes a round every 3 seconds (PROTOCOL.md section 6)."""
 
-DRAND_QUICKNET_ROUND_OFFSET: Final = 1
-"""``round(e) = mtp // period + offset`` for quicknet."""
+DRAND_QUICKNET_GENESIS_TIME: Final = 1692803367
+"""quicknet's ``genesis_time``, straight from ``GET /{chain-hash}/info``.
+
+Round 1 exists at this second and every later round is one period after the one
+before it, so a timestamp becomes a round only once this origin is subtracted.
+Counting from the Unix epoch instead (``mtp // 3 + 1``) names a round quicknet
+will not publish for another eighteen years -- and a fetched round that does not
+exist is a boundary that cannot be built at all.
+"""
 
 MTP_WINDOW: Final = 11
 """The median time past is taken over the last 11 block timestamps."""
@@ -371,26 +378,33 @@ def median_time_past(timestamps: Sequence[int]) -> int:
 def derive_drand_round(
     mtp: int,
     *,
+    genesis_time: int = DRAND_QUICKNET_GENESIS_TIME,
     period_seconds: int = DRAND_QUICKNET_PERIOD_SECONDS,
-    offset: int = DRAND_QUICKNET_ROUND_OFFSET,
 ) -> int:
-    """``round(e) = mtp // period_seconds + offset`` (PROTOCOL.md section 6)."""
+    """``round(e) = (mtp - genesis_time) // period_seconds + 1`` (PROTOCOL.md 6)."""
     if not isinstance(mtp, int) or isinstance(mtp, bool) or mtp < 0:
         raise BeaconError("median time past must be a non-negative integer")
+    if not isinstance(genesis_time, int) or isinstance(genesis_time, bool):
+        raise BeaconError("drand genesis time must be an integer")
+    if genesis_time < 0:
+        raise BeaconError("drand genesis time must not be negative")
     if not isinstance(period_seconds, int) or isinstance(period_seconds, bool):
         raise BeaconError("drand period must be an integer")
     if period_seconds <= 0:
         raise BeaconError("drand period must be positive")
-    if not isinstance(offset, int) or isinstance(offset, bool):
-        raise BeaconError("drand round offset must be an integer")
-    round_number = mtp // period_seconds + offset
+    if mtp < genesis_time:
+        raise BeaconError(
+            f"median time past {mtp} precedes drand's genesis time {genesis_time}: "
+            "there is no round to attest"
+        )
+    round_number = (mtp - genesis_time) // period_seconds + 1
     return _check_u64(round_number, "drand round")
 
 
 __all__ = [
     "BEACON_BYTES",
+    "DRAND_QUICKNET_GENESIS_TIME",
     "DRAND_QUICKNET_PERIOD_SECONDS",
-    "DRAND_QUICKNET_ROUND_OFFSET",
     "DRAND_SIGNATURE_BYTES",
     "MTP_WINDOW",
     "DrandVerifier",

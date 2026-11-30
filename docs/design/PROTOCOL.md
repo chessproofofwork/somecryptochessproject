@@ -334,9 +334,12 @@ Validation:
    `drand_used` disagrees with the rule is invalid, as is one whose fields are
    half-set.
 5. The round is deterministic:
-   `round(e) = mtp(H_e) // drand_period_seconds + drand_round_offset`, where
+   `round(e) = (mtp(H_e) - drand_genesis_time) // drand_period_seconds + 1`, where
    `mtp` is the median of the last 11 block timestamps ending at `H_e` (lower
-   median for an even count). quicknet uses 3 s and offset 1.
+   median for an even count). `drand_genesis_time` is the chain's `genesis_time`
+   from its `/info` document, the second round 1 was sealed at; quicknet uses
+   1692803367 and 3 s. A chain whose median time past precedes that origin has no
+   round to attest, and the boundary is invalid rather than attested by round 0.
 6. Recompute `B_e` and compare it with the declared `hash`.
 
 drand quicknet signs with BLS12-381. The reference implementation ships a
@@ -353,11 +356,15 @@ The attestation travels in the header of the block that opens the epoch
 must also declare which signature produced it. The miner that assembles that
 block fetches the round from a drand endpoint (`--drand-url`), retries on
 failure, and never falls back to a drand-less beacon; a node serves a verified
-round at `GET /v1/drand/{round}` for miners with no egress. Because the round is
-derived from median time past it is always in the past, so an outage delays the
-epoch boundary rather than making the attestation impossible. Testnet at
-`seal_bits = 0` rehearses the fetch, the carry and the consensus check, not the
-anti-grinding property, which needs seal work to matter.
+round at `GET /v1/drand/{round}` for miners with no egress. The endpoint is
+`{host}/{chain-hash}/public/{round}`, and the default names quicknet's chain
+hash: `api.drand.sh` serves several chains, and its bare `/public/{round}` route
+answers with a different one, whose signature the pinned key refuses. A bare
+host is only correct for a mirror that serves exactly the pinned chain. Because
+the round is derived from median time past it is always in the past, so an
+outage delays the epoch boundary rather than making the attestation impossible.
+Testnet at `seal_bits = 0` rehearses the fetch, the carry and the consensus
+check, not the anti-grinding property, which needs seal work to matter.
 
 
 ## 7. Pairing
@@ -1923,6 +1930,7 @@ inherits testnet and changes only what determinism needs:
 | `min_bond` | 0 | faucet funding is enough to register |
 | `genesis_timestamp` | 1700000000 | fixed median-time-past start |
 | `genesis_hash` | pinned in `NetworkParams` | one chain for every run |
+| `drand_chain` | off (`None`) | a public beacon would make every devnet history depend on it |
 
 Consensus-defined bootstrap lets the first three blocks be empty, which is
 exactly the window funding, registration and availability commitments need; the
@@ -1966,6 +1974,19 @@ testnet of equal-strength engines from drawing every game in an epoch.
   is consensus state (`swap_commit:` leaves in `state_root`), which is why a chain
   that never uses the feature keeps byte-identical roots and a chain that does
   stops agreeing with 0.46.0 at the first commitment.
+- **0.50.0 made drand a block-validity rule without a `sccp/v2` bump.** The
+  header's two attestation keys (`drand_round`, `drand_signature`) enter the
+  preimage only when they are present and are absent from every history built by
+  a network with `drand_chain = None`, so those keep byte-identical hashes. What
+  changes is validity: on mainnet and testnet the block that opens an epoch must
+  carry the derived round and a signature the pinned key accepts, which no 0.49.0
+  node requires, so the two disagree at the first epoch boundary and a 0.49.0
+  node refuses an attested header as an unknown field. The migration rule is the
+  0.46.0 one -- every validating node upgrades at one height, or the network
+  resets; the testnet resets on deploy. Round derivation reads the chain's
+  `genesis_time` (`drand_genesis_time` in `NetworkParams`), so the parameters
+  document changed with it: a document that still carries `drand_round_offset`
+  does not load.
 - The **one-scheme** rule is not a versioned option. These must stay true, and
   each has a test or a grep invariant behind it:
   - `SCHEMES`, `SCHEME_ED25519`, `SigningKey`, `ADDRESS_PQ` and

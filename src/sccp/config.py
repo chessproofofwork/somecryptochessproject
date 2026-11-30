@@ -528,7 +528,10 @@ class NetworkParams(BaseModel):
     # which is exactly the grinding drand exists to prevent (PROTOCOL.md 6).
     drand_chain: str | None = None
     drand_period_seconds: int | None = Field(default=None, ge=1)
-    drand_round_offset: int | None = None
+    drand_genesis_time: int | None = Field(default=None, ge=0)
+    # The chain's genesis_time: round 1 exists at this second. Without it a
+    # block's median time past cannot become a round number, and a guessed
+    # origin names a round nobody publishes.
 
     # Size caps
     max_block_bytes: int = Field(gt=0)
@@ -590,11 +593,11 @@ class NetworkParams(BaseModel):
             raise ConfigError("max_block_bytes must exceed the PGN and tx caps")
         if (self.max_supply is None) != (self.halving_interval is None):
             raise ConfigError("max_supply and halving_interval are set together or not at all")
-        drand_fields = (self.drand_period_seconds, self.drand_round_offset)
+        drand_fields = (self.drand_period_seconds, self.drand_genesis_time)
         if self.drand_chain is None and any(field is not None for field in drand_fields):
             raise ConfigError("drand timing constants require drand_chain")
         if self.drand_chain is not None and any(field is None for field in drand_fields):
-            raise ConfigError("drand_chain requires drand_period_seconds and drand_round_offset")
+            raise ConfigError("drand_chain requires drand_period_seconds and drand_genesis_time")
         if self.drand_chain is not None and self.drand_chain != "quicknet":
             raise ConfigError(
                 f"drand_chain {self.drand_chain!r} has no pinned verifier: only 'quicknet' "
@@ -707,9 +710,14 @@ TESTNET: Final = NetworkParams(
     # published -- there is no race against quicknet. A drand outage stalls the
     # testnet, which is the accepted cost of the rehearsal; the escape hatch is
     # redeploying with drand_chain=None, because the stack resets anyway.
+    #
+    # 1692803367 is quicknet's genesis_time from GET /{chain-hash}/info: the
+    # second round 1 was sealed. Round derivation needs it (PROTOCOL.md 6.5);
+    # the literals are here because protocol.beacon imports config, not the
+    # other way around, and tests pin the pair against the constants.
     drand_chain="quicknet",
     drand_period_seconds=3,
-    drand_round_offset=1,
+    drand_genesis_time=1_692_803_367,
     max_block_bytes=1_048_576,
     max_pgn_bytes=262_144,
     max_tx_bytes=131_072,
@@ -749,7 +757,7 @@ MAINNET: Final = NetworkParams(
     book_version="v1",
     drand_chain="quicknet",
     drand_period_seconds=3,
-    drand_round_offset=1,
+    drand_genesis_time=1_692_803_367,
     max_block_bytes=1_048_576,
     max_pgn_bytes=262_144,
     max_tx_bytes=131_072,
@@ -781,7 +789,7 @@ DEVNET: Final = NetworkParams.model_validate(
         # round would make every devnet history depend on a public beacon.
         "drand_chain": None,
         "drand_period_seconds": None,
-        "drand_round_offset": None,
+        "drand_genesis_time": None,
         "genesis_timestamp": 1_700_000_000,
         "genesis_hash": "b39bc641b57d5d5cb6a088f7b45d6a048592943aaf438327168cd11e2767fded",
     }

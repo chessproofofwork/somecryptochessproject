@@ -27,7 +27,7 @@ from sccp.config import DEVNET, TESTNET, NetworkParams
 def _devnet_with_drand_off() -> NetworkParams:
     """Devnet parameters (no drand), for a state we can populate cheaply."""
     document = DEVNET.model_dump()
-    document.update(drand_chain=None, drand_period_seconds=None, drand_round_offset=None)
+    document.update(drand_chain=None, drand_period_seconds=None, drand_genesis_time=None)
     return NetworkParams.model_validate(document)
 
 
@@ -59,7 +59,7 @@ def measure_bootstrap(tmp_path: Path) -> None:
     write_stack(tmp_path, passphrase="measure-capacity-passphrase")
     miners = bootstrap.load_stack(tmp_path)
     document = TESTNET.model_dump()
-    document.update(drand_chain=None, drand_period_seconds=None, drand_round_offset=None)
+    document.update(drand_chain=None, drand_period_seconds=None, drand_genesis_time=None)
     params = NetworkParams.model_validate(document)
     service, blocks, _relay = bootstrap.build_chain(miners, engine="ab" * 32, params=params)
     try:

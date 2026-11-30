@@ -9,8 +9,8 @@ import pytest
 
 from sccp.errors import BeaconError
 from sccp.protocol.beacon import (
+    DRAND_QUICKNET_GENESIS_TIME,
     DRAND_QUICKNET_PERIOD_SECONDS,
-    DRAND_QUICKNET_ROUND_OFFSET,
     beacon_digest,
     beacon_hash,
     commitment,
@@ -286,14 +286,23 @@ def test_median_time_past_uses_last_eleven_and_is_platform_stable() -> None:
         median_time_past([1.5])  # type: ignore[list-item]
 
 
-def test_derive_drand_round_is_deterministic() -> None:
-    assert derive_drand_round(0) == DRAND_QUICKNET_ROUND_OFFSET
-    assert derive_drand_round(2) == 1
-    assert derive_drand_round(3) == 2
-    assert derive_drand_round(10) == 10 // DRAND_QUICKNET_PERIOD_SECONDS + 1
-    assert derive_drand_round(10) == derive_drand_round(10)
-    assert derive_drand_round(10, period_seconds=5, offset=0) == 2
+def test_derive_drand_round_counts_from_the_chain_genesis() -> None:
+    """Round 1 is the genesis second; every period after it adds one round.
+
+    Counting from the Unix epoch instead names a round that is hundreds of
+    millions of rounds in quicknet's future, and drand refuses to serve it
+    (``425 Too Early``), so no boundary that needed it could ever be built.
+    """
+    genesis = DRAND_QUICKNET_GENESIS_TIME
+    assert derive_drand_round(genesis) == 1
+    assert derive_drand_round(genesis + 2) == 1
+    assert derive_drand_round(genesis + 3) == 2
+    assert derive_drand_round(genesis + 10) == 10 // DRAND_QUICKNET_PERIOD_SECONDS + 1
+    assert derive_drand_round(genesis + 10) == derive_drand_round(genesis + 10)
+    assert derive_drand_round(genesis + 10, period_seconds=5) == 3
+    with pytest.raises(BeaconError, match="precedes drand's genesis"):
+        derive_drand_round(genesis - 1)
     with pytest.raises(BeaconError):
-        derive_drand_round(10, period_seconds=0)
+        derive_drand_round(genesis + 10, period_seconds=0)
     with pytest.raises(BeaconError):
         derive_drand_round(-1)

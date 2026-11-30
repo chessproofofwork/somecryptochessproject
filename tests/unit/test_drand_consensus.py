@@ -31,6 +31,7 @@ from sccp.chain.mempool import Mempool
 from sccp.config import DEVNET, NetworkParams
 from sccp.errors import BlockValidationError, ChainError
 from sccp.miner.block_builder import BlockBuilder, DrandAttestation
+from sccp.protocol.models import Block
 
 # quicknet round 1, as published (the same vector test_drand.py verifies).
 ROUND_ONE_SIGNATURE = (
@@ -50,7 +51,7 @@ def _drand_params(*, epoch_length: int) -> NetworkParams:
     document.update(
         drand_chain="quicknet",
         drand_period_seconds=3,
-        drand_round_offset=1,
+        drand_genesis_time=0,
         epoch_length=epoch_length,
         genesis_hash=None,
         genesis_timestamp=0,
@@ -175,6 +176,34 @@ def test_the_pinned_round_is_accepted_and_committed_by_the_header(
     assert record.beacon is not None
     assert record.beacon.drand_used
     assert record.beacon.hash == block.header.beacon_hash
+
+
+def test_an_attested_header_survives_the_wire_format(
+    one_block_epochs: Chain, protocol_accounts: Any
+) -> None:
+    """The bootstrap publishes JSON, and the node re-verifies what it receives.
+
+    ``deploy/bootstrap_testnet_stack.py`` builds a boundary in one process and
+    POSTs it to the node in another, so the attestation has to survive
+    ``model_dump(mode="json")`` with both fields intact; a dropped or re-encoded
+    signature would only show up as a refused block in a deployed stack.
+    """
+    chain = one_block_epochs
+    chain.add_block(_propose(chain, protocol_accounts["alice"].keypair, timestamp=1))
+    block = _propose(
+        chain,
+        protocol_accounts["alice"].keypair,
+        timestamp=2,
+        drand=DrandAttestation(round=1, signature=ROUND_ONE_SIGNATURE),
+    )
+
+    received = Block.model_validate_json(block.model_dump_json())
+    assert received.header.drand_round == 1
+    assert received.header.drand_signature == ROUND_ONE_SIGNATURE
+    assert received.header.model_dump() == block.header.model_dump()
+    connected = _connect(chain, received)
+    assert connected.state.epochs[2].beacon is not None
+    assert connected.state.epochs[2].beacon.drand_used
 
 
 def test_a_round_the_history_does_not_derive_is_rejected(

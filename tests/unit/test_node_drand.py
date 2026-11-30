@@ -15,6 +15,7 @@ import pytest
 
 from sccp.errors import DrandUnavailableError
 from sccp.node.drand import DEFAULT_DRAND_URL, DrandFeed
+from sccp.protocol.drand import QUICKNET_CHAIN_HASH
 
 ROUND = 1
 SIGNATURE = (
@@ -62,9 +63,35 @@ def test_a_published_round_is_verified_and_then_cached() -> None:
     assert first.signature == SIGNATURE
     assert first.randomness == RANDOMNESS
     assert first.network == "devnet"
-    assert calls == [f"{DEFAULT_DRAND_URL}/public/2/{ROUND}"]
+    assert calls == [f"{DEFAULT_DRAND_URL}/public/{ROUND}"]
     assert feed.cached(ROUND) == first
     assert feed.attestation(ROUND) == (ROUND, SIGNATURE)
+
+
+def test_the_default_endpoint_names_the_pinned_chain() -> None:
+    """The URL a boundary fetches has drand's shape, not an invented one.
+
+    ``/public`` *is* the beacon route and the round follows it directly; there is
+    no version segment. A ``/public/2/{round}`` path answers 404 from the real
+    API, which is what broke the first deployed ephemeral stack: every boundary
+    could build its block except the one that had to attest a round.
+    """
+    feed = DrandFeed(network="testnet")
+    assert f"https://api.drand.sh/{QUICKNET_CHAIN_HASH}" == DEFAULT_DRAND_URL
+    assert feed.url_for(1) == f"https://api.drand.sh/{QUICKNET_CHAIN_HASH}/public/1"
+    assert "/public/2/" not in feed.url_for(1)
+
+
+def test_a_bare_host_addresses_the_one_chain_it_serves() -> None:
+    """A single-chain mirror can drop the hash; ``api.drand.sh`` cannot.
+
+    ``https://api.drand.sh/public/{round}`` does answer, but with another chain's
+    signature -- quicknet's verifier refuses it -- so the default URL names the
+    chain hash rather than only the host. A self-hosted drand that serves exactly
+    one chain may still be given as a bare host.
+    """
+    feed = DrandFeed(network="testnet", base_url="https://drand.example")
+    assert feed.url_for(7) == "https://drand.example/public/7"
 
 
 def test_a_signature_that_does_not_verify_is_never_cached() -> None:

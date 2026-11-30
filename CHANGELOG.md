@@ -5,6 +5,71 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
+## [0.50.0] - 2026-11-30
+
+The drand consensus release. Mixing was a per-beacon flag that nothing supplied:
+`epoch_beacon` derived pure commit/reveal beacons, so the roster that controls
+the reveal nonces could pick, per epoch, whichever of the two valid beacons
+paired it with a colluding account. The network decides now: mainnet and testnet
+require a quicknet round on every epoch boundary, and devnet runs with drand off
+so fixtures keep their hashes. Consensus changes: the block that opens an epoch
+carries `drand_round` and `drand_signature`, `connect_block` rejects a boundary
+without them, and round derivation counts from the chain's genesis. A 0.49.0 node
+accepts a boundary that carries no attestation and this tree does not, so the two
+disagree at the first epoch of a drand network. No `sccp/v2` bump is needed: the
+header preimage gains the two keys only when they are present, and a 0.49.0 node
+rejects an attested header as an unknown field rather than mis-hashing it.
+
+### Changed
+
+- **`drand_chain` is a network parameter (`PROTOCOL.md` §6).** quicknet for
+  mainnet and testnet, `None` for devnet. Only a chain with a bundled verifier is
+  accepted, so an unpinned chain fails at configuration time instead of at the
+  first boundary, and `beacon_grace_blocks` is gone: the rule is the parameter,
+  not a window around it.
+- **The epoch-opening block attests a round.** `chain/block.py: connect_block`
+  derives the round from the parent's median time past and rejects a missing
+  attestation, a round the history does not derive (which would be a free bit),
+  a signature the pinned key refuses, an attestation on any other block, and an
+  attestation on a beacon-only network. `BlockBuilder` mixes in the
+  `DrandAttestation` it is given and refuses to build a boundary block without
+  one; it still does no I/O.
+- **The node fetches rounds.** `node/drand.py` verifies before caching, retries
+  transient failures and never falls back to a drand-less beacon, so an outage
+  delays a boundary instead of silently un-attesting it. `GET /v1/drand/{round}`
+  serves a round this node verified, for miners with no egress, and
+  `node run --drand-url` takes either an endpoint or a `{round}` template pointing
+  at a peer's proxy. Without a feed the miner's boundary fails with a message that
+  names the flag; `--drand-url ''` is how an operator says boundaries may stall.
+- **`drand_round_offset` is replaced by `drand_genesis_time`.** Round 1 exists at
+  the chain's genesis second, so the rule is
+  `(mtp - genesis_time) // period + 1`. The old field was a constant with no
+  chain-specific meaning; a network document that still carries it does not
+  load. quicknet's value is `1692803367`, from `GET /{chain-hash}/info`.
+
+### Fixed
+
+- **The drand HTTP path had no version segment.** `DrandFeed` built
+  `{host}/public/2/{round}`, which answers 404. The beacon route is
+  `{host}/public/{round}`, optionally under a chain hash, and the default endpoint
+  now names quicknet's (`api.drand.sh/{chain-hash}`): the un-hashed route does
+  answer, with a different chain's signature that the pinned key refuses. The
+  first `deploy-testnet-miners` run after the parameter landed stopped here -- the
+  bootstrap could not fetch a single round.
+- **The round was derived from the Unix epoch.** `mtp // 3 + 1` named round
+  598,689,990 while quicknet was publishing round 34,422,262, so every fetch
+  answered `425 Too Early` and no node could have sealed an epoch boundary on
+  testnet or mainnet. A median time past before the genesis second is now an
+  error rather than round 0.
+
+### Notes
+
+- `docs/setup/TESTNET_DEPLOYMENT.md` gained the egress note the change needs: the
+  bootstrap and the node both call `api.drand.sh`, and a VM without egress stalls
+  at the first boundary.
+- `WHITEPAPER.md` §9.4/§17.2, `protocol/drand.py` and
+  `docs/design/IMPLEMENTATION_PLAN.md` no longer say the chain does not use drand.
+
 ## [0.49.0] - 2026-11-30
 
 The drand release: the optional mix-in described in `PROTOCOL.md` §6 is now

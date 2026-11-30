@@ -1,6 +1,6 @@
 # Next steps and improvement areas
 
-> Status: protocol v1 through release 0.49.0 is implemented -- the chain, the
+> Status: protocol v1 through release 0.50.0 is implemented -- the chain, the
 > relay, the engine miner, the hybrid wallet, the browser wallet and explorer,
 > variant assets, the native DEX and the HTLC bridge. This is a forward-looking
 > engineering document. It lists the work still needed, in priority order, and
@@ -77,7 +77,7 @@ still open.
 | Decision: no automated market maker | 0.46.0 | Liquidity stays operator-supplied (`BIG_PICTURE.md` §7.6); a future quoter needs an inventory cap and a kill switch before it touches real funds |
 | Commit-reveal swaps and multi-publisher seed lists | 0.48.0 | `chain/dex.py: swap_commitment`, `chain/tx.py: _validate_swap_commit`, `chain/state.py: SwapCommitment`, `wallet/service.py: build_swap_commit`, `sccp dex swap --private`, `node/discovery.py: SeedList.publisher`, `docs/operations/PEER_DISCOVERY.md` |
 | Pinned drand quicknet verifier | 0.49.0 | `protocol/drand.py` pins the chain hash and the 96-byte G2 public key and is injected by `sccp verify proof`; four real quicknet rounds are pinned in `tests/unit/test_drand.py` |
-| drand as a network parameter | unreleased | `config.py: drand_chain` (mainnet and testnet `quicknet`, devnet off), `chain/block.py: _check_drand` enforces it in both directions and the opening block carries `drand_round`/`drand_signature`, `node/drand.py` verifies before caching, `GET /v1/drand/{round}` proxies a verified round, `sccp node run --drand-url`; `tests/unit/test_drand_consensus.py`, `tests/unit/test_node_drand.py` |
+| drand as a network parameter | 0.50.0 | `config.py: drand_chain` (mainnet and testnet `quicknet`, devnet off) plus the chain's `period_seconds` and `genesis_time`, `chain/block.py: _check_drand` enforces it in both directions and the opening block carries `drand_round`/`drand_signature`, `node/drand.py` verifies before caching, `GET /v1/drand/{round}` proxies a verified round, `sccp node run --drand-url`; `tests/unit/test_drand_consensus.py`, `tests/unit/test_node_drand.py` |
 
 ---
 
@@ -100,8 +100,8 @@ operator can trust without looking.
 ### 2.2 Priority 0 — remove trusted operational edges
 
 `sccp miner run` submits timeout claims itself (0.34.0) and the drand verifier
-is pinned (0.49.0); both are recorded in section 1.1. One in-memory limit is
-left:
+is pinned (0.49.0) and now enforced by the network (0.50.0); both are recorded in
+section 1.1. One in-memory limit is left:
 
 | Work | Why it matters | Done when |
 | --- | --- | --- |
@@ -255,7 +255,7 @@ audit and the measurement a long testnet run provides.
 - **Load and soak testing.** The default suite is fast and deterministic but
   does not measure throughput, latency or long-run memory use.
 - **Browser UI assurance.** `src/web` is covered by vitest (26 files, 245 tests
-  at 0.49.0) with a stub DOM, which catches builder and rendering regressions
+  at 0.50.0) with a stub DOM, which catches builder and rendering regressions
   but never opens a real file dialog or talks to a live node. There is no
   Playwright or devnet end-to-end run, so "create a wallet, fund it, send,
   export the keyfile, open it with the CLI" is exercised by hand (see

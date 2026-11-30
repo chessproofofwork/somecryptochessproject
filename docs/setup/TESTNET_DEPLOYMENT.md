@@ -123,6 +123,20 @@ The deployment is deliberately destructive: `down -v` deletes the chain and
 relay state before every deploy. That is what lets the deterministic bootstrap
 start at height 0. Do not point this workflow at a chain whose history matters.
 
+## drand egress
+
+Testnet runs drand (PROTOCOL.md section 6), so the bootstrap and the node both
+make outbound HTTPS requests: the bootstrap while it builds the epoch boundaries
+in its 19-block window, the node whenever it seals one. The endpoint is
+`https://api.drand.sh/<quicknet chain hash>/public/<round>`, which is
+`DEFAULT_DRAND_URL`, and the chain hash is part of the URL on purpose --
+`api.drand.sh/public/<round>` answers with a different chain's signature, which
+the pinned key refuses. If the VM has no egress, point both at a proxy that does
+(`SCCP_DRAND_URL` is not a compose variable yet: pass `--drand-url` in the
+service command) or accept that the stack stops at its first boundary. A failure
+here is visible in the bootstrap log as `cannot fetch drand round ... 425 Too
+Early` (the round has not been published yet) or a 404 (the URL is not drand's).
+
 ## Match window and registration lifetime
 
 The bootstrap registers the four fixed miners and the three witnesses once, for
