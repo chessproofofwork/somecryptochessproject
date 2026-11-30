@@ -101,12 +101,13 @@ competing honestly. It is not "cheating is impossible".
 | --- | --- | --- |
 | Fabricated game without a certificate | `verify_win_proof` requires both seat signatures over the certificate, the beacon-selected opening, a legal PGN, and matching `game_hash`/`plies` (`protocol/verification.py`, `tests/unit/test_verification.py`) | A fabricated game that is *legal and co-signed* is out of scope (that is self-play, below) |
 | Sybil pairing | Pairing prefers identity-diverse opponents; bond and funding heuristics live at the operator layer (`protocol/pairing.py`) | Distinct infrastructure and independent funding defeat the heuristic |
-| Opponent shopping | Commit-reveal beacon selects opening and pairing; every node recomputes it (`protocol/beacon.py`, `protocol/pairing.py`) | Last-revealer bias while `drand_used = 0` (the chain's only mode today); the mix-in is checkable but unsupplied; no slashing evidence for one bit |
+| Opponent shopping | Commit-reveal beacon selects opening and pairing; every node recomputes it, and on mainnet and testnet it is mixed with a pinned drand round (`protocol/beacon.py`, `protocol/pairing.py`, `chain/block.py: _check_drand`) | A colluding roster still controls the reveal nonces; drand removes the *free bit* but not the smaller bias that needs seal work to exploit, and testnet (`seal_bits = 0`) rehearses the path without that property. On a drand network an outage is a liveness dependency: boundaries wait for the round |
 | Matchmaker censorship | Any node recomputes matchups from the beacon; miners may submit proofs earned elsewhere | Liveness still needs *some* relay |
 | Loser stalls to deny a win | Clocks auto-flag, receipts are signed, a bonded `timeout_claim` has a dispute window, and finalising charges the staller 10% of the miner bond split claimant/quorum/burn (`protocol/clocks.py`, `chain/timeout.py: apply_stall_slash`) | Needs available witnesses (the relay refuses to pair below quorum); see forged timeout |
 | Forged timeout | Receipt signatures, monotonic plies, later-move dispute, claimant bond (`chain/timeout.py`) | A colluding witness quorum can still fabricate a flag; the bond plus the 10% stall slash make a false claim expensive but not impossible |
 | Replayed game | `game_hash`/`match_id` registries, proof-id uniqueness, registries rebuilt on reorg (`chain/state.py`, `chain/tx.py`) | A game can be reused on a competing fork inside the finality window |
 | Self-assigned or inflated Elo | Ratings are not consensus state: no block field, transaction or route accepts a rating, and the node replays settled proofs with Glicko-2 (`ratings.py`, `node/service.py: ratings`, `tests/unit/test_ratings.py`) | Two colluding seats can trade wins and inflate each other; a rating measures results, not intent, and is provisional until 10 games |
+| drand endpoint unavailable, stale or lying | A boundary block requires the round its own history derives, and the pinned verifier checks the signature before it is mixed in; the node caches verified rounds and serves them at `/v1/drand/{round}`, and the miner never falls back to a drand-less beacon (`node/drand.py`, `chain/block.py`) | Liveness: while no round can be fetched the boundary stalls (safe, visible, recoverable once quicknet publishes). A wrong or forged round is rejected, not adopted |
 | Invalid block | Full validation on receipt and on replay, headers-first sync (`chain/block.py`, `chain/chain.py`, `node/service.py: sync_from`, `node/p2p.py: plan_sync`) | A bug in validation code; tested, not proven absent |
 | Quantum forgery of a spend | Every address is a version-1 program over the full 32-byte digest, every transaction signature must have both Ed25519 and ML-DSA-65 halves verify over the same scheme-tagged txid, and there is no classical path to fall back to (`crypto/pq.py`, `crypto/address.py`, `chain/tx.py`, `tests/unit/test_pq.py`) | Breaking ML-DSA-65 (or its implementation) is the only way in; the curve is young and its implementation surface is larger than Ed25519's |
 | Quantum forgery of a game result or clock | Certificates and results are hybrid-signed, and the result payload carries `move_commitment`; refused-checkmate and flag evidence carry a witness-quorum hybrid checkpoint over the folded stream (`protocol/commitments.py`, `protocol/clocks.py`, `chain/timeout.py`, `tests/unit/test_commitments.py`, `tests/unit/test_clocks.py`) | A colluding witness quorum can still fabricate a flag; per-ply signatures stay Ed25519 and are only as good as the checkpoint that anchors them |
@@ -283,11 +284,20 @@ Open items that affect this model:
 6. An external audit of `contracts/EthHtlc.sol` plus a published static-analysis
    run (Slither or equivalent). This gates the bridge's mainnet use.
 
-The drand verifier is no longer open: `protocol/drand.py` pins quicknet's chain
-key and `sccp verify proof` checks `drand_used = 1` beacons offline. That does
-not change the shipped chain's exposure -- `epoch_beacon` still derives pure
-commit/reveal beacons and nothing supplies a signature -- so the last-revealer
-residual in section 4 stands until the mix-in is wired into a block.
+The drand verifier is pinned and now *supplied*: `protocol/drand.py` holds
+quicknet's chain key, and on every network with `drand_chain` set, the block that
+opens an epoch must carry the round its own median time past derives, which
+`connect_block` checks (`_check_drand`) before the signature is mixed into
+`B_e`. The residual is the dependency, not the verifier: quicknet is a public
+service, so a genuine outage delays an epoch boundary until the round is
+published. That is a stall, not a fork -- every node computes the same round
+from the same history, so nobody can substitute one -- and the mitigations are
+operational: the node's verified round cache and `/v1/drand/{round}` proxy, the
+`--drand-url` template for a deployment with no egress, and an alert on the
+distance between the tip's required round and the last verified one. Testnet
+runs the same path at `seal_bits = 0` to rehearse fetch, carry and check; it
+does not rehearse the anti-grinding property, because without seal work a miner
+loses nothing by picking the beacon it prefers.
 
 ## 7. Explicit non-goals
 

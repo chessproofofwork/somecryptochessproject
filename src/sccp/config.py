@@ -522,8 +522,12 @@ class NetworkParams(BaseModel):
     # networks and for tests of the built-in path.
     variants: tuple[VariantParams, ...] = ()
 
-    # Beacon
-    beacon_grace_blocks: int = Field(ge=0)
+    # Beacon. ``drand_chain`` is a network-wide switch, never a per-epoch
+    # choice: when it is set every epoch beacon must carry the pinned
+    # signature for the derived round, and when it is unset no beacon may.
+    # A per-beacon flag would let the miner of the epoch's opening block pick
+    # whichever of the two valid beacons pairs it with a colluding account,
+    # which is exactly the grinding drand exists to prevent (PROTOCOL.md 6).
     drand_chain: str | None = None
     drand_period_seconds: int | None = Field(default=None, ge=1)
     drand_round_offset: int | None = None
@@ -538,6 +542,15 @@ class NetworkParams(BaseModel):
     mempool_ttl_blocks: int = Field(default=64, ge=1)
     snapshot_interval: int = Field(default=100, ge=1)
     reorg_depth: int = Field(default=10, ge=1)
+
+    @property
+    def drand_required(self) -> bool:
+        """Whether every epoch beacon on this network must carry a drand signature.
+
+        The rule is a parameter, not a per-beacon decision, so no epoch can opt
+        out of the beacon it would have got (see the field comment above).
+        """
+        return self.drand_chain is not None
 
     @property
     def max_money(self) -> int | None:
@@ -584,6 +597,11 @@ class NetworkParams(BaseModel):
             raise ConfigError("drand timing constants require drand_chain")
         if self.drand_chain is not None and any(field is None for field in drand_fields):
             raise ConfigError("drand_chain requires drand_period_seconds and drand_round_offset")
+        if self.drand_chain is not None and self.drand_chain != "quicknet":
+            raise ConfigError(
+                f"drand_chain {self.drand_chain!r} has no pinned verifier: only 'quicknet' "
+                "is bundled, and an unpinned chain cannot be checked offline"
+            )
 
         max_money = self.max_money
         if max_money is not None:
@@ -686,7 +704,15 @@ TESTNET: Final = NetworkParams(
     max_plies=300,
     nodes_per_move=50_000,
     book_version="dev-1",
-    beacon_grace_blocks=4,
+    # Testnet runs drand for one reason: to rehearse mainnet's mandatory path
+    # before mainnet exists. Blocks are 30 s and the round derives from median
+    # time past, so the round a boundary needs is minutes old and already
+    # published -- there is no race against quicknet. A drand outage stalls the
+    # testnet, which is the accepted cost of the rehearsal; the escape hatch is
+    # redeploying with drand_chain=None, because the stack resets anyway.
+    drand_chain="quicknet",
+    drand_period_seconds=3,
+    drand_round_offset=1,
     max_block_bytes=1_048_576,
     max_pgn_bytes=262_144,
     max_tx_bytes=131_072,
@@ -724,7 +750,6 @@ MAINNET: Final = NetworkParams(
     max_plies=400,
     nodes_per_move=250_000,
     book_version="v1",
-    beacon_grace_blocks=6,
     drand_chain="quicknet",
     drand_period_seconds=3,
     drand_round_offset=1,
@@ -754,7 +779,12 @@ DEVNET: Final = NetworkParams.model_validate(
         "registration_epochs": 10,
         "unbond_delay": 50,
         "timeout_dispute_window": 2,
-        "beacon_grace_blocks": 2,
+        # Devnet inherits testnet's parameters wholesale, so the drand switch has
+        # to be turned off explicitly: fixtures pin block hashes, and a drand
+        # round would make every devnet history depend on a public beacon.
+        "drand_chain": None,
+        "drand_period_seconds": None,
+        "drand_round_offset": None,
         "genesis_timestamp": 1_700_000_000,
         "genesis_hash": "e10f1b50e67163e25b9ab1afcae03c90731117f693c4a71c9c7aaef59758a496",
     }

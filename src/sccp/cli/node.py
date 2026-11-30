@@ -26,6 +26,7 @@ from sccp.node.discovery import (
     system_resolver,
     vet_peer,
 )
+from sccp.node.drand import DEFAULT_DRAND_URL, DrandFeed
 from sccp.node.miner import NodeMiner, proof_summary
 from sccp.node.service import HttpPeerClient, NodeService, sync_peers
 from sccp.token_notes import (
@@ -330,6 +331,7 @@ def _start_node_miner(
         clock=service.clock,
         mine_bootstrap=mine_bootstrap,
         min_interval_seconds=mine_interval_seconds,
+        drand=service.drand,
     )
     stop = Event()
     thread = Thread(
@@ -345,6 +347,25 @@ def _start_node_miner(
     thread.start()
     typer.echo(f"mining proof blocks for {miner_address}")
     return stop, thread
+
+
+def _configure_drand(service: NodeService, url: str | None) -> None:
+    """Attach the verified-round feed a drand network's boundaries need.
+
+    A drand network cannot open an epoch without the round, so "no feed" is not
+    a neutral default: it means boundaries stall. The default is therefore
+    quicknet itself, ``--drand-url ''`` disables the feed on purpose (a node
+    that only validates blocks needs no outbound HTTPS), and a URL containing
+    ``{round}`` points at a peer's ``/v1/drand/{round}`` proxy for a deployment
+    without egress.
+    """
+    if url == "":
+        return
+    if url is None and not service.params.drand_required:
+        return
+    feed = DrandFeed(network=service.params.network_id, base_url=url or DEFAULT_DRAND_URL)
+    service.drand = feed
+    typer.echo(f"drand: {feed.base_url}", err=True)
 
 
 def _serve_node(
@@ -515,6 +536,17 @@ def node_run(
             help="Let --mine extend the empty bootstrap window (off for pre-built chains).",
         ),
     ] = True,
+    drand_url: Annotated[
+        str | None,
+        typer.Option(
+            "--drand-url",
+            help=(
+                "drand endpoint for the epoch beacon's round; include '{round}' to use a "
+                "template such as a peer's /v1/drand/{round}. Empty string disables the "
+                "feed. Defaults to quicknet on a network that requires drand."
+            ),
+        ),
+    ] = None,
     web: Annotated[
         bool,
         typer.Option(
@@ -656,6 +688,7 @@ def node_run(
     discovery_thread: Thread | None = None
     try:
         _configure_node_service(service, limits, no_faucet)
+        _configure_drand(service, drand_url)
         if resolve_endpoints:
             service.provenance_index(resolver=system_resolver)
         _add_node_peers(service, peers)

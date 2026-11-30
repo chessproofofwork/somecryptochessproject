@@ -238,6 +238,21 @@ class EpochView(ProtocolModel):
     ended_at_height: int | None = Field(default=None, ge=0)
 
 
+class DrandRound(ProtocolModel):
+    """``GET /v1/drand/{round}``: one quicknet round this node has verified.
+
+    ``randomness`` is drand's own published field, ``sha256(signature)``. The
+    node serves the round only after checking the signature against the pinned
+    key, so a caller can mix it into a beacon without a BLS verifier of its own
+    -- which is how a miner behind an egress firewall still attests correctly.
+    """
+
+    network: str = Field(min_length=1)
+    round: int = Field(ge=1)
+    signature: str = Field(pattern=r"^[0-9a-f]{96}$")
+    randomness: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
 class BlockView(ProtocolModel):
     """``GET /v1/blocks/{height_or_hash}``: the block plus its position."""
 
@@ -656,6 +671,7 @@ __all__ = [
     "BridgeView",
     "DifficultyPoint",
     "DifficultyView",
+    "DrandRound",
     "EpochView",
     "FaucetRequest",
     "FaucetView",

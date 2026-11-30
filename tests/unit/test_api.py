@@ -35,6 +35,7 @@ from sccp.crypto.address import encode_address
 from sccp.crypto.pq import hybrid_keypair_from_seed
 from sccp.errors import MempoolError, ProtocolError
 from sccp.node.app import OPENAPI_TAGS, create_app, openapi_contract
+from sccp.node.models import DrandRound
 from sccp.node.service import NodeService
 from sccp.transport import client_for
 from sccp.version import PROTOCOL_VERSION
@@ -1010,6 +1011,43 @@ def test_the_explorer_mount_does_not_shadow_the_documentation(tmp_path: Path) ->
     assert docs.status_code == 200
     assert "swagger-ui" in docs.text
     assert spec.status_code == 200
+
+
+def test_drand_rounds_are_served_only_when_the_node_has_a_feed() -> None:
+    """A node with no feed says so (404) instead of inventing a round.
+
+    Serving a verified round is what lets a miner behind an egress firewall
+    attest correctly, so the route must exist; a node that was never given a
+    feed answering ``404`` is what keeps "no egress" from becoming "wrong
+    beacon".
+    """
+    service = _node()
+    with _client(service) as client:
+        missing = client.get("/v1/drand/1")
+        assert missing.status_code == 404
+
+    class _Feed:
+        def round(self, round_number: int) -> DrandRound:
+            return DrandRound(
+                network=DEVNET.network_id,
+                round=round_number,
+                signature=(
+                    "b55e7cb2d5c613ee0b2e28d6750aabbb78c39dcc96bd9d38c2c2e12198df9557"
+                    "1de8e8e402a0cc48871c7089a2b3af4b"
+                ),
+                randomness="1466a6cd24e327188770752f6134001c64d6efcc590ccc26b721611ad96f165a",
+            )
+
+        def close(self) -> None:
+            return None
+
+    service.drand = _Feed()  # type: ignore[assignment]
+    with _client(service) as client:
+        served = client.get("/v1/drand/1")
+        assert served.status_code == 200
+        assert served.json()["round"] == 1
+        assert client.get("/v1/drand/0").status_code == 404
+    service.close()
 
 
 def test_every_route_is_documented_and_grouped() -> None:

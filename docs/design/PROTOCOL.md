@@ -306,6 +306,16 @@ contributes 64 bytes (32-byte commitment + 32-byte nonce); entries are sorted as
 byte strings, so reveal order never affects the result. `u64(x)` is 8-byte
 big-endian.
 
+Whether drand is mixed in is a **network parameter**, not a per-beacon choice.
+`drand_chain` is set in the network's parameters (quicknet for mainnet; testnet
+too, to rehearse the path) and then every epoch beacon on that network carries
+the attestation. `drand_used` on a beacon is derived from that rule and is
+consensus-checked in both directions, so no epoch can opt out: the roster that
+controls the reveal nonces could otherwise pick, per epoch, whichever of the two
+valid beacons pairs it with a colluding account -- a free bit, which is exactly
+what drand is there to remove. A network with `drand_chain = None` (devnet)
+derives the plain digest and refuses any beacon that carries an attestation.
+
 Validation:
 
 1. `network` is the verifier's network and `epoch` is the epoch being checked.
@@ -316,10 +326,13 @@ Validation:
 3. Availability with no reveal is **not** a beacon error: the miner is omitted
    from the epoch roster and the withholding is public, so the chain or relay can
    record it.
-4. `drand_used = 1` requires both `drand_round` and a 48-byte (96 hex chars)
-   `drand_signature`, plus a verifier that accepts `(round, signature)`.
-   A flag with no signature, a signature with the flag clear, or a missing
-   verifier is invalid. `drand_used = 0` is always valid and needs no verifier.
+4. On a drand network the opening block of every epoch that has a beacon must
+   carry `drand_round` and a 48-byte (96 hex chars) `drand_signature`, the round
+   must be the one derived below, and a verifier pinned to `drand_chain` must
+   accept `(round, signature)`. No other block may carry either field, and no
+   block on a network without `drand_chain` may carry them. A beacon whose
+   `drand_used` disagrees with the rule is invalid, as is one whose fields are
+   half-set.
 5. The round is deterministic:
    `round(e) = mtp(H_e) // drand_period_seconds + drand_round_offset`, where
    `mtp` is the median of the last 11 block timestamps ending at `H_e` (lower
@@ -331,10 +344,21 @@ verifier pinned to quicknet's chain hash and 96-byte G2 public key
 (`protocol/drand.py`); it checks
 `e(signature, G2) = e(H(SHA256(u64(round))), pk)` with the `..._SSWU_RO_NUL_`
 hash-to-curve tag. `sccp verify proof` always supplies that verifier, so a
-`drand_used = 1` beacon is verifiable offline. A beacon attested by any other
-drand chain fails closed: one key is pinned, not a key server. The chain itself
-still derives pure commit/reveal beacons (`epoch_beacon` passes no signature),
-so pinning the verifier makes `drand_used = 1` checkable, not automatic.
+beacon with an attestation is verifiable offline. A beacon attested by any other
+drand chain fails closed: one key is pinned, not a key server.
+
+The attestation travels in the header of the block that opens the epoch
+(§12), not in the beacon object, because it has to be committed by `prev_hash`:
+`B_e` is mixed with the signature, so the header that declares `beacon_hash`
+must also declare which signature produced it. The miner that assembles that
+block fetches the round from a drand endpoint (`--drand-url`), retries on
+failure, and never falls back to a drand-less beacon; a node serves a verified
+round at `GET /v1/drand/{round}` for miners with no egress. Because the round is
+derived from median time past it is always in the past, so an outage delays the
+epoch boundary rather than making the attestation impossible. Testnet at
+`seal_bits = 0` rehearses the fetch, the carry and the consensus check, not the
+anti-grinding property, which needs seal work to matter.
+
 
 ## 7. Pairing
 
@@ -1299,11 +1323,15 @@ sorted list of win proofs. The header commits, in wire order, to:
 | `timestamp` | strictly greater than the median of the last 11 timestamps, at most 2 h ahead of the verifier |
 | `epoch` | `height // epoch_length` |
 | `beacon_hash` | the epoch's `B_e` (0 before the first matchable epoch) |
+| `drand_round`, `drand_signature` | present only on the block that opens an epoch with a beacon on a drand network: the derived round and its 48-byte signature (section 6) |
 | `wins_required`, `seal_bits` | exactly the values the retarget schedule yields |
 | `seal_nonce` | the value the miner ground for the seal |
 | `miner` | the coinbase payee and the required winner of every proof |
 
-`block_hash = H("sccp/v1/header", header)`. `merkle_root` is the merkle root of
+`block_hash = H("sccp/v1/header", header)`. The two drand keys enter the hashed
+mapping only when they are present, never as nulls, so a header without an
+attestation hashes exactly as it did before drand became a network parameter.
+`merkle_root` is the merkle root of
 the ordered list `[coinbase_txid, txid..., proof_id...]` — *given* order, no
 sorting, leaves `sha256(0x00 || str(index) || 0x00 || canonical_json(item))`, an
 odd node promoted unchanged, and the 32-zero-byte hash for an empty body. Genesis
@@ -1563,6 +1591,7 @@ an orphan block on `POST /v1/blocks` → 202.
 | POST | `/v1/orders/{order_id}/cancels` | `OrderCancelled`: withdraw an untaken order with the maker's signature (`removed` says whether this node still held it) |
 | GET | `/v1/epochs/{epoch}` | `EpochView`: beacon, roster, availability, quotas, matchable flag |
 | GET | `/v1/epochs/{epoch}/beacon` | `Beacon` (404 when the chain has none) |
+| GET | `/v1/drand/{round}` | `DrandRound`: a quicknet round this node verified, proxied for miners with no egress (404 without a feed) |
 | GET | `/v1/difficulty` | `DifficultyView`: network, current `wins_required`/`seal_bits` and retarget history |
 | GET | `/v1/ratings` | `RatingsView`: derived Glicko-2 rating per miner, strongest first (`?limit=`, default 100), each row naming the miner's registered variant, plus the fixed-bucket distribution |
 | GET | `/v1/ratings/{address}` | `MinerRatingDetail`: rating, deviation, volatility, record, rank, registered variant and one history point per epoch (the 1500 prior when the seat has no settled game) |

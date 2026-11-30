@@ -1717,6 +1717,7 @@ contract (snapshotted in `tests/fixtures/openapi.json`):
 | `POST /v1/proofs` | Submit a win proof |
 | `GET /v1/epochs/{epoch}` | Roster, beacon, quotas and withheld miners |
 | `GET /v1/epochs/{epoch}/beacon` | The epoch beacon document |
+| `GET /v1/drand/{round}` | A quicknet round this node verified, proxied for miners with no egress |
 | `GET /v1/games` | Settled games, paged, each naming its variant |
 | `GET /v1/games/{game_hash}` | Indexed proof/game metadata |
 | `GET /v1/games/{game_hash}/pgn` | The move text a proof carries |

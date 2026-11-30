@@ -246,6 +246,9 @@ export interface BlockHeader {
   timestamp: number;
   epoch: number;
   beacon_hash: string;
+  /** Set only on the block that opens an epoch on a drand network (section 6). */
+  drand_round?: number | null;
+  drand_signature?: string | null;
   wins_required: number;
   seal_bits: number;
   seal_nonce: number;
