@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -26,8 +27,17 @@ from sccp.chain.state import ZERO_HASH
 from sccp.config import CHESS960_ASSET_ID, DEVNET, MAINNET, NetworkParams
 from sccp.errors import BlockValidationError
 from sccp.miner.block_builder import BlockBuilder
+from sccp.protocol.beacon import compute_beacon
+from sccp.protocol.pairing import RosterEntry
 
 GENESIS_DIR = Path(__file__).resolve().parents[2] / "genesis"
+
+# quicknet round 1, as published: the vector test_drand.py verifies with the
+# pinned pairing code, reused here so the beacon a proof points at is real.
+ROUND_ONE_SIGNATURE = (
+    "b55e7cb2d5c613ee0b2e28d6750aabbb78c39dcc96bd9d38c2c2e12198df9557"
+    "1de8e8e402a0cc48871c7089a2b3af4b"
+)
 
 HEADER_KEYS = {
     "version",
@@ -276,6 +286,93 @@ def test_connect_requires_the_scheduled_proofs(
     assert len(good.proofs) == 1
     stripped = good.model_copy(update={"proofs": ()})
     assert _reason(chain, stripped) is BlockFailure.PROOFS
+
+
+def _drand_mixed_match(
+    chain: Any,
+    accounts: Any,
+    build_match: Any,
+    *,
+    drand_signature: str = ROUND_ONE_SIGNATURE,
+    drand_round: int = 1,
+) -> Any:
+    """Re-mix the chain's epoch-3 beacon with drand and build a proof on it.
+
+    The epoch record is consensus state, so the proof is checked against the
+    beacon the chain actually holds: patching the record is what makes the
+    setup the deployed shape (a drand network) rather than the devnet one.
+    """
+    record = chain.state.epochs[3]
+    assert record.beacon is not None and not record.beacon.drand_used
+    mixed = compute_beacon(
+        network=chain.params.network_id,
+        epoch=record.epoch,
+        block_hash=record.beacon.block_hash,
+        reveals=list(record.beacon.reveals),
+        drand_round=drand_round,
+        drand_signature=drand_signature,
+    )
+    chain.state.epochs[record.epoch] = replace(record, beacon=mixed)
+    return build_match(
+        params=chain.params,
+        certificate_accounts=accounts,
+        book=chain.book,
+        beacon=mixed,
+        roster={
+            address: RosterEntry(address=address, max_games=member.max_games)
+            for address, member in record.roster.items()
+        },
+        public_keys=chain.state.public_keys(),
+        availability=dict(record.availability),
+    )
+
+
+def test_a_proof_settles_against_a_drand_mixed_beacon(
+    live_chain: Any,
+    signed_match_builder: Any,
+    miner_keys: dict[str, Any],
+    protocol_accounts: Any,
+) -> None:
+    """A beacon mixed with drand must still let its games settle.
+
+    drand is a consensus input on mainnet and testnet, so every beacon there
+    carries a quicknet round and signature. The proof checklist rebuilds that
+    beacon from the reveals, which needs the pinned verifier: without it the node
+    refuses every proof with "cannot be verified without a pinned verifier" and
+    no game ever settles on either network.
+    """
+    chain = live_chain.chain
+    match = _drand_mixed_match(chain, protocol_accounts, signed_match_builder)
+    block = _propose(chain, miner_keys[match.proof.winner], proofs=(match.proof,))
+    assert [proof.proof_id for proof in block.proofs] == [match.proof.proof_id]
+
+
+def test_a_foreign_drand_signature_on_the_beacon_is_refused(
+    live_chain: Any,
+    signed_match_builder: Any,
+    miner_keys: dict[str, Any],
+    protocol_accounts: Any,
+) -> None:
+    """Passing the verifier must not turn the beacon check into a formality.
+
+    A signature quicknet published for another round is well-formed BLS, so only
+    the pinned key check separates it from a real attestation.
+    """
+    from sccp.errors import MempoolError
+
+    chain = live_chain.chain
+    match = _drand_mixed_match(
+        chain,
+        protocol_accounts,
+        signed_match_builder,
+        # round 2's published signature, offered as round 1's attestation
+        drand_signature=(
+            "b6b6a585449b66eb12e875b64fcbab3799861a00e4dbf092d99e969a5eac57dd"
+            "3f798acf61e705fe4f093db926626807"
+        ),
+    )
+    with pytest.raises(MempoolError, match="does not verify"):
+        _propose(chain, miner_keys[match.proof.winner], proofs=(match.proof,))
 
 
 def test_connect_accepts_a_proofless_heartbeat_block(
