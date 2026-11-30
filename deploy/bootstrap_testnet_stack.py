@@ -593,9 +593,7 @@ def main() -> None:
         if not arguments.drand_url
         else DrandFeed(network=TESTNET.network_id, base_url=arguments.drand_url)
     )
-    service, blocks, relay = build_chain(
-        miners, engine=engine, witnesses=witnesses, drand=drand
-    )
+    service, blocks, relay = build_chain(miners, engine=engine, witnesses=witnesses, drand=drand)
     try:
         print(
             f"built {len(blocks)} bootstrap blocks: height {service.height}, tip {service.tip_hash}"
