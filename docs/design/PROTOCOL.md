@@ -493,13 +493,13 @@ Timed sessions work like this:
 | --- | --- | --- |
 | POST | `/v1/rounds` | `{"round": 0}` — derive and create that round's sessions |
 | GET | `/v1/matches` | all sessions, with live clocks; repeat `?status=pending&status=active` to select open states |
-| GET | `/v1/matches/{id}` | one session: certificate, SAN list, result, PGN, clocks |
-| GET | `/v1/matches/{id}/receipts` | the `ClockBundle`: time control, clocks, every receipt, the flag, the clock checkpoint |
-| GET | `/v1/matches/{id}/transcript` | co-signed transcript, 404 until both signs |
-| POST | `/v1/matches/{id}/join` | `{"seat", "public_key", "signature"}` |
-| POST | `/v1/matches/{id}/move` | `{"seat", "san"}`, or the signed form below |
-| POST | `/v1/matches/{id}/resign` | `{"seat"}` |
-| POST | `/v1/matches/{id}/result` | `{"seat", "signature"}` |
+| GET | `/v1/matches/{match_id}` | one session: certificate, SAN list, result, PGN, clocks |
+| GET | `/v1/matches/{match_id}/receipts` | the `ClockBundle`: time control, clocks, every receipt, the flag, the clock checkpoint |
+| GET | `/v1/matches/{match_id}/transcript` | co-signed transcript, 404 until both signs |
+| POST | `/v1/matches/{match_id}/join` | `{"seat", "public_key", "signature"}` |
+| POST | `/v1/matches/{match_id}/move` | `{"seat", "san"}`, or the signed form below |
+| POST | `/v1/matches/{match_id}/resign` | `{"seat"}` |
+| POST | `/v1/matches/{match_id}/result` | `{"seat", "signature"}` |
 | GET | `/v1/status`, `/v1/reputation` | relay status (timed fields, round, witness) and no-show counts |
 
 `MatchView` carries `time_control`, `white_ms`, `black_ms`, `turn`, `last_ply`,
@@ -1423,7 +1423,7 @@ an orphan block on `POST /v1/blocks` → 202.
 | GET | `/v1/status` | `NodeStatus`: network, protocol version, height, tip, genesis, peers, syncing, mempool sizes, native and variant-token minted totals, native issuance excluding transaction fees (`minted_subsidy`), the native burned total, and the epoch's active clock-witness count (`witnesses`, which the relay gates pairing on) |
 | GET | `/v1/params` | the network parameters, including each variant and the asset it mints |
 | GET | `/v1/blocks` | `BlockList`: newest first (`?limit=`, default 25, max 200; `?before_height=` for the next page), with proof counts per variant |
-| GET | `/v1/blocks/{height-or-hash}` | `BlockView`: network, hash, parent, height, work, main-chain flag, block |
+| GET | `/v1/blocks/{reference}` | `BlockView`: network, hash, parent, height, work, main-chain flag, block |
 | POST | `/v1/blocks` | `BlockView`, or 202 when the parent is unknown |
 | GET | `/v1/accounts/{address}` | `AccountView`: network, native and per-asset balances, immature queues, bonded, nonce, registration variant, endpoint, engine, key, ban height |
 | GET | `/v1/faucet` | the faucet's public policy: network, the published faucet address, the grant amount and maximum, the per-address cooldown and the per-client grant window (404 when the network has no faucet) |
@@ -1488,8 +1488,8 @@ and how fast it accepts writes. Four limits are therefore local, published on
   `/v1/proofs`, and 2 MiB for `/v1/blocks` and `/v1/gossip` -- each at least
   twice the largest object the protocol lets that route carry.
 - A token bucket per client in front of `/v1/tx`, `/v1/proofs`, `/v1/blocks`,
-  `/v1/gossip`, `/v1/faucet`, `/v1/orders`, `/v1/orders/{id}/takes` and
-  `/v1/orders/{id}/cancels` (`429` with `Retry-After` above it; default 20
+  `/v1/gossip`, `/v1/faucet`, `/v1/orders`, `/v1/orders/{order_id}/takes` and
+  `/v1/orders/{order_id}/cancels` (`429` with `Retry-After` above it; default 20
   writes/second with a burst of 100).
 - Mempool bounds: bytes of pending transactions, bytes of pending proofs, and a
   per-sender count. A pool under pressure drops another sender's cheapest queue

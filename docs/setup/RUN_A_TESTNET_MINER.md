@@ -446,7 +446,7 @@ is still a single process: if it is down, or its own bundle is unavailable, a
 miner has no evidence to settle a flag. `sccp witness run` is the second pair of
 eyes. It polls the relay read-only, re-runs the protocol's clock arithmetic,
 co-signs every receipt and the flag checkpoint, and serves its own copy of the
-bundle on `GET /v1/matches/{id}/receipts`.
+bundle on `GET /v1/matches/{match_id}/receipts`.
 
 The stack already has two independent witnesses registered on chain
 (`witness-2` and `witness-3`). Start one beside the relay:

@@ -32,7 +32,7 @@ commands; see [Cost guardrails](#9-cost-guardrails) for the shape of that work.
 | Deploy user and SSH key | Lets the workflow reach the host without GCP credentials. | `sccp` user, key-only SSH. |
 | Docker Engine + Compose plugin | Runs the node, relay and miners. | Installed from Docker's apt repository. |
 | GitHub repository variables/secrets | Tell the workflow where and how to deploy. | `TESTNET_DEPLOY_*` variables + `TESTNET_SSH_KEY`. |
-| Web origin (optional) | Serves the explorer, wallet, Play, DEX and bridge on one name, ports 80 and 443, next to the node. | `tcp:80,tcp:443` on the same VM, one apex `A` record, an nginx origin behind a Caddy TLS terminator. See [`EXPLORER_DEPLOYMENT.md`](EXPLORER_DEPLOYMENT.md). |
+| Web origin (optional) | Serves the explorer, wallet, DEX and bridge on one name, ports 80 and 443, next to the node. The legacy relay proxy remains for old `#/play` bookmarks, but Play is hidden and unsupported. | `tcp:80,tcp:443` on the same VM, one apex `A` record, an nginx origin behind a Caddy TLS terminator. See [`EXPLORER_DEPLOYMENT.md`](EXPLORER_DEPLOYMENT.md). |
 
 You do **not** need GKE, Cloud SQL, a load balancer, Cloud Storage, Artifact
 Registry, or a GCP service account for the workflow. Images live in GHCR and

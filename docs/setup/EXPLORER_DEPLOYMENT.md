@@ -50,7 +50,7 @@ certificate for each, redirects `http://` to `https://`, and proxies
 | --- | --- | --- |
 | `https://app.proofofchess.com/` and `/assets/*` | serves `/srv/app/current` | the uploaded app release |
 | `https://app.proofofchess.com/v1/status` | `proxy_pass http://127.0.0.1:8645` | the node |
-| `https://app.proofofchess.com/relay/v1/matches/{id}/move` | `proxy_pass http://127.0.0.1:8646/` | the matchmaker |
+| `https://app.proofofchess.com/relay/v1/matches/{match_id}/move` | `proxy_pass http://127.0.0.1:8646/` | the matchmaker |
 | `https://proofofchess.com/` | serves `/srv/landing/current` | the uploaded landing release |
 
 Both containers run with `network_mode: host`, so they share the host's network

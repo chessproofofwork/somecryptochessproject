@@ -291,9 +291,6 @@ What the page does:
 - **Balances** — `GET /v1/accounts/<address>` polled every 8 seconds, with a
   Refresh button and a copy-address button; the nickname from Settings heads the
   page.
-- **Play** — the table, signed with the unlocked key: register, commit
-  availability, reveal, join a paired match, play, announce the proof. No seed
-  field and no throwaway seat: the wallet's account is the seat.
 - **Faucet** — its own tab, because funding is a step and not a button on every
   page: `POST /v1/faucet` on testnet and devnet, with a visible in-progress bar
   until the node answers and the grant's txid afterwards. On mainnet the tab says

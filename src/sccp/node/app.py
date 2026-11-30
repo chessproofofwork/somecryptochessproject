@@ -221,15 +221,17 @@ def openapi_contract(app: FastAPI) -> dict[str, Any]:
 
 API_DESCRIPTION: Final = """The node's JSON API (PROTOCOL.md section 14.1).
 
-Every response is a frozen pydantic model and every top-level body names its
-network, so a wallet can refuse a node on the wrong one. `GET /v1/status` is the
-health check. Errors are `{"detail": "..."}`: 400 for a rejected object, 404 for
-an unknown id, 413 for a body over the route's limit, 429 for a rate-limited
+Every response is a frozen pydantic model. Every top-level body names its network
+except the raw match transcript, whose network is carried by its signed
+certificate, so a wallet can refuse a node on the wrong one. `GET /v1/status` is
+the health check. Errors are `{"detail": "..."}`: 400 for a rejected object, 404
+for an unknown id, 413 for a body over the route's limit, 429 for a rate-limited
 write or faucet grant and 202 for a block whose parent is unknown.
 
 The write routes are limited per client: `POST /v1/tx`, `/v1/proofs`,
-`/v1/blocks`, `/v1/gossip`, `/v1/orders`, `/v1/orders/{id}/takes` and
-`/v1/orders/{id}/cancels` share a token bucket, and `GET /v1/policy` reports it
+`/v1/blocks`, `/v1/gossip`, `/v1/faucet`, `/v1/orders`,
+`/v1/orders/{order_id}/takes` and `/v1/orders/{order_id}/cancels` share a token
+bucket, and `GET /v1/policy` reports it
 along with the node's mempool bounds. Those numbers are this node's policy, not
 consensus constants -- `/v1/params` carries the latter. The two replay-heavy
 writes, `/v1/proofs` and `/v1/gossip`, also run behind their own small

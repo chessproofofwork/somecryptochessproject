@@ -271,7 +271,7 @@ always `ed25519-mldsa65` and `public_key` is the 3970-hex
 
 `wallet sign-result` signs a canonical result payload (hex, as emitted by the
 match client that produced it) with the hybrid key and prints the 6748-hex
-signature the relay's `POST /v1/matches/{id}/result` expects:
+signature the relay's `POST /v1/matches/{match_id}/result` expects:
 
 ```bash
 sccp wallet sign-result --key alice.key --payload 7b226e6574...

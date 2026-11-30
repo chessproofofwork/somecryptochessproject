@@ -1075,10 +1075,11 @@ flag. The pieces are:
 
 The ledger validators and appliers for claims, disputes and witness slashing are
 implemented, and the engine miner builds and locally verifies a timeout claim.
-The remaining integration gap is operational: the demo/CLI path does not yet
-submit a claim transaction automatically. In the current reference flow, a
-flagged game outside the tests yields a locally held claim rather than a block.
-This is tracked as the on-chain claim integration in the implementation plan.
+`sccp miner run` submits that claim to `--node` by default, retries it through
+the shared availability nonce sequence, and queues the winner-signed proof that
+finalises it once the node reports the claim in a block. A flagged game
+therefore settles without operator intervention when a funded, bonded miner is
+running; `--no-submit-timeout-claims` keeps the claim local for inspection.
 
 ### 11.8 Why the clock is not a consensus timestamp
 
@@ -1691,7 +1692,7 @@ contract (snapshotted in `tests/fixtures/openapi.json`):
 | `GET /v1/status` | Network, height, tip, sync, mempool, minted and burned totals and the epoch's witness count |
 | `GET /v1/params` | Effective network parameters, including each variant and its asset |
 | `GET /v1/blocks` | Newest blocks first, paged, with proof counts per variant |
-| `GET /v1/blocks/{height-or-hash}` | A validated block |
+| `GET /v1/blocks/{reference}` | A validated block |
 | `POST /v1/blocks` | Submit a block; 202 when the parent is unknown |
 | `GET /v1/difficulty` | Current and next difficulty, with retarget history |
 | `GET /v1/accounts/{address}` | Native and per-asset balances, bond, nonce and registration |
@@ -2216,10 +2217,10 @@ sccp witness run --key w1.key --relay http://127.0.0.1:8646 \
 
 It polls the relay's open matches, re-checks the clock arithmetic with the
 protocol's own verifier and co-signs what it observed, serving its bundle on
-`GET /v1/matches/{id}/receipts`. The witness is read-only towards the relay: it
-cannot move a clock or a move, and a receipt the relay signed with no key at all
-is still co-signed and reported, because that attests to nothing on its own. Its
-key must be registered on chain with `register_witness`, which locks
+`GET /v1/matches/{match_id}/receipts`. The witness is read-only towards the
+relay: it cannot move a clock or a move, and a receipt the relay signed with no
+key at all is still co-signed and reported, because that attests to nothing on
+its own. Its key must be registered on chain with `register_witness`, which locks
 `clock_witness_bond` (1 testnet coin, 50 mainnet coins); only registered witness
 signatures count towards `clock_witness_quorum`. On mainnet, where the quorum is
 3, independent witnesses are what make a flag settleable without trusting the
