@@ -171,8 +171,9 @@ operator can trust without looking.
   network.
 - **Transport security.** The API has no TLS or authentication; deployments
   must use a reverse proxy and firewall.
-- **Rate limiting.** Validation happens before storage, but there is no
-  per-client request budget.
+- **Rate limiting.** Every write route, including `/v1/gossip`, has a per-client
+  token bucket, a per-route body cap and bounded replay concurrency; reads and a
+  caller that rotates addresses still need a deployment-level budget.
 - **Data growth.** Full PGNs and block bodies accumulate indefinitely.
 - **Observability.** Metrics, tracing and structured alerting are the largest
   operational gaps. The explorer polls the REST API; it is a read-only view, not
@@ -184,14 +185,16 @@ operator can trust without looking.
 ### 3.5 Developer experience and assurance
 
 - **Specification drift.** `PROTOCOL.md`, the OpenAPI fixture and the code must
-  change together; a doc/code consistency check would help.
+  change together. `tests/unit/test_whitepaper_coverage.py` pins the transaction
+  and API tables, and `test_docs_addresses.py` and `test_docs_block_pacing.py`
+  pin selected prose, but no test walks the guides end to end.
 - **Load and soak testing.** The default suite is fast and deterministic but
   does not measure throughput, latency or long-run memory use.
-- **Browser UI assurance.** `src/web` is covered by vitest (196 tests at 0.29.0)
-  with a stub DOM, which catches builder and rendering regressions but never
-  opens a real file dialog or talks to a live node. There is no Playwright or
-  devnet end-to-end run, so "create a wallet, fund it, send, export the keyfile,
-  open it with the CLI" is exercised by hand (see `BIG_PICTURE.md` §4.5).
+- **Browser UI assurance.** `src/web` is covered by vitest (26 files, 244 tests
+  at 0.45.0) with a stub DOM, which catches builder and rendering regressions but
+  never opens a real file dialog or talks to a live node. There is no Playwright
+  or devnet end-to-end run, so "create a wallet, fund it, send, export the
+  keyfile, open it with the CLI" is exercised by hand (see `BIG_PICTURE.md` §4.5).
 - **Fuzzing.** Expand fuzzing beyond PGNs to transactions, blocks, gossip
   envelopes, pool swaps and HTLC payloads.
 - **Release automation.** Version checks exist; reproducible builds, signed

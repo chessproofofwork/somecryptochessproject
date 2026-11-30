@@ -581,10 +581,10 @@ a bug.
 | --- | --- | --- |
 | `GET /v1/params` | the fixed asset list, each variant with id, symbol, name, decimals, supply and schedule | shipped; there is no separate `/v1/assets`, because the asset set *is* a network parameter |
 | `GET /v1/pools` | every pool with `asset_a`/`asset_b` (`null` = native), reserves, `total_shares`, `fee_bps` and the full `shares` map | shipped |
-| `GET /v1/pools/{id}` | one pool | shipped |
-| `GET /v1/pools/{id}/quote?asset_in&amount_in` | `amount_out`, fee, price, height and a suggested `min_amount_out` | **not built** -- the wallet imports the same curve in `lib/dex.ts` and quotes locally against committed reserves, which needs one `GET /v1/pools` instead of one request per keystroke |
+| `GET /v1/pools/{pool_id}` | one pool | shipped |
+| `GET /v1/pools/{pool_id}/quote?asset_in&amount_in` | `amount_out`, fee, price, height and a suggested `min_amount_out` | **not built** -- the wallet imports the same curve in `lib/dex.ts` and quotes locally against committed reserves, which needs one `GET /v1/pools` instead of one request per keystroke |
 | `GET /v1/blocks/{reference}` | the block, its position and every transaction payload, swaps included | shipped, but with no `swaps`/`pool_deltas` summary: the explorer reads a block's swap payloads and asks `/v1/pools` for the pair, so there is no per-block price series |
-| `GET /v1/htlcs`, `/v1/htlcs/{id}` | locks by account or hashlock, and one lock | shipped |
+| `GET /v1/htlcs`, `/v1/htlcs/{htlc_id}` | locks by account or hashlock, and one lock | shipped |
 
 Client-side quoting is exact rather than approximate: `swap_output` is four
 integer operations, and `lib/dex.test.ts` pins the TypeScript port against the
@@ -705,10 +705,11 @@ function refund(bytes32 id) external;
 - `claim` pays `beneficiary`; `refund` is only callable by the depositor and only
   after the timelock; the preimage check is `sha256` so the same 32 bytes work on
   both chains;
-- `contracts/test/EthHtlc.t.sol` under Foundry (7 tests: lock then claim pays the
+- `contracts/test/EthHtlc.t.sol` under Foundry (8 tests: lock then claim pays the
   beneficiary, refund only after the timelock and only by the depositor, a wrong
-  preimage, a claim after the timelock, a double close, a bad lock, and stray
-  ether), `contracts/script/Deploy.s.sol`, and an external audit before mainnet --
+  preimage, a claim after the timelock, a double close, a bad lock, a timelock
+  beyond the cap, and stray ether), `contracts/script/Deploy.s.sol`, and an
+  external audit before mainnet --
   the audit is **not done**, and it is a precondition for mainnet, not for testnet.
 
 The SCCP node never gains an EVM, an `eth_*` endpoint or a Solidity runtime. The
@@ -878,9 +879,10 @@ mainnet rather than testnet. Page-reload recovery is manual, not Playwright.
 
 ## 8. Release train
 
-The train below is history up to the current tag: every row through 0.29.0 is
-released, and each is what `CHANGELOG.md` records rather than what was planned.
-The remaining rows are the open ones.
+The train below is history through 0.30.0, plus the milestones still open.
+`CHANGELOG.md` carries the itemised history from 0.31.0 to 0.45.0, where the
+patch cadence outgrew this table; the rows here remain the plan's original
+checkpoints.
 
 | Version | Contents | Gate | Status |
 | --- | --- | --- | --- |

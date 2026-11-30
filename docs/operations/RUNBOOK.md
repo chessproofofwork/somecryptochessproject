@@ -443,9 +443,9 @@ What each piece does:
   relay's own witness key) poll the relay every two seconds, verify the relay's
   signature, re-run the protocol's clock arithmetic, and co-sign each receipt and
   the evidence checkpoint with their own keys. They serve the bundle at
-  `GET /v1/matches/{id}/receipts`, so a miner can settle a timeout even if the
-  relay cannot produce its own bundle. Their `audit` endpoint answers whether the
-  bundle they signed verifies under the protocol's verifier.
+  `GET /v1/matches/{match_id}/receipts`, so a miner can settle a timeout even if
+  the relay cannot produce its own bundle. Their `audit` endpoint answers whether
+  the bundle they signed verifies under the protocol's verifier.
 
 Race and reporting:
 

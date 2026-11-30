@@ -7,6 +7,17 @@ not itemised here.
 
 ## [Unreleased]
 
+### Changed
+
+- **Documentation is back in sync with the 0.45.0 tree.** The audits index now
+  lists the 2026-11-29 delta review; the generated API description stops claiming
+  every response body carries a network id (the raw transcript carries it in its
+  certificate) and includes `/v1/faucet` in the shared write bucket; the node and
+  relay API tables use the declared parameter names; and the web-origin and
+  supported wallet-tab descriptions, vitest/Foundry test counts,
+  timeout-claim submission and write-rate limits, and release-train pointers
+  match the code.
+
 ### Fixed
 
 - **The landing page's applications grid no longer ends in a blank column.**

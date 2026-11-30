@@ -96,6 +96,7 @@ what to do now, what to do afterwards, and how to prove the fix.
 
 | Page | What it covers |
 | --- | --- |
+| [`DEEPSEEK_AUDIT_11_29_26.md`](audits/DEEPSEEK_AUDIT_11_29_26.md) | delta review of the node, CLI, protocol, wallet and web/deploy changes at `143ab3e`; Appendix B records the 0.45.0 remediation |
 | [`DEEPSEEK_AUDIT_11_28_26.md`](audits/DEEPSEEK_AUDIT_11_28_26.md) | pre-mainnet review of the consensus, bridge and CLI paths at `1f143a7` |
 
 ## Writing a page

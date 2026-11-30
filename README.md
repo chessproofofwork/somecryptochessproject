@@ -45,7 +45,7 @@ reward.
 > clock that reaches zero auto-flags the match even if the losing seat never
 > answers. Those receipts are exactly the evidence a bonded `timeout_claim`
 > settles on chain (`src/sccp/protocol/clocks.py`, `src/sccp/chain/timeout.py`):
-> the winner pulls `GET /v1/matches/{id}/receipts`, verifies it against the
+> the winner pulls `GET /v1/matches/{match_id}/receipts`, verifies it against the
 > relay's witness key it was configured with, and the miner refuses to build a
 > claim it cannot reproduce. `sccp matchmaker run --witness-key` signs the
 > receipts, `--round-seconds` adds the opt-in round scheduler, and
@@ -759,18 +759,18 @@ matchups = pair(
 
 Certificates commit both seats, colours, opening and engine fingerprints; both
 seats sign before the first move and again on the result. `sccp matchmaker run`
-serves the relay (`POST /v1/matches/{id}/join|move|resign|result`,
-`GET /v1/matches/{id}/receipts`), keeps the 10+0 clock, signs a receipt for every
-accepted move and flags a clock that reaches zero, and a JSON store survives
-restarts. `sccp verify proof` re-checks the certificate, pairing,
+serves the relay (`POST /v1/matches/{match_id}/join|move|resign|result`,
+`GET /v1/matches/{match_id}/receipts`), keeps the 10+0 clock, signs a receipt for
+every accepted move and flags a clock that reaches zero, and a JSON store
+survives restarts. `sccp verify proof` re-checks the certificate, pairing,
 beacon, signatures and PGN offline. drand quicknet verification is a pluggable
 `DrandVerifier` (BLS12-381 is not in the stdlib crypto stack); `drand_used = 0`
 needs no verifier and is always valid.
 
 ### The ledger, wallets and blocks
 
-The chain is a library, not a daemon yet: genesis, transactions, blocks, fork
-choice and storage all work in-process.
+The chain core is a library; the node daemon wraps it. Genesis, transactions,
+blocks, fork choice and storage all work in-process.
 
 ```python
 from sccp.chain.chain import Chain
