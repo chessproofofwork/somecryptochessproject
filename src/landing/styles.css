@@ -695,14 +695,15 @@ svg {
 
 .app-grid {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 14px;
 }
 
+/* Four doors, four equal cards: two per row at every width wide enough for
+   two columns, so the section never ends in a half-empty row. */
 .app-card {
   position: relative;
-  min-height: 235px;
-  grid-column: span 2;
+  min-height: 255px;
   display: flex;
   flex-direction: column;
   padding: 25px;
@@ -740,11 +741,6 @@ svg {
 
 .app-card:hover::after {
   transform: scale(1.16);
-}
-
-.app-card-wide {
-  grid-column: span 3;
-  min-height: 255px;
 }
 
 .app-index {
@@ -1075,10 +1071,6 @@ svg {
     border-top: 1px solid var(--line);
   }
 
-  .app-card-wide {
-    grid-column: span 3;
-  }
-
   .feature-grid {
     grid-template-columns: repeat(2, 1fr);
   }
@@ -1149,9 +1141,7 @@ svg {
     grid-template-columns: 1fr;
   }
 
-  .app-card,
-  .app-card-wide {
-    grid-column: auto;
+  .app-card {
     min-height: 215px;
   }
 
