@@ -573,6 +573,19 @@ def _proof_context(
         seen_game_hashes=work.known_game_hashes(),
         seen_proof_ids=work.known_proof_ids(),
         variants=work.variant_params(),
+        # The proof carries the epoch's beacon, which on a drand network holds
+        # the quicknet round and signature the opening block attested to.
+        # Re-deriving the beacon from its reveals therefore needs the pinned
+        # verifier; without it every proof on mainnet or testnet is refused
+        # ("drand signature cannot be verified without a pinned verifier"),
+        # settling no game at all. It is passed unconditionally because a
+        # beacon without a drand mix never calls it, and a mixed beacon is one
+        # the chain has already checked with the same key: a forged signature
+        # fails here instead of being waved through. The round itself needs no
+        # ``expected_drand_round``: ``_check_drand`` derived and checked it
+        # against the parent's median time past when the boundary block was
+        # accepted, and this record is that accepted state.
+        drand_verifier=QUICKNET_VERIFIER,
     )
 
 

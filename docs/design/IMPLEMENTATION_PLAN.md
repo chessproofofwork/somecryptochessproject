@@ -1,6 +1,6 @@
 # Next steps and improvement areas
 
-> Status: protocol v1 through release 0.50.1 is implemented -- the chain, the
+> Status: protocol v1 through release 0.51.0 is implemented -- the chain, the
 > relay, the engine miner, the hybrid wallet, the browser wallet and explorer,
 > variant assets, the native DEX and the HTLC bridge. This is a forward-looking
 > engineering document. It lists the work still needed, in priority order, and
@@ -255,7 +255,7 @@ audit and the measurement a long testnet run provides.
 - **Load and soak testing.** The default suite is fast and deterministic but
   does not measure throughput, latency or long-run memory use.
 - **Browser UI assurance.** `src/web` is covered by vitest (26 files, 245 tests
-  at 0.50.1) with a stub DOM, which catches builder and rendering regressions
+  at 0.51.0) with a stub DOM, which catches builder and rendering regressions
   but never opens a real file dialog or talks to a live node. There is no
   Playwright or devnet end-to-end run, so "create a wallet, fund it, send,
   export the keyfile, open it with the CLI" is exercised by hand (see
