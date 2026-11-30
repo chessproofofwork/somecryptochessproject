@@ -5,6 +5,41 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
+## [0.49.0] - 2026-11-30
+
+The drand release: the optional mix-in described in `PROTOCOL.md` §6 is now
+checkable offline. There is no consensus change -- `epoch_beacon` still derives
+pure commit/reveal beacons, so every existing chain validates exactly as before
+and `drand_used = 0` remains the norm.
+
+### Added
+
+- **Pinned quicknet verifier (`sccp/protocol/drand.py`).** quicknet's chain hash
+  and 96-byte G2 public key are constants in the tree, not fetched at run time.
+  A beacon's `(drand_round, drand_signature)` is checked with BLS12-381 pairings
+  over `SHA256(u64(round))` and the `..._SSWU_RO_NUL_` domain separation tag
+  (`py_ecc`, imported only when a signature is actually verified). Malformed
+  rounds, wrong-length or off-curve signatures, the wrong round and the wrong
+  key all return `False`; only a missing backend raises
+  `DrandUnavailableError`, so a broken install is never reported as a forged
+  beacon. `tests/unit/test_drand.py` pins four real quicknet rounds.
+- **`sccp verify proof` checks drand beacons.** The command injects
+  `QUICKNET_VERIFIER` into `context_from_document`, so a `drand_used = 1`
+  context is verified offline and a bad signature fails with "drand signature
+  does not verify against the pinned chain key". `tests/unit/cli/test_verify.py`
+  builds a drand-attested proof end to end and covers accept, bad signature and
+  wrong `drand_round`. The library default is unchanged: a caller that builds a
+  `ProofContext` itself still supplies `drand_verifier` explicitly.
+
+### Changed
+
+- `py_ecc>=8,<9` is a runtime dependency; `requirements.lock` records its three
+  transitive packages. A proof whose beacon has `drand_used = 0` never imports
+  it, so the CLI's start-up cost is unchanged.
+- `PROTOCOL.md` §6/§9.1, `WHITEPAPER.md` §9.4/§17.2, `THREAT_MODEL.md` §6,
+  `README.md` and the operations runbook now state what actually shipped: the
+  verifier and the offline check, but not drand-attested production beacons.
+
 ## [0.48.0] - 2026-11-30
 
 The privacy release. Two gaps that were recorded deliberately are closed:

@@ -1,6 +1,6 @@
 # Next steps and improvement areas
 
-> Status: protocol v1 through release 0.48.0 is implemented -- the chain, the
+> Status: protocol v1 through release 0.49.0 is implemented -- the chain, the
 > relay, the engine miner, the hybrid wallet, the browser wallet and explorer,
 > variant assets, the native DEX and the HTLC bridge. This is a forward-looking
 > engineering document. It lists the work still needed, in priority order, and
@@ -92,7 +92,7 @@ operator can trust without looking.
 | Work | Why it matters | Done when |
 | --- | --- | --- |
 | **Automate timeout-claim submission** (done) | The ledger, clock evidence and local claim verification exist, and `sccp miner run` now signs the claim, submits it to `--node` by default, retries it through the shared nonce sequence, and queues the proof that finalises it. | A flagged timed game produces and submits a claim without operator intervention; the engine-miner test covers submission and proof construction, and `tests/unit/test_chain_timeout.py` covers dispute and finalisation. |
-| **Pin a drand quicknet verifier** | `drand_used = 1` can only be verified when a caller injects a verifier. Without the pinned BLS12-381 check, production beacons cannot rely on drand. | A bundled verifier checks quicknet signatures against the pinned chain key; offline `sccp verify proof` accepts drand beacons and rejects bad ones. |
+| **Pin a drand quicknet verifier** (done, 0.49.0) | `drand_used = 1` could only be verified when a caller injected a verifier. Without the pinned BLS12-381 check, production beacons could not rely on drand. | `protocol/drand.py` pins quicknet's chain hash and 96-byte G2 public key and checks `e(sig, G2) * e(-H(SHA256(u64(round))), pk) == 1` with `py_ecc` imported lazily; malformed input returns `False` and a missing backend raises `DrandUnavailableError`. `sccp verify proof` injects `QUICKNET_VERIFIER`, so drand beacons verify offline and bad ones fail with "does not verify against the pinned chain key"; `tests/unit/test_drand.py` holds four real quicknet rounds and `tests/unit/cli/test_verify.py` covers accept, bad signature and wrong round end to end. The chain still derives pure commit/reveal beacons: wiring `epoch_beacon`, the miner and `connect_block` to fetch and require a signature is separate. |
 | **Persist faucet limits** | Faucet cooldowns and client quotas are in memory and reset with the node. | Limits survive restarts and are shared by all node workers; abuse tests cover concurrent requests and restart behaviour. |
 
 ### 2.3 Priority 1 — harden the system

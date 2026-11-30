@@ -267,7 +267,7 @@ hash and signature, so testnet transactions and proofs are invalid on mainnet.
 | Game length | 20-300 plies | 30-400 plies |
 | Engines allowed | any UCI engine, incl. mock | pinned Stockfish builds |
 | Move-quality arbitration | none | none (see [`PROTOCOL.md` §9.2](docs/design/PROTOCOL.md#92-why-quality-is-not-arbitrated-on-chain)) |
-| Beacon | commit-reveal | commit-reveal; optional drand mix-in (pinned verifier pending) |
+| Beacon | commit-reveal | commit-reveal; optional drand mix-in (pinned quicknet verifier ships, chain wiring pending) |
 | Minimum fee | 1,000 base units | 1,000 base units |
 
 `devnet` (in-process, mock engines, zero seal difficulty) exists for tests and CI.
@@ -295,7 +295,7 @@ Anvil (chain id `31337`), testnet to Sepolia (`11155111`) and mainnet to Ethereu
 
 ## 5. Repository layout
 
-Every module below ships in the 0.48.0 tree. Comments name the module's main
+Every module below ships in the 0.49.0 tree. Comments name the module's main
 responsibility rather than a construction phase.
 
 ```text
@@ -377,8 +377,9 @@ responsibility rather than a construction phase.
 │   ├── serialization.py          # canonical JSON, domain-separated hashing
 │   ├── crypto/                   # keys, bech32 addresses, encrypted wallets
 │   ├── chess/                    # pgn, openings, engines, gameplay
-│   ├── protocol/                 # models, beacon, pairing, transcripts,
-│   │                             # verification and commitments
+│   ├── protocol/                 # models, beacon, pinned drand verifier,
+│   │                             # pairing, transcripts, verification and
+│   │                             # commitments
 │   ├── chain/                    # tx, blocks, state, mempool, fork choice,
 │   │                             # storage, difficulty, timeouts, genesis
 │   ├── node/                     # FastAPI app, gossip, services, faucet,
@@ -644,7 +645,8 @@ The work that remains is operational and economic rather than foundational:
 
 - run a persistent public testnet and publish a 72-hour soak report;
 - add metrics and alerting;
-- pin the drand quicknet verifier;
+- mix drand into production beacons (the pinned verifier and the offline check
+  ship; `epoch_beacon` and the miner do not request a signature yet);
 - populate the roster's funder/subnet fields so pairing diversity has real data;
 - harden storage, peer networking, faucet limits and miner/relay resilience;
 - complete the audit, economic review and mainnet go/no-go decision.
@@ -764,9 +766,9 @@ serves the relay (`POST /v1/matches/{match_id}/join|move|resign|result`,
 `GET /v1/matches/{match_id}/receipts`), keeps the 10+0 clock, signs a receipt for
 every accepted move and flags a clock that reaches zero, and a JSON store
 survives restarts. `sccp verify proof` re-checks the certificate, pairing,
-beacon, signatures and PGN offline. drand quicknet verification is a pluggable
-`DrandVerifier` (BLS12-381 is not in the stdlib crypto stack); `drand_used = 0`
-needs no verifier and is always valid.
+beacon, signatures and PGN offline, and it verifies a drand-attested beacon with
+the quicknet key pinned in `sccp.protocol.drand`. `drand_used = 0` needs no
+verifier, is always valid, and is what the chain currently produces.
 
 ### The ledger, wallets and blocks
 

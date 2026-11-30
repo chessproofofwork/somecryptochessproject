@@ -317,7 +317,7 @@ Validation:
    from the epoch roster and the withholding is public, so the chain or relay can
    record it.
 4. `drand_used = 1` requires both `drand_round` and a 48-byte (96 hex chars)
-   `drand_signature`, plus a pinned verifier that accepts `(round, signature)`.
+   `drand_signature`, plus a verifier that accepts `(round, signature)`.
    A flag with no signature, a signature with the flag clear, or a missing
    verifier is invalid. `drand_used = 0` is always valid and needs no verifier.
 5. The round is deterministic:
@@ -326,11 +326,15 @@ Validation:
    median for an even count). quicknet uses 3 s and offset 1.
 6. Recompute `B_e` and compare it with the declared `hash`.
 
-drand quicknet signs with BLS12-381. The reference implementation injects a
-`DrandVerifier` rather than pulling in a second crypto stack. A verifier pinned
-to the quicknet chain key is not bundled yet, so a caller must supply one;
-without it, `drand_used = 1` is rejected instead of accepted blindly. Pinning
-the verifier is tracked in the implementation plan.
+drand quicknet signs with BLS12-381. The reference implementation ships a
+verifier pinned to quicknet's chain hash and 96-byte G2 public key
+(`protocol/drand.py`); it checks
+`e(signature, G2) = e(H(SHA256(u64(round))), pk)` with the `..._SSWU_RO_NUL_`
+hash-to-curve tag. `sccp verify proof` always supplies that verifier, so a
+`drand_used = 1` beacon is verifiable offline. A beacon attested by any other
+drand chain fails closed: one key is pinned, not a key server. The chain itself
+still derives pure commit/reveal beacons (`epoch_beacon` passes no signature),
+so pinning the verifier makes `drand_used = 1` checkable, not automatic.
 
 ## 7. Pairing
 
@@ -765,8 +769,10 @@ why that is not a consensus question.
 
 `availability`, `quotas`, `drand_round` and the seen sets are optional. The
 opening book is loaded from the installed package unless `--book` names an
-override. drand needs a callable verifier, so a `drand_used = 1` beacon fails
-offline verification unless the caller supplies a pinned verifier.
+override. `sccp verify proof` supplies the pinned quicknet verifier (section 6),
+so a `drand_used = 1` beacon is checked offline against that chain key; a
+library caller that builds a `ProofContext` itself passes `drand_verifier`
+explicitly, and without one the beacon is rejected instead of accepted blindly.
 
 ### 9.2 Why quality is not arbitrated on chain
 

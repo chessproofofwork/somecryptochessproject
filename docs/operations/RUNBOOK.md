@@ -416,6 +416,13 @@ The bootstrap is idempotent when the node is already past height 19: it rebuilds
 the deterministic chain in memory, posts no duplicate blocks and keeps the
 existing relay config, whose epoch 3 beacon belongs to the chain that is running.
 
+A beacon that carries `drand_used = 1` is checked offline against quicknet's
+pinned chain key by `sccp verify proof`; a failure reads `drand signature does
+not verify against the pinned chain key`. No key is fetched at run time, so an
+attestation can be rechecked without network access, and the same check runs on
+a machine that never talked to drand. The chain still derives beacons from
+reveals alone, so a beacon this node produces is not drand-attested.
+
 ## Clock witnesses and time forfeits
 
 Three witnesses are registered in the bootstrap chain: the relay itself

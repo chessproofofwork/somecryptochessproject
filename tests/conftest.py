@@ -443,6 +443,17 @@ def build_signed_match(
 
 
 @pytest.fixture()
+def signed_match_builder() -> Callable[..., SignedMatch]:
+    """``build_signed_match`` as a fixture, so a test can build from its own beacon.
+
+    The helper is a module-level function rather than a fixture because the
+    fixtures below share it; a test that needs a different beacon (a drand mix,
+    for instance) takes this and calls it with its own ``Beacon``.
+    """
+    return build_signed_match
+
+
+@pytest.fixture()
 def signed_match(
     protocol_params: NetworkParams,
     protocol_accounts: Mapping[str, ProtocolAccount],

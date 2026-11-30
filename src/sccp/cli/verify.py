@@ -10,6 +10,7 @@ import typer
 
 from sccp.chess.openings import load_book
 from sccp.chess.pgn import GameResult, validate_pgn_file
+from sccp.protocol.drand import QUICKNET_VERIFIER
 from sccp.protocol.models import WinProof
 from sccp.protocol.verification import (
     ProofContext,
@@ -91,7 +92,15 @@ def verify_proof(
     if not isinstance(context_document, Mapping):
         _fail(f"{context} must contain a JSON object")
     verification_context: ProofContext = _run(
-        lambda: context_from_document(context_document, params=params, book=book)
+        lambda: context_from_document(
+            context_document,
+            params=params,
+            book=book,
+            # quicknet is the only drand chain this build pins, so a
+            # `drand_used = 1` beacon is checked against that key offline; a
+            # beacon with `drand_used = 0` never calls it (PROTOCOL.md section 6).
+            drand_verifier=QUICKNET_VERIFIER,
+        )
     )
     verified = _run(lambda: verify_win_proof(proof, verification_context))
     payload = {
