@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import hashlib
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from enum import StrEnum
 from typing import NoReturn
 
@@ -77,6 +77,16 @@ MAX_SAFE_TEXT: int = 256
 
 MAX_TOKEN_AMOUNT: int = 2**63 - 1
 """Largest integer a token field may carry, so no ledger arithmetic overflows."""
+
+MAX_SWAP_DEADLINE_BLOCKS: int = 1_000
+"""How far ahead a swap's ``deadline_height`` may be.
+
+A deadline is the swap's expiry: the block height after which the order must no
+longer be included. It has to be at least the block that carries the swap
+(otherwise it is already stale) and at most this many blocks ahead, so a signed
+order cannot sit in a mempool indefinitely and be replayed at a price its signer
+never saw.
+"""
 
 TOKEN_NAME_PATTERN = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}\Z")
 """Variant and ruleset names are lowercase slugs; they appear in URLs and CLIs."""
@@ -414,7 +424,9 @@ ALLOWED: dict[TxType, frozenset[str]] = {
     TxType.CREATE_POOL: frozenset({"asset_a", "amount_a", "asset_b", "amount_b", "public_key"}),
     TxType.ADD_LIQUIDITY: frozenset({"pool_id", "amount_a", "amount_b", "public_key"}),
     TxType.REMOVE_LIQUIDITY: frozenset({"pool_id", "shares", "public_key"}),
-    TxType.SWAP: frozenset({"pool_id", "asset_in", "amount_in", "min_amount_out", "public_key"}),
+    TxType.SWAP: frozenset(
+        {"pool_id", "asset_in", "amount_in", "min_amount_out", "deadline_height", "public_key"}
+    ),
     TxType.HTLC_LOCK: frozenset(
         {"hashlock", "timelock_height", "beneficiary", "amount", "asset", "public_key"}
     ),
@@ -928,19 +940,24 @@ def _validate_swap(params: NetworkParams, state: State, tx: Transaction, height:
     if asset_in not in (pool.asset_a, pool.asset_b):
         _fail(TxFailure.TYPE, f"{asset_in or 'ZQWX'} is not a side of pool {pool_id}")
     amount_in = _field_int(tx.payload, "amount_in", minimum=1)
-    minimum_out = _field_int(tx.payload, "min_amount_out")
-    if asset_in == pool.asset_a:
-        reserve_in, reserve_out = pool.reserve_a, pool.reserve_b
-    else:
-        reserve_in, reserve_out = pool.reserve_b, pool.reserve_a
-    amount_out = dex.swap_output(reserve_in, reserve_out, amount_in, params.dex_fee_bps)
-    if amount_out <= 0:
-        _fail(TxFailure.TYPE, "the swap output is zero")
-    if amount_out < minimum_out:
+    _field_int(tx.payload, "min_amount_out")
+    deadline = _field_int(tx.payload, "deadline_height")
+    if deadline < height:
         _fail(
-            TxFailure.TYPE,
-            f"the swap pays {amount_out}, below the requested minimum of {minimum_out}",
+            TxFailure.WINDOW,
+            f"the swap deadline {deadline} has passed at height {height}",
         )
+    if deadline > height + MAX_SWAP_DEADLINE_BLOCKS:
+        _fail(
+            TxFailure.WINDOW,
+            f"the swap deadline {deadline} is more than {MAX_SWAP_DEADLINE_BLOCKS} "
+            f"blocks past height {height}",
+        )
+    # The price is not checked here: a block clears every swap for a pool at one
+    # price (docs/design/PROTOCOL.md section 10.7), so the single-transaction
+    # view has no price to compare against. What a swap does guarantee is that
+    # its filled part never exceeds ``amount_in``, which is what the funds check
+    # needs to hold.
     _require_trade_funds(state, tx.sender, asset_in, amount_in, tx.fee, "the swap input")
 
 
@@ -1237,25 +1254,113 @@ def _apply_remove_liquidity(state: State, tx: Transaction, height: int) -> None:
         del state.pools[pool_id]
 
 
-def _apply_swap(state: State, tx: Transaction, height: int) -> None:
+def _apply_swap(
+    state: State, tx: Transaction, height: int, *, fill: dex.SwapFill | None = None
+) -> None:
+    """Move a swap's fill through the pool.
+
+    ``fill`` comes from the block's auction (``plan_swaps``). Without one -- the
+    mempool's projected state, which applies transactions one at a time to rank
+    them -- the swap is filled at the marginal price against the pool's current
+    reserves. Both paths never raise: an order that cannot be filled is a no-op,
+    which is what makes the clearing auction unable to invalidate a block.
+
+    A fill computed at the start of the block can be larger than the reserves
+    still available if an earlier transaction in the same block removed
+    liquidity. That case cancels the swap rather than overdrawing the pool: the
+    price never depends on intra-block order, and the quantity is clamped here
+    only because the liquidity that backed it left in the same block.
+    """
     pool_id = _field_digest(tx.payload, "pool_id")
     pool = state.pools[pool_id]
     asset_in = _field_trade_asset(tx.payload, "asset_in", state)
     amount_in = _field_int(tx.payload, "amount_in", minimum=1)
     if asset_in == pool.asset_a:
-        reserve_in, reserve_out = pool.reserve_a, pool.reserve_b
+        reserve_in, reserve_out, asset_out = pool.reserve_a, pool.reserve_b, pool.asset_b
+    else:
+        reserve_in, reserve_out, asset_out = pool.reserve_b, pool.reserve_a, pool.asset_a
+    if fill is None:
+        minimum_out = _field_int(tx.payload, "min_amount_out")
         amount_out = dex.swap_output(reserve_in, reserve_out, amount_in, state.params.dex_fee_bps)
-        _debit_trade_asset(state, tx.sender, pool.asset_a, amount_in)
-        pool.reserve_a += amount_in
-        pool.reserve_b -= amount_out
-        _credit_trade_asset(state, tx.sender, pool.asset_b, amount_out)
+        fill = (
+            dex.SwapFill(amount_in=0, amount_out=0, cancelled=True)
+            if amount_out <= 0 or amount_out < minimum_out
+            else dex.SwapFill(amount_in=amount_in, amount_out=amount_out)
+        )
+    if not fill.filled:
         return
-    reserve_in, reserve_out = pool.reserve_b, pool.reserve_a
-    amount_out = dex.swap_output(reserve_in, reserve_out, amount_in, state.params.dex_fee_bps)
-    _debit_trade_asset(state, tx.sender, pool.asset_b, amount_in)
-    pool.reserve_b += amount_in
-    pool.reserve_a -= amount_out
-    _credit_trade_asset(state, tx.sender, pool.asset_a, amount_out)
+    if fill.amount_out > reserve_out:
+        return
+    _debit_trade_asset(state, tx.sender, asset_in, fill.amount_in)
+    if asset_in == pool.asset_a:
+        pool.reserve_a += fill.amount_in
+        pool.reserve_b -= fill.amount_out
+    else:
+        pool.reserve_b += fill.amount_in
+        pool.reserve_a -= fill.amount_out
+    _credit_trade_asset(state, tx.sender, asset_out, fill.amount_out)
+
+
+def plan_swaps(
+    state: State, transactions: Sequence[Transaction], *, fee_bps: int
+) -> dict[str, dex.SwapFill]:
+    """Clear every swap in a block against its pool's start-of-block reserves.
+
+    ``state`` must be the state the block starts from, *before* any of its
+    transactions. Swaps are grouped by pool and direction from the block's
+    payloads alone, one auction is fixed per pool (``dex.clear_pool``), and each
+    order's share is read from it. Nothing here depends on the order of the
+    transactions, which is the property the auction exists for.
+
+    The returned mapping is keyed by txid. A transaction that is not a swap, or
+    whose pool is unknown in ``state``, contributes nothing; the latter cannot
+    appear in a valid block, because validation rejects a swap for a pool that
+    does not exist yet.
+    """
+    totals: dict[str, list[int]] = {}
+    members: dict[str, list[tuple[Transaction, str, int]]] = {}
+    for tx in transactions:
+        if tx.type is not TxType.SWAP:
+            continue
+        pool_id = tx.payload.get("pool_id")
+        asset_in = tx.payload.get("asset_in", dex.NATIVE_ASSET)
+        amount_in = tx.payload.get("amount_in")
+        if (
+            not isinstance(pool_id, str)
+            or not isinstance(asset_in, str)
+            or not isinstance(amount_in, int)
+            or isinstance(amount_in, bool)
+            or amount_in <= 0
+        ):
+            continue
+        pool = state.pools.get(pool_id)
+        if pool is None or asset_in not in (pool.asset_a, pool.asset_b):
+            continue
+        bucket = totals.setdefault(pool_id, [0, 0])
+        side = 0 if asset_in == pool.asset_a else 1
+        bucket[side] += amount_in
+        members.setdefault(pool_id, []).append((tx, asset_in, amount_in))
+    fills: dict[str, dex.SwapFill] = {}
+    for pool_id, (total_in_a, total_in_b) in totals.items():
+        pool = state.pools[pool_id]
+        auction = dex.clear_pool(
+            pool_id=pool_id,
+            asset_a=pool.asset_a,
+            asset_b=pool.asset_b,
+            reserve_a=pool.reserve_a,
+            reserve_b=pool.reserve_b,
+            fee_bps=fee_bps,
+            total_in_a=total_in_a,
+            total_in_b=total_in_b,
+        )
+        for tx, asset_in, amount_in in members.get(pool_id, []):
+            minimum_out = tx.payload.get("min_amount_out", 0)
+            fills[txid(tx)] = auction.output_for(
+                asset_in=asset_in,
+                amount_in=amount_in,
+                min_amount_out=minimum_out if isinstance(minimum_out, int) else 0,
+            )
+    return fills
 
 
 def _apply_htlc_lock(state: State, tx: Transaction, height: int) -> None:
@@ -1404,11 +1509,22 @@ def validate_transaction(
         _fail(TxFailure.SIGNATURE, "first use must reveal the sender's public key")
 
 
-def apply_transaction(state: State, tx: Transaction, *, height: int) -> None:
+def apply_transaction(
+    state: State,
+    tx: Transaction,
+    *,
+    height: int,
+    swap_plan: Mapping[str, dex.SwapFill] | None = None,
+) -> None:
     """Apply a validated transaction to ``state``.
 
     Callers must have run :func:`validate_transaction` against the same state and
     height; this function assumes every check passed and only mutates.
+
+    ``swap_plan`` is the block's clearing result (:func:`plan_swaps`). A block
+    passes it so every swap for a pool is filled at that block's single price;
+    the mempool omits it and gets the marginal fallback, because a partially
+    selected block has no auction yet.
     """
     account = state.ensure(tx.sender)
     closes_htlc = tx.type in (TxType.HTLC_CLAIM, TxType.HTLC_REFUND)
@@ -1420,6 +1536,14 @@ def apply_transaction(state: State, tx: Transaction, *, height: int) -> None:
     account.nonce += 1
     if account.public_key is None:
         account.public_key = resolve_public_key(state, tx)
+    if tx.type is TxType.SWAP:
+        _apply_swap(
+            state,
+            tx,
+            height,
+            fill=None if swap_plan is None else swap_plan.get(txid(tx)),
+        )
+        return
     applier = APPLIERS.get(tx.type)
     if applier is None:
         _fail(TxFailure.TYPE, f"no state transition for {tx.type!r}")
@@ -1435,6 +1559,7 @@ __all__ = [
     "ALLOWED",
     "APPLIERS",
     "MAX_SAFE_TEXT",
+    "MAX_SWAP_DEADLINE_BLOCKS",
     "VALIDATORS",
     "TxFailure",
     "apply_transaction",
@@ -1442,6 +1567,7 @@ __all__ = [
     "coinbase_id",
     "htlc_id",
     "make_coinbase",
+    "plan_swaps",
     "resolve_public_key",
     "sign_transaction",
     "transaction_fee_total",

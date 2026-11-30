@@ -43,6 +43,7 @@ from sccp.chain.state import (
 )
 from sccp.chain.tx import (
     apply_transaction,
+    plan_swaps,
     tx_size,
     txid,
     validate_transaction,
@@ -766,6 +767,10 @@ def apply_block_body(
     """
     work.release_matured(header.height)
     fees = 0
+    # The clearing auction is fixed before any transaction is applied, from the
+    # state the block starts from: every swap for a pool in this block is filled
+    # at this one price, whatever order the block lists them in.
+    swap_plan = plan_swaps(work, transactions, fee_bps=params.dex_fee_bps)
     for tx in transactions:
         try:
             validate_transaction(tx, params, work, height=header.height)
@@ -774,7 +779,7 @@ def apply_block_body(
                 BlockFailure.TRANSACTIONS,
                 f"transaction {txid(tx)} is invalid at height {header.height}: {exc}",
             )
-        apply_transaction(work, tx, height=header.height)
+        apply_transaction(work, tx, height=header.height, swap_plan=swap_plan)
         fees += tx.fee
 
     opponents: set[str] = set()

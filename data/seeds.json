@@ -1,0 +1,7 @@
+{
+  "format": 1,
+  "network": "testnet",
+  "peers": [
+    "https://app.proofofchess.com"
+  ]
+}

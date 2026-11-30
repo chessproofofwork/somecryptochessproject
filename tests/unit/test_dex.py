@@ -22,8 +22,10 @@ from sccp.chain.dex import (
 from sccp.chain.genesis import faucet_keypair
 from sccp.chain.state import Pool, State, TokenRecord
 from sccp.chain.tx import (
+    MAX_SWAP_DEADLINE_BLOCKS,
     TxFailure,
     apply_transaction,
+    plan_swaps,
     sign_transaction,
     validate_transaction,
 )
@@ -65,9 +67,30 @@ def _tx(keypair: Any, kind: TxType, nonce: int, payload: dict[str, object]) -> T
     return sign_transaction(keypair, unsigned)
 
 
-def _apply(state: State, tx: Transaction) -> None:
+def _apply(state: State, tx: Transaction, *, plan: Mapping[str, Any] | None = None) -> None:
     validate_transaction(tx, DEVNET, state, height=HEIGHT)
-    apply_transaction(state, tx, height=HEIGHT)
+    apply_transaction(state, tx, height=HEIGHT, swap_plan=plan)
+
+
+def _swap(
+    keypair: Any,
+    pool_id: str,
+    *,
+    amount_in: int,
+    min_amount_out: int = 0,
+    nonce: int = 0,
+    asset_in: str | None = None,
+    deadline: int = HEIGHT + 10,
+) -> Transaction:
+    payload: dict[str, object] = {
+        "pool_id": pool_id,
+        "amount_in": amount_in,
+        "min_amount_out": min_amount_out,
+        "deadline_height": deadline,
+    }
+    if asset_in is not None:
+        payload["asset_in"] = asset_in
+    return _tx(keypair, TxType.SWAP, nonce, payload)
 
 
 def _reason(state: State, tx: Transaction) -> TxFailure:
@@ -151,7 +174,7 @@ def test_add_liquidity_is_proportional_to_the_pool(
     assert pool.shares[alice.address] == before + expected
 
 
-def test_swap_moves_both_reserves_and_honours_the_minimum(
+def test_a_swap_fills_at_the_blocks_clearing_price(
     protocol_accounts: Mapping[str, Any],
 ) -> None:
     state = _state(protocol_accounts)
@@ -164,34 +187,135 @@ def test_swap_moves_both_reserves_and_honours_the_minimum(
     expected_out = swap_output(10 * COINS, 20 * COINS, amount_in, DEVNET.dex_fee_bps)
     assert expected_out > 0
 
-    tx = _tx(
-        bob.keypair,
-        TxType.SWAP,
-        0,
-        {
-            "pool_id": pool_id,
-            "amount_in": amount_in,
-            "min_amount_out": expected_out,
-        },
-    )
-    _apply(state, tx)
+    tx = _swap(bob.keypair, pool_id, amount_in=amount_in, min_amount_out=expected_out)
+    plan = plan_swaps(state, [tx], fee_bps=DEVNET.dex_fee_bps)
+    _apply(state, tx, plan=plan)
 
     assert pool.reserve_a == 11 * COINS
     assert pool.reserve_b == 20 * COINS - expected_out
     assert state.asset_balance(bob.address, C960_ASSET_ID) == 100 * COINS + expected_out
     assert state.account(bob.address).balance == 1_000 * COINS - amount_in - DEVNET.min_fee
 
-    greedy = _tx(
-        bob.keypair,
-        TxType.SWAP,
-        1,
-        {
-            "pool_id": pool_id,
-            "amount_in": amount_in,
-            "min_amount_out": expected_out + 1,
-        },
+
+def test_an_order_below_its_limit_is_cancelled_not_failed(
+    protocol_accounts: Mapping[str, Any],
+) -> None:
+    state = _state(protocol_accounts)
+    alice = protocol_accounts["alice"]
+    bob = protocol_accounts["bob"]
+    _apply(state, _create(alice.keypair, 10 * COINS, 20 * COINS))
+    pool_id = derive_pool_id(NATIVE_ASSET, C960_ASSET_ID)
+    pool = state.pools[pool_id]
+    before = (pool.reserve_a, pool.reserve_b, state.account(bob.address).balance)
+
+    greedy = _swap(bob.keypair, pool_id, amount_in=COINS, min_amount_out=20 * COINS)
+    plan = plan_swaps(state, [greedy], fee_bps=DEVNET.dex_fee_bps)
+    _apply(state, greedy, plan=plan)
+
+    # Nothing moved except the nonce and the fee: the order was cancelled.
+    assert (pool.reserve_a, pool.reserve_b) == before[:2]
+    assert state.account(bob.address).balance == before[2] - DEVNET.min_fee
+    assert state.account(bob.address).nonce == 1
+    assert state.asset_balance(bob.address, C960_ASSET_ID) == 100 * COINS
+
+
+def test_two_swaps_in_one_block_pay_the_same_price_whatever_their_order(
+    protocol_accounts: Mapping[str, Any],
+) -> None:
+    """The property the auction exists for: block order cannot move the price."""
+    alice = protocol_accounts["alice"]
+    bob = protocol_accounts["bob"]
+    carol = protocol_accounts["carol"]
+
+    def settle(order: tuple[str, ...]) -> tuple[int, int, dict[str, int]]:
+        state = _state(protocol_accounts)
+        _apply(state, _create(alice.keypair, 10 * COINS, 20 * COINS))
+        pool_id = derive_pool_id(NATIVE_ASSET, C960_ASSET_ID)
+        first = _swap(bob.keypair, pool_id, amount_in=COINS)
+        second = _swap(carol.keypair, pool_id, amount_in=2 * COINS)
+        by_name = {"bob": first, "carol": second}
+        transactions = [by_name[name] for name in order]
+        plan = plan_swaps(state, transactions, fee_bps=DEVNET.dex_fee_bps)
+        for tx in transactions:
+            _apply(state, tx, plan=plan)
+        pool = state.pools[pool_id]
+        balances = {
+            bob.address: state.asset_balance(bob.address, C960_ASSET_ID),
+            carol.address: state.asset_balance(carol.address, C960_ASSET_ID),
+        }
+        return pool.reserve_a, pool.reserve_b, balances
+
+    forward = settle(("bob", "carol"))
+    backward = settle(("carol", "bob"))
+    assert forward == backward
+    # The clearing price is the batch's, not the marginal price of either order.
+    single = swap_output(10 * COINS, 20 * COINS, COINS, DEVNET.dex_fee_bps)
+    assert forward[2][bob.address] - 100 * COINS != single
+
+
+def test_a_block_applies_the_auction_through_apply_block_body(
+    protocol_accounts: Mapping[str, Any],
+) -> None:
+    """The block path, not only the helper, fills a batch at one price."""
+    from sccp.chain.block import HEADER_VERSION, apply_block_body
+    from sccp.chain.state import ZERO_HASH
+    from sccp.protocol.models import BlockHeader
+
+    state = _state(protocol_accounts)
+    alice = protocol_accounts["alice"]
+    bob = protocol_accounts["bob"]
+    carol = protocol_accounts["carol"]
+    _apply(state, _create(alice.keypair, 10 * COINS, 20 * COINS))
+    pool_id = derive_pool_id(NATIVE_ASSET, C960_ASSET_ID)
+    first = _swap(bob.keypair, pool_id, amount_in=COINS)
+    second = _swap(carol.keypair, pool_id, amount_in=2 * COINS)
+    header = BlockHeader(
+        version=HEADER_VERSION,
+        network=DEVNET.network_id,
+        height=HEIGHT,
+        prev_hash="00" * 32,
+        merkle_root=ZERO_HASH,
+        state_root=ZERO_HASH,
+        roster_root=ZERO_HASH,
+        timestamp=START + 1,
+        epoch=0,
+        beacon_hash=ZERO_HASH,
+        wins_required=DEVNET.wins_required,
+        seal_bits=0,
+        seal_nonce=0,
+        miner=alice.address,
     )
-    assert _reason(state, greedy) is TxFailure.TYPE
+    work = state.copy()
+    work.height = HEIGHT
+    work.timestamps = [START, START + 1]
+    apply_block_body(work, DEVNET, header, (first, second), ())
+
+    pool = work.pools[pool_id]
+    gained_bob = work.asset_balance(bob.address, C960_ASSET_ID) - 100 * COINS
+    gained_carol = work.asset_balance(carol.address, C960_ASSET_ID) - 100 * COINS
+    # Same clear price for both orders: two units in pay exactly twice one unit.
+    assert gained_bob > 0 and gained_carol == 2 * gained_bob
+    assert pool.reserve_a == 13 * COINS
+    assert pool.reserve_b == 20 * COINS - gained_bob - gained_carol
+
+
+def test_a_swap_deadline_is_bounded_at_both_ends(
+    protocol_accounts: Mapping[str, Any],
+) -> None:
+    state = _state(protocol_accounts)
+    alice = protocol_accounts["alice"]
+    bob = protocol_accounts["bob"]
+    _apply(state, _create(alice.keypair, 10 * COINS, 20 * COINS))
+    pool_id = derive_pool_id(NATIVE_ASSET, C960_ASSET_ID)
+
+    stale = _swap(bob.keypair, pool_id, amount_in=1, deadline=HEIGHT - 1)
+    assert _reason(state, stale) is TxFailure.WINDOW
+    distant = _swap(
+        bob.keypair, pool_id, amount_in=1, deadline=HEIGHT + MAX_SWAP_DEADLINE_BLOCKS + 1
+    )
+    assert _reason(state, distant) is TxFailure.WINDOW
+    last = _swap(bob.keypair, pool_id, amount_in=1, deadline=HEIGHT + MAX_SWAP_DEADLINE_BLOCKS)
+    validate_transaction(last, DEVNET, state, height=HEIGHT)
 
 
 def test_remove_all_liquidity_returns_the_reserves_and_deletes_the_pool(

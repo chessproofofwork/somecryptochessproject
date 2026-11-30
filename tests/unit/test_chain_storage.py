@@ -170,3 +170,108 @@ def test_a_node_worker_thread_can_persist_a_block(stored: tuple[Chain, Storage])
         assert storage.tip_hash() == block.block_hash
     finally:
         storage.close()
+
+
+def _snapshot_every_block(chain: Chain, storage: Storage) -> None:
+    for stored in chain.main_chain():
+        storage.save_snapshot(stored)
+
+
+def test_pruning_keeps_the_newest_snapshots_and_every_block(stored: tuple[Chain, Storage]) -> None:
+    chain, storage = stored
+    try:
+        _snapshot_every_block(chain, storage)
+        height = chain.height + 1
+        assert len(storage.snapshot_heights()) == height
+        removed = storage.prune_snapshots(keep=1)
+        assert removed == height - 1
+        assert storage.snapshot_heights() == [chain.height]
+        assert storage.block_count() == height  # bodies are archival
+        latest = storage.latest_snapshot(DEVNET)
+        assert latest is not None and latest.height == chain.height
+    finally:
+        storage.close()
+
+
+def test_pruning_needs_at_least_one_snapshot(stored: tuple[Chain, Storage]) -> None:
+    _, storage = stored
+    try:
+        with pytest.raises(StorageError, match="at least one snapshot"):
+            storage.prune_snapshots(keep=0)
+    finally:
+        storage.close()
+
+
+def test_a_pruned_snapshot_still_restores_from_blocks(
+    stored: tuple[Chain, Storage], tmp_path: Path
+) -> None:
+    chain, storage = stored
+    try:
+        _snapshot_every_block(chain, storage)
+        storage.prune_snapshots(keep=1)
+        assert storage.snapshot_heights() == [chain.height]
+    finally:
+        storage.close()
+    reopened = Storage(tmp_path / "chain.db")
+    try:
+        restored = restore_chain(DEVNET, chain.genesis_block, chain.genesis_state, reopened)
+        assert restored.tip_hash == chain.tip_hash
+        assert restored.state.state_root() == chain.state.state_root()
+    finally:
+        reopened.close()
+
+
+def test_stats_describe_the_database(stored: tuple[Chain, Storage]) -> None:
+    chain, storage = stored
+    try:
+        stats = storage.stats()
+        assert stats.blocks == chain.height + 1
+        assert stats.block_bytes > 0
+        assert stats.bytes > 0
+        assert stats.snapshots >= 1
+        assert stats.newest_snapshot is not None
+        assert stats.oldest_snapshot is not None
+        assert stats.oldest_snapshot <= stats.newest_snapshot
+    finally:
+        storage.close()
+
+
+class _FakeProof:
+    def __init__(self, proof_id: str, pgn: str) -> None:
+        self.proof_id = proof_id
+        self.pgn = pgn
+
+
+class _FakeBlock:
+    def __init__(self, height: int, proofs: list[_FakeProof]) -> None:
+        self.header = type("Header", (), {"height": height})()
+        self.proofs = proofs
+
+
+def test_export_pgn_writes_one_file_per_proof_and_is_idempotent(
+    stored: tuple[Chain, Storage], tmp_path: Path
+) -> None:
+    _, storage = stored
+    blocks = [
+        _FakeBlock(
+            7, [_FakeProof("a" * 64, '[Event "a"]\n'), _FakeProof("b" * 64, '[Event "b"]\n')]
+        ),
+        _FakeBlock(9, [_FakeProof("c" * 64, '[Event "c"]\n')]),
+    ]
+    original = storage.iter_blocks
+    storage.iter_blocks = lambda: iter(blocks)  # type: ignore[method-assign]
+    out = tmp_path / "pgn"
+    try:
+        assert storage.export_pgn(out) == 3
+        assert sorted(path.name for path in out.iterdir()) == [
+            "00000007-aaaaaaaaaaaa.pgn",
+            "00000007-bbbbbbbbbbbb.pgn",
+            "00000009-cccccccccccc.pgn",
+        ]
+        assert (out / "00000009-cccccccccccc.pgn").read_text(encoding="utf-8") == '[Event "c"]\n'
+        # A second run rewrites nothing.
+        assert storage.export_pgn(out) == 0
+        assert storage.export_pgn(out, start_height=8) == 0
+    finally:
+        storage.iter_blocks = original  # type: ignore[method-assign]
+        storage.close()

@@ -61,7 +61,7 @@ sccp --version
 ```
 
 ```text
-sccp 0.45.0 (protocol v1)
+sccp 0.46.0 (protocol v1)
 ```
 
 `-e` keeps `src/sccp` in place, so an edit to the checkout is the code you run.
@@ -296,9 +296,11 @@ a settlement miner. What each part does:
   fees of the transactions in the block. The whole coinbase is credited as
   `immature` and becomes spendable 20 blocks later, fees included — so a miner
   address earns slowly, not instantly.
-- **`--peer http://...`** pull-syncs another node at startup, `--host 0.0.0.0`
-  exposes the API beyond loopback, and `--genesis <file>` overrides the genesis
-  document (tests only).
+- **`--peer http://...`** pull-syncs another node at startup (`--peer-file` reads
+  a list), and `--genesis <file>` overrides the genesis document (tests only).
+- **`--host 0.0.0.0`** exposes the API beyond loopback, which now needs either
+  `--tls-cert`/`--tls-key` or `--i-terminate-tls-elsewhere` (a proxy in front
+  terminates TLS). A plaintext non-loopback bind is refused at startup.
 
 The status document, verbatim:
 

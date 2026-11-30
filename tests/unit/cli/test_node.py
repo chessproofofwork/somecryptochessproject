@@ -219,6 +219,156 @@ def test_node_run_needs_a_peer_before_it_polls_one(tmp_path: Path) -> None:
     assert "--peer-poll-seconds needs --peer" in result.output
 
 
+def _serve_normally(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    import uvicorn
+
+    served: dict[str, Any] = {}
+
+    def fake_run(application: Any, *, host: str, port: int, **options: Any) -> None:
+        served.update(host=host, port=port, options=options)
+
+    monkeypatch.setattr(uvicorn, "run", fake_run)
+    return served
+
+
+def test_node_run_reads_a_peer_file_and_warns_about_one_peer(
+    data_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _serve_normally(monkeypatch)
+    peers = tmp_path / "peers.txt"
+    peers.write_text("# replicas\nhttp://127.0.0.1:1  # down on purpose\n", encoding="utf-8")
+    result = runner.invoke(
+        app,
+        [
+            "--data-dir",
+            str(data_dir),
+            "node",
+            "run",
+            "--network",
+            "devnet",
+            "--peer-file",
+            str(peers),
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert "http://127.0.0.1:1" in result.output
+    assert "fewer than two peers" in result.output
+
+
+def test_node_run_refuses_plaintext_on_a_public_interface(
+    data_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _serve_normally(monkeypatch)
+    result = runner.invoke(
+        app,
+        ["--data-dir", str(data_dir), "node", "run", "--network", "devnet", "--host", "0.0.0.0"],
+    )
+    assert result.exit_code == 2
+    assert "refusing to serve plaintext" in result.output
+
+    allowed = runner.invoke(
+        app,
+        [
+            "--data-dir",
+            str(data_dir),
+            "node",
+            "run",
+            "--network",
+            "devnet",
+            "--host",
+            "0.0.0.0",
+            "--i-terminate-tls-elsewhere",
+        ],
+    )
+    assert allowed.exit_code == 0, allowed.output
+
+
+def test_node_run_passes_tls_files_to_uvicorn(
+    data_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    served = _serve_normally(monkeypatch)
+    cert = tmp_path / "cert.pem"
+    key = tmp_path / "key.pem"
+    cert.write_text("cert", encoding="utf-8")
+    key.write_text("key", encoding="utf-8")
+    result = runner.invoke(
+        app,
+        [
+            "--data-dir",
+            str(data_dir),
+            "node",
+            "run",
+            "--network",
+            "devnet",
+            "--host",
+            "0.0.0.0",
+            "--tls-cert",
+            str(cert),
+            "--tls-key",
+            str(key),
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert served["options"]["ssl_certfile"] == str(cert)
+    assert served["options"]["ssl_keyfile"] == str(key)
+
+    half = runner.invoke(
+        app,
+        ["--data-dir", str(data_dir), "node", "run", "--tls-cert", str(cert)],
+    )
+    assert half.exit_code == 2
+    assert "must be given together" in half.output
+
+
+def test_discovery_options_are_validated(data_dir: Path, tmp_path: Path) -> None:
+    without = runner.invoke(
+        app, ["--data-dir", str(data_dir), "node", "run", "--seed", "https://a.example.org"]
+    )
+    assert without.exit_code == 2
+    assert "only apply with --discover" in without.output
+
+    empty = tmp_path / "empty.json"
+    empty.write_text('{"format": 1, "network": "devnet", "peers": []}', encoding="utf-8")
+    no_seeds = runner.invoke(
+        app,
+        [
+            "--data-dir",
+            str(data_dir),
+            "node",
+            "run",
+            "--network",
+            "devnet",
+            "--discover",
+            "--seed-file",
+            str(empty),
+        ],
+    )
+    assert no_seeds.exit_code == 2
+    assert "at least one seed" in no_seeds.output
+
+    foreign = tmp_path / "foreign.json"
+    foreign.write_text(
+        '{"format": 1, "network": "testnet", "peers": ["https://a.example.org"]}',
+        encoding="utf-8",
+    )
+    wrong_network = runner.invoke(
+        app,
+        [
+            "--data-dir",
+            str(data_dir),
+            "node",
+            "run",
+            "--network",
+            "devnet",
+            "--discover",
+            "--seed-file",
+            str(foreign),
+        ],
+    )
+    assert wrong_network.exit_code == 2
+    assert "seed list is for" in wrong_network.output
+
+
 def test_node_policy_prints_what_this_node_holds(
     env: dict[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -151,3 +151,27 @@ renewal is broken and whose failure is still 30 days away.
 3. Keep the certificate volume. It is the only state the web deployment has;
    everything else in `/srv` is replaceable by a deploy.
 
+## The node's own listener
+
+The deployment terminates TLS at Caddy and forwards to the node over loopback,
+so the node itself serves plaintext and is started with
+`--i-terminate-tls-elsewhere` when it binds anything other than `127.0.0.1`:
+
+```bash
+sccp node run --host 0.0.0.0 --port 8645 --i-terminate-tls-elsewhere --trust-proxy
+```
+
+Without one of `--tls-cert`/`--tls-key` or `--i-terminate-tls-elsewhere`, a
+non-loopback `--host` is refused at startup. That is deliberate: a node exposed
+directly with no TLS lets anyone on the path read gossip and answer in its place
+during sync. If you expose the node without a proxy, give it a certificate:
+
+```bash
+sccp node run --host 0.0.0.0 --port 8645 --tls-cert /etc/sccp/node.pem --tls-key /etc/sccp/node-key.pem
+```
+
+Peers may then name it as `https://…`; sync verifies the certificate with the
+system trust store, so a self-signed node certificate needs the CA installed on
+the *peers*, not a flag here.
+
+

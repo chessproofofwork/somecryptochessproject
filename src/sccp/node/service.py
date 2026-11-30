@@ -20,6 +20,8 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 import httpx
 
@@ -58,6 +60,7 @@ from sccp.node.abuse import MAX_REQUEST_BYTES, WriteGuard
 from sccp.node.faucet import Faucet
 from sccp.node.models import (
     AccountView,
+    BlockBodyList,
     BlockIngest,
     BlockList,
     BlockSummary,
@@ -108,6 +111,7 @@ from sccp.node.models import (
 )
 from sccp.node.p2p import (
     MAX_FANOUT,
+    MAX_SYNC_REQUESTS,
     GossipCache,
     GossipEnvelope,
     GossipKind,
@@ -116,12 +120,22 @@ from sccp.node.p2p import (
     PeerTable,
     choose_fanout,
     fetch_blocks,
+    is_private_host,
     object_id_of,
     plan_sync,
     validate_peer_url,
     verify_envelope,
 )
-from sccp.protocol.models import Beacon, Block, Transaction, Transcript, TxType, WinProof
+from sccp.node.provenance import ProvenanceIndex
+from sccp.protocol.models import (
+    Beacon,
+    Block,
+    RosterMember,
+    Transaction,
+    Transcript,
+    TxType,
+    WinProof,
+)
 from sccp.ratings import (
     DEFAULT_DEVIATION,
     DEFAULT_RATING,
@@ -342,6 +356,8 @@ class NodeService:
     write_lock: threading.RLock = field(default_factory=threading.RLock, repr=False, compare=False)
     fanout: int = MAX_FANOUT
     max_sync_blocks: int = 512
+    max_sync_requests: int = MAX_SYNC_REQUESTS
+    """HTTP requests one pull-sync may spend per peer (paged sync, see p2p)."""
     syncing: bool = False
     approved_tokens: frozenset[str] | None = None
     """Tickets, token ids or internal variant names this operator approved.
@@ -351,6 +367,13 @@ class NodeService:
     """
     _ratings: tuple[str, RatingLedger] | None = field(default=None, repr=False, compare=False)
     """Cached derived ratings, keyed by the tip hash they were replayed at."""
+    provenance: ProvenanceIndex | None = field(default=None, repr=False, compare=False)
+    """Off-chain funder/subnet/ASN projection for the served roster.
+
+    Built from the adopted branch on first use. It is *not* consensus state:
+    :meth:`epoch` copies these fields onto the roster it returns, and the
+    ``roster_root`` the chain committed to is untouched.
+    """
     _minted_subsidy_cache: tuple[str, int] | None = field(default=None, repr=False, compare=False)
     """Cached fee-excluded native issuance, keyed by the tip hash it was summed at."""
 
@@ -536,6 +559,23 @@ class NodeService:
             network=self.params.network_id,
             tip_height=self.height,
             blocks=tuple(_block_summary(stored) for stored in reversed(window)),
+        )
+
+    def block_bodies(self, *, limit: int = 25, before_height: int | None = None) -> BlockBodyList:
+        """The newest ``limit`` whole blocks, tip first, for pull-sync.
+
+        A syncing peer needs bodies, not summaries: this is the paged form of
+        ``GET /v1/blocks/{height}``, so catching up 5,000 blocks is ~25 requests
+        instead of 5,000. It is the same window as :meth:`blocks`.
+        """
+        main = self.chain.main_chain()
+        if before_height is not None:
+            main = main[:before_height]
+        window = main[-limit:] if limit < len(main) else main
+        return BlockBodyList(
+            network=self.params.network_id,
+            tip_height=self.height,
+            blocks=tuple(stored.block for stored in reversed(window)),
         )
 
     def _htlc_view(self, record: HtlcRecord) -> HtlcView:
@@ -939,23 +979,68 @@ class NodeService:
         A beacon seeded into :attr:`beacons` (by a relay config or a test) is
         served even before the chain opens the epoch, which is what a node that
         follows an external beacon source needs.
+
+        The roster is the chain's roster plus the node's off-chain provenance
+        (``funder``/``subnet``/``asn``), which the relay's pairing heuristics
+        read. ``roster_root`` is the root the chain committed to and does not
+        cover those fields, so filling them cannot change what a verifier
+        checks.
         """
         record = self.chain.state.epochs.get(epoch)
         seeded = self.beacons.get(epoch)
         if record is None and seeded is None:
             raise NotFoundError(f"epoch {epoch} has not been opened by this chain")
         beacon = record.beacon if record is not None and record.beacon is not None else seeded
+        roster = dict(record.roster) if record is not None else {}
+        if roster:
+            roster = {
+                address: self._with_provenance(address, member)
+                for address, member in roster.items()
+            }
         return EpochView(
             epoch=epoch,
             network=self.params.network_id,
             beacon=beacon,
             roster_root=record.roster_root if record is not None else "",
-            roster=dict(record.roster) if record is not None else {},
+            roster=roster,
             availability=dict(record.availability) if record is not None else {},
             quotas=dict(record.quotas) if record is not None else {},
             matchable=record.matchable if record is not None else False,
             ended_at_height=record.ended_at_height if record is not None else None,
         )
+
+    def _with_provenance(self, address: str, member: RosterMember) -> RosterMember:
+        """Copy ``member`` with the node's off-chain provenance filled in."""
+        index = self.provenance_index()
+        account = self.chain.state.accounts.get(address)
+        endpoint = account.endpoint if account is not None else None
+        derived = index.lookup(address, endpoint)
+        return member.model_copy(
+            update={
+                "funder": member.funder or derived.funder,
+                "subnet": member.subnet or derived.subnet,
+                "asn": member.asn if member.asn is not None else derived.asn,
+            }
+        )
+
+    def provenance_index(
+        self, *, resolver: Callable[[str], Sequence[str]] | None = None
+    ) -> ProvenanceIndex:
+        """The off-chain provenance index, built from the adopted branch.
+
+        ``resolver`` enables endpoint name resolution (``--resolve-endpoints``);
+        without one, a registered endpoint that is a name contributes no subnet
+        or ASN rather than a guess.
+        """
+        if self.provenance is None or resolver is not None:
+            self.provenance = ProvenanceIndex(
+                self.params, resolver=resolver, blocks=self._main_blocks()
+            )
+        return self.provenance
+
+    def _main_blocks(self) -> list[Block]:
+        """The adopted branch's blocks, oldest first (for the provenance index)."""
+        return [stored.block for stored in self.chain.main_chain()]
 
     def beacon(self, epoch: int) -> Beacon:
         """Just the beacon for ``epoch`` (404 when the chain has none)."""
@@ -1413,8 +1498,14 @@ class NodeService:
                 reorg.orphaned_proofs,
                 tip_state=self.chain.state,
             )
+            if self.provenance is not None:
+                # Funding links from the dropped branch are not evidence on the
+                # branch that replaced it.
+                self.provenance.rebuild(self._main_blocks())
         else:
             self.mempool.reset(self.chain.state)
+            if self.provenance is not None:
+                self.provenance.observe(block)
         # ``reset`` keeps proofs that are still inside their claim window, and a
         # transaction can survive if the same sender has a later pending nonce.
         # Anything this block already included is settled, so drop it explicitly.
@@ -1560,7 +1651,16 @@ class NodeService:
         orphaned = 0
         self.syncing = True
         try:
-            blocks = fetch_blocks(peer, start_height=start, end_height=end) if requested else []
+            blocks = (
+                fetch_blocks(
+                    peer,
+                    start_height=start,
+                    end_height=end,
+                    max_requests=self.max_sync_requests,
+                )
+                if requested
+                else []
+            )
             for block in blocks:
                 before = self.height
                 try:
@@ -1603,6 +1703,8 @@ class HttpPeerClient:
         *,
         client: httpx.Client | None = None,
         timeout: float = 10.0,
+        pinned_address: str | None = None,
+        trust_env: bool = True,
     ) -> None:
         # The URL this node is about to fetch is re-checked here, not only when
         # it was learned: a base URL that is not http(s) with a host is refused
@@ -1611,7 +1713,17 @@ class HttpPeerClient:
         # (``--peer http://127.0.0.1:8645`` is a legitimate replica); gossip
         # URLs are refused earlier, by ``PeerTable.add``.
         self.base_url = validate_peer_url(base_url, allow_private=True)
-        self._client = client if client is not None else httpx.Client(timeout=timeout)
+        if pinned_address is not None and is_private_host(pinned_address):
+            raise GossipError(
+                f"refusing to pin {self.base_url} to the non-global address {pinned_address}"
+            )
+        self.pinned_address = pinned_address
+        """When set, every request dials this vetted address, not the name."""
+        self._client = (
+            client
+            if client is not None
+            else httpx.Client(timeout=timeout, trust_env=trust_env, follow_redirects=False)
+        )
         self._owns_client = client is None
 
     def status(self) -> Mapping[str, object]:
@@ -1622,9 +1734,40 @@ class HttpPeerClient:
         """Fetch one block by height or hash."""
         return self._get_json(f"/v1/blocks/{reference}")
 
+    def blocks(self, *, limit: int, before_height: int | None = None) -> Mapping[str, object]:
+        """Fetch a page of whole blocks, newest first, below ``before_height``."""
+        query = f"?limit={limit}"
+        if before_height is not None:
+            query += f"&before_height={before_height}"
+        return self._get_json(f"/v1/blocks/bodies{query}")
+
+    def _pinned(self, url: str) -> tuple[str, dict[str, str], dict[str, Any]]:
+        """Rewrite ``url`` to the pinned address, keeping Host and TLS SNI.
+
+        A discovered peer is dialled by the address this node vetted, not by
+        the name it resolved: a second DNS answer cannot move the request.
+        ``Host`` carries the original authority so a virtual host still routes,
+        and ``sni_hostname`` keeps certificate verification on the name.
+        """
+        address = self.pinned_address
+        assert address is not None
+        parts = urlsplit(url)
+        netloc = f"[{address}]" if ":" in address else address
+        if parts.port is not None:
+            netloc = f"{netloc}:{parts.port}"
+        rewritten = urlunsplit((parts.scheme, netloc, parts.path, parts.query, ""))
+        headers = {"host": parts.netloc}
+        extensions: dict[str, Any] = {"sni_hostname": parts.hostname}
+        return rewritten, headers, extensions
+
     def _get_json(self, path: str) -> Mapping[str, object]:
+        url = f"{self.base_url}{path}"
+        headers: dict[str, str] = {}
+        extensions: dict[str, Any] = {}
+        if self.pinned_address is not None:
+            url, headers, extensions = self._pinned(url)
         try:
-            response = self._client.get(f"{self.base_url}{path}")
+            response = self._client.get(url, headers=headers, extensions=extensions)
             response.raise_for_status()
         except httpx.HTTPError as exc:
             raise GossipError(f"cannot fetch {path} from {self.base_url}: {exc}") from exc

@@ -6,7 +6,7 @@ import { tokenBalance, tokenForAsset } from "../../lib/assets";
 import { swapOutput } from "../../lib/dex";
 import { formatInteger, formatTokenAmount } from "../../lib/format";
 import { hybridPublicKeyHex } from "../../lib/keys";
-import { buildSwap } from "../../lib/tx";
+import { buildSwap, SWAP_DEADLINE_BLOCKS } from "../../lib/tx";
 import {
   amountOrNull,
   dexStyles as styles,
@@ -25,6 +25,7 @@ export function SwapPanel({
   pools,
   tokens,
   nonce,
+  height,
   onReview,
 }: DeskProps): ReactNode {
   const [selectedId, setSelectedId] = useState(() => pools[0]?.pool_id ?? "");
@@ -100,6 +101,7 @@ export function SwapPanel({
         assetIn,
         amountIn,
         minAmountOut: minimumOut,
+        deadlineHeight: height + SWAP_DEADLINE_BLOCKS,
         publicKeyHex: hybridPublicKeyHex(keypair),
       }),
       title: `Swap ${tokenIn.symbol} for ${tokenOut.symbol}`,
@@ -109,6 +111,7 @@ export function SwapPanel({
         ["Estimated receive", formatTokenAmount(quote, tokenOut.symbol, tokenOut.decimals)],
         ["Minimum receive", formatTokenAmount(minimumOut, tokenOut.symbol, tokenOut.decimals)],
         ["Slippage", `${slippageBps / 100}%`],
+        ["Expires at height", formatInteger(height + SWAP_DEADLINE_BLOCKS)],
         ["Fee", formatTokenAmount(fee, "ZQWX")],
         ["Nonce", formatInteger(nonce)],
       ],

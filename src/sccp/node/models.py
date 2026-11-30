@@ -456,6 +456,14 @@ class BlockList(ProtocolModel):
     blocks: tuple[BlockSummary, ...] = ()
 
 
+class BlockBodyList(ProtocolModel):
+    """``GET /v1/blocks/bodies``: whole blocks, newest first, for pull-sync."""
+
+    network: str = Field(min_length=1)
+    tip_height: int = Field(ge=0)
+    blocks: tuple[Block, ...] = ()
+
+
 class GameSummary(ProtocolModel):
     """One row of ``GET /v1/games``: a settled proof, or one waiting for a block.
 

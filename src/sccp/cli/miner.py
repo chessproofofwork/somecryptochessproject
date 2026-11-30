@@ -152,6 +152,16 @@ def miner_run(
     relay: Annotated[str, typer.Option("--relay", help="Matchmaking relay base URL.")] = (
         "http://127.0.0.1:8646"
     ),
+    relay_fallback: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--relay-fallback",
+            help=(
+                "Further relay base URL to try when --relay stops answering "
+                "(repeatable, in preference order)."
+            ),
+        ),
+    ] = None,
     node: Annotated[
         str | None,
         typer.Option("--node", help="Node base URL that receives win proofs and timeout claims."),
@@ -191,6 +201,16 @@ def miner_run(
             help="Engine profile: stockfish-19, stockfish-18 or mock.",
         ),
     ] = "stockfish-19",
+    require_pinned_engine: Annotated[
+        bool,
+        typer.Option(
+            "--require-pinned-engine",
+            help=(
+                "Refuse to start unless the binary and every declared network match "
+                "the pins in data/engines.json."
+            ),
+        ),
+    ] = False,
     nodes_per_move: Annotated[
         int | None,
         typer.Option("--nodes-per-move", help="Search limit per move (default: network policy)."),
@@ -326,6 +346,7 @@ def miner_run(
             engine_profile,
             binary=engine_path,
             chess960=is_chess960(ruleset),
+            require_pinned=require_pinned_engine,
         )
     )
     witness_keys = _witness_keys(params, relay_witness_key or [], relay_witness_key_file or [])
@@ -333,6 +354,7 @@ def miner_run(
         params,
         wallet.signer,
         relay_url=relay,
+        relay_fallbacks=tuple(relay_fallback or ()),
         node_url=node,
         nodes_per_move=nodes_per_move or params.nodes_per_move,
         depth=depth,
@@ -352,6 +374,12 @@ def miner_run(
             f"miner {wallet.address} on {params.network_id} variant {variant} "
             f"polling {relay} with {engine.fingerprint}"
         )
+        verification = getattr(engine, "verification", None)
+        if verification is not None and not verification.ok:
+            typer.echo(
+                "warning: engine is not pinned: " + "; ".join(verification.problems),
+                err=True,
+            )
         if secret is not None and node is None:
             typer.echo("--nonce-secret needs --node; the availability pipeline is off", err=True)
         if submit_timeout_claims and node is None:

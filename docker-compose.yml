@@ -54,6 +54,11 @@ services:
       - 0.0.0.0
       - --port
       - "8645"
+      # nginx (deploy/explorer/nginx.conf) terminates TLS and proxies to this
+      # container over the compose network, so the node is allowed to serve
+      # plaintext on a non-loopback interface. Without this flag (or a
+      # --tls-cert/--tls-key pair) `node run` refuses the bind.
+      - --i-terminate-tls-elsewhere
       # Settle proofs the miners announce. The bootstrap chain is pre-built, so
       # the background miner must not also extend the empty bootstrap window.
       # Coinbases go to stack miner-1: a deterministic address derived by

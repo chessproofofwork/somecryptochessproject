@@ -293,9 +293,11 @@ describe("DEX transactions", () => {
       assetIn: null,
       amountIn: 100,
       minAmountOut: 90,
+      deadlineHeight: 42,
       publicKeyHex,
     });
     expect(native.payload).not.toHaveProperty("asset_in");
+    expect(native.payload.deadline_height).toBe(42);
     const token = buildSwap({
       network,
       sender,
@@ -305,9 +307,27 @@ describe("DEX transactions", () => {
       assetIn: asset,
       amountIn: 100,
       minAmountOut: 90,
+      deadlineHeight: 42,
       publicKeyHex,
     });
     expect(token.payload.asset_in).toBe(asset);
+  });
+
+  it("refuses a swap without a usable deadline", () => {
+    expect(() =>
+      buildSwap({
+        network,
+        sender,
+        nonce: 3,
+        fee: 1_000,
+        poolId,
+        assetIn: null,
+        amountIn: 100,
+        minAmountOut: 90,
+        deadlineHeight: -1,
+        publicKeyHex,
+      }),
+    ).toThrow(/deadline_height/);
   });
 });
 

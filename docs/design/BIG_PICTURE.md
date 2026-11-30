@@ -1,23 +1,24 @@
 # The big picture: a wallet, a bridge and a DEX
 
-> **Status (tree at 0.45.0).** Implemented except for the optional `wETH`
+> **Status (tree at 0.46.0).** Implemented except for the optional `wETH`
 > federation and the items marked **not built**. The browser wallet (section 4),
 > variant assets (section 5), the native DEX (section 6) and the trustless
 > ETH<->SCCP HTLC bridge (section 7) are in the tree; the bridge contract is
 > `contracts/EthHtlc.sol`; the SCCP side is `htlc_lock`/`htlc_claim`/
 > `htlc_refund` with `HtlcRecord` in state, and signed orders live in the
 > off-consensus `OrderBook`. Each section describes the shipped protocol and names
-> the difference where the code diverges from what was planned -- the DEX executes
-> in transaction order with no clearing batch (section 6.2) and has no
-> `deadline_height` (section 6.1). Where an early draft said `sccp/v2`, the
-> implementation kept the `sccp/v1` domain prefix: the additional transaction
-> types and state fields did not need the fork the plan assumed (section 5.1). The
-> Ethereum-side environment mapping is fixed per SCCP network
-> (`sccp.bridge.config`). Still future work: batch clearing and `deadline_height`
-> (section 6.2), the automated `sccp mm` quoter (section 7.6), per-asset corpus
-> metrics (section 3.3), the optional federated `wETH` asset (section 7.7), more
-> bridge chains and an external audit. The prioritized work on the chain as it
-> stands today stays in [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md), and the
+> the difference where the code diverges from what was planned. The DEX now
+> carries `deadline_height` and clears every swap for a pool at one price per
+> block (section 6.2); the optional commit-reveal swap was not built, and the
+> automated `sccp mm` quoter was dropped by decision (section 7.6). Where an
+> early draft said `sccp/v2`, the implementation kept the `sccp/v1` domain prefix:
+> the additional transaction types and state fields did not need the fork the
+> plan assumed (section 5.1). The Ethereum-side environment mapping is fixed per
+> SCCP network (`sccp.bridge.config`). Still future work: the commit-reveal swap
+> (section 6.2), per-asset corpus metrics (section 3.3), the optional federated
+> `wETH` asset (section 7.7), more bridge chains and an external audit. The
+> prioritized work on the chain as it stands today stays in
+> [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md), and the
 > per-release record is `CHANGELOG.md`.
 
 ## 1. The goal
@@ -41,7 +42,7 @@ That gives four deliverables, in dependency order:
 | Native DEX | pools, LP positions and swaps between on-chain assets | new transaction types, `pools` in state | 0.24.0, shipped |
 | ETH<->ZQWX bridge | HTLC atomic swaps; no custodian, no wrapped peg | new transaction types, `htlcs` in state, one Ethereum contract | 0.24.0, shipped |
 
-All four shipped between 0.22.0 and 0.24.0, and the tree is at 0.45.0. The
+All four shipped between 0.22.0 and 0.24.0, and the tree is at 0.46.0. The
 `sccp/v2` fork this document assumed did not happen: `PROTOCOL_VERSION` is still
 1, the domains stayed `sccp/v1/...`, and `PROTOCOL.md` documents the new
 transaction types as part of v1 (section 5.1).
@@ -222,7 +223,7 @@ signs today.
 | `buildCreatePool` | `{asset_a, amount_a, asset_b, amount_b, public_key}` with the pair ordered by asset id; the fee is the network's `dex_fee_bps`, not a pool parameter | DEX |
 | `buildAddLiquidity` | `{pool_id, amount_a, amount_b, public_key}` | DEX |
 | `buildRemoveLiquidity` | `{pool_id, shares, public_key}` | DEX |
-| `buildSwap` | `{pool_id, asset_in?, amount_in, min_amount_out, public_key}`; no `deadline_height` (§6.2) | DEX |
+| `buildSwap` | `{pool_id, asset_in?, amount_in, min_amount_out, deadline_height, public_key}`; filled at its block's clearing price or cancelled (§6.2) | DEX |
 | `buildHtlcLock` | `{hashlock, timelock_height, beneficiary, amount, public_key, asset?}` | bridge |
 | `buildHtlcClaim` | `{htlc_id, preimage, public_key}` | bridge |
 | `buildHtlcRefund` | `{htlc_id, public_key}` | bridge |
@@ -503,8 +504,8 @@ no book, and `VariantParams.rules` accepts only `chess` and `chess960`.
 The DEX trades the assets the chain mints: ZQWX against variant assets, and
 variant assets against each other. It has no admin key, no pause, no fee switch
 and no upgrade path; changing any of those is a fork, exactly like a consensus
-rule. What shipped is a sequential constant-product AMM with a floor; the batch
-clearing model that was planned for 0.24.0 is not in it (section 6.2).
+rule. What shipped is a constant-product AMM whose swaps are limit orders with
+an expiry, cleared as a single-price auction per pool per block (section 6.2).
 
 ### 6.1 Pools as consensus objects
 
@@ -535,45 +536,51 @@ As shipped (`chain/dex.py`, `State.pools`):
   sweep over pools comparing `k`; each operation recomputes reserves from the
   integer formulas above, which is why the audit surface is the four functions in
   `chain/dex.py` and not the block.
-- **There is no `deadline_height`**, on swaps or on liquidity changes. A swap
-  carries `min_amount_out` only, so a transaction that sat in a mempool executes
-  at whatever price the block it lands in produces, bounded solely by that floor.
-  This is the largest design-versus-code gap in the DEX; closing it means a new
-  payload field, which the strict payload check turns into a protocol release. It
-  is written up in [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md).
+- **A swap is a limit order with an expiry.** The payload carries
+  `min_amount_out` and `deadline_height`: the order is filled or cancelled, and it
+  cannot be included after its deadline (which must be within `1,000` blocks of
+  the block that carries it). A block fixes one price per pool, so a delayed swap
+  is not silently repriced by whatever the curve happened to be when it landed
+  (section 6.2).
+- **Liquidity changes have no deadline.** `add_liquidity` and `remove_liquidity`
+  apply at the ratio the pool holds when they execute. That cannot move a price
+  another user locked in, because a removal's payout is pro rata and an addition
+  does not change the ratio when it is exactly proportional (and cannot mint
+  shares out of an imbalanced one). The deadline field is therefore a swap field,
+  not a pool-transaction field.
 
 ### 6.2 Clearing model: what shipped
 
-The plan above describes a **batch auction**: every `swap` for a pool in a block
-nets against the pool's pre-block reserves and settles at one clearing price, with
-a bounded drop-recompute loop over orders that miss `min_out`, plus an optional
-`swap_commit`/`swap` pair that hides intent for large orders.
+A block is one auction per pool. Before applying any transaction, the chain
+groups the block's swaps by pool and direction, prices the two direction totals
+against the reserves the block started with, and scales both outputs by one
+common factor if paying them would overdraw either reserve. Each order's fill is
+its pro-rata share of its direction's output; an order whose share is below its
+`min_amount_out` is cancelled (it pays its fee and consumes its nonce, and moves
+no value).
 
-The shipped chain does none of that. Transactions are applied **in the order the
-block lists them**, one at a time, each against the reserves the previous one
-left, and the only protection a swapper has is `min_amount_out`. That is enough
-to make a sandwich unprofitable to force through a floor, but it does not give the
-two properties the auction was for:
+That gives the two properties the sequential model lacked:
 
-- a swap included later in the same block pays a price the earlier swaps moved,
-  so ordering inside a block is worth something to whoever builds it;
-- pre-trade visibility is total -- anybody watching the mempool sees the size and
-  the floor before the block exists.
+- a swap's fill does not depend on where it sits in the block, so a builder
+  cannot move the price a later swap pays by ordering transactions;
+- `deadline_height` bounds *when* an order may execute, and the auction bounds
+  the price it executes at to the price its block computes -- the two fields work
+  together, which is why both shipped in the same change.
 
-Sequential execution is also why `min_amount_out` cannot be replaced by
-`deadline_height` alone. A deadline bounds *when* a swap may execute; it does not
-bound the price drift between quote and fill. Both fields belong in a batch model;
-in a sequential one, only the floor does anything, which is why it shipped first
-and the deadline did not.
+What was deliberately **not** built is the optional commit-reveal swap
+(`swap_commit` plus a later `swap` that reveals it). It hides intent before the
+block is built, but the auction already removes the ordering profit that a
+commit-reveal protects against, and it would add a second mempool path and a
+reveal-deadline rule to the consensus surface. Pre-trade visibility remains:
+anyone watching the mempool sees an order's size and floor before the block
+exists. That is a privacy property, not an execution one, and it is tracked
+separately.
 
-Deferring the auction is a deliberate trade, not an oversight: the constant-product
-code is ~120 lines with four integer functions to audit, while a clearing model
-adds a solver, a deterministic iteration order, a commit-reveal mempool path and a
-new family of tests for the iterate-until-stable loop. What the chain has today is
-correct per swap and order-sensitive per block. Making it order-insensitive is the
-single largest open design item, and
-[`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md) tracks it as such rather than as
-a bug.
+The auction is ~150 lines of integer code (`chain/dex.py: clear_pool`,
+`chain/tx.py: plan_swaps`) with a property test that permutes a block's swap
+order and requires identical reserves and balances. It has no solver and no
+iterate-until-stable loop: the price is a closed-form function of the block's
+swap totals, and an order that cannot be filled is cancelled rather than retried.
 
 ### 6.3 API
 
@@ -642,9 +649,11 @@ the unit.
 
 That holds on the hosted testnet and in `tests/unit/test_dex.py` and
 `lib/dex.test.ts`. The clause the plan also had -- batch clearing resisting an
-in-block sandwich, tested with a deliberately front-run order -- does not apply,
-because sequential execution is what shipped (section 6.2). CZH is replaced by
-C960 throughout: Crazyhouse is not a variant the chain settles.
+in-block sandwich, tested with a deliberately front-run order -- holds too: a
+block's swaps all clear at one price, and
+`test_two_swaps_in_one_block_pay_the_same_price_whatever_their_order` permutes the
+block and requires identical results (section 6.2). CZH is replaced by C960
+throughout: Crazyhouse is not a variant the chain settles.
 
 ## 7. Workstream D -- ETH<->ZQWX bridge (shipped in 0.24.0)
 
@@ -843,11 +852,16 @@ arrives.
 status and its timelock, which is what makes a half-finished swap legible instead
 of invisible.
 
-Not built: the `sccp mm` market-maker bot and `sccp miner --auto-sell`. Both were
-planned as convenience wrappers over the same signed orders, and neither is needed
-to complete a swap -- a maker posts and drives the legs from the bridge view. If
-automation is added later it should sign with the same keyfile and reuse
-`bridge/orders.py` rather than re-implement the protocol; nothing in the chain
+Not built, by decision: the `sccp mm` market-maker bot and `sccp miner
+--auto-sell`. Both were planned as convenience wrappers over the same signed
+orders, and neither is needed to complete a swap -- a maker posts and drives the
+legs from the bridge view. **Liquidity is operator-supplied.** There is no
+protocol-owned liquidity, no quoter and no inventory policy in the tree; the DEX
+pool is seeded by whoever deposits first and the bridge order book is whatever
+makers sign. If automation is added later it should sign with the same keyfile
+and reuse `bridge/orders.py` rather than re-implement the protocol, and it needs
+an inventory cap and a kill switch before it is allowed near real funds; nothing
+in the chain
 changes.
 
 ### 7.7 Later, and optional: wrapped ETH
@@ -880,7 +894,7 @@ mainnet rather than testnet. Page-reload recovery is manual, not Playwright.
 ## 8. Release train
 
 The train below is history through 0.30.0, plus the milestones still open.
-`CHANGELOG.md` carries the itemised history from 0.31.0 to 0.45.0, where the
+`CHANGELOG.md` carries the itemised history from 0.31.0 to 0.46.0, where the
 patch cadence outgrew this table; the rows here remain the plan's original
 checkpoints.
 
@@ -889,7 +903,7 @@ checkpoints.
 | 0.19.0 | this document | reviewed; no code change | shipped (docs only) |
 | 0.22.0 | web wallet: keyfile, send, receive, faucet, history | vectors, vitest; keyfile round-trips with the CLI | shipped; Playwright e2e not built |
 | 0.23.0 | game pagination, Live games page, relay status filter | vitest; cursor paging across a multi-proof block | shipped (the Live page was removed again in 0.27.0) |
-| 0.24.0 | variant assets and Chess960 settlement, native DEX, HTLC bridge and order book | property tests for `k` and rounding; adversarial swap suite; C960 proofs against a C960 roster | shipped; no batch clearing (§6.2); bridge audit open |
+| 0.24.0 | variant assets and Chess960 settlement, native DEX, HTLC bridge and order book | property tests for `k` and rounding; adversarial swap suite; C960 proofs against a C960 roster | shipped; single-price clearing and `deadline_height` landed later (§6.2, 0.46.0); bridge audit open |
 | 0.25.0 | genesis premine and testnet bootstrap, seeded DEX and bridge state | pinned mainnet/testnet genesis hashes; cap accounting per asset | shipped |
 | 0.26.0 | hosted app and landing page on two origins | deploy smoke tests; cutover and rollback documented | shipped |
 | 0.27.0 | Chess960 miners start and settle; explorer loses Live, "Ratings" naming | C960 start through a real Stockfish; a signed C960 proof in a block | shipped |
@@ -941,9 +955,9 @@ receipts for producing them.
 | Wallet | offline brute force of a keyfile | scrypt `n = 2**17` and a 32-byte seed, the same cost the CLI pays | 4.1 |
 | Wallet | nonce reuse or a dropped transaction | local counter seeded from committed state, reconciled against `/v1/mempool` | 4.3 |
 | Wallet | address substitution | bech32 checksum, key fingerprint, full-payload review before signing | 4.4 |
-| DEX | in-block sandwich | `min_amount_out` per order (no batch clearing was built) | 6.2 |
+| DEX | in-block sandwich | every swap for a pool clears at one price per block, and `min_amount_out` still binds per order | 6.2 |
 | DEX | rounding or first-LP price setting | pool-favoured rounding, a zero-share deposit rejected, and no per-block `k` check needed because each path recomputes reserves | 6.1 |
-| DEX | stale execution after a mempool delay | **not mitigated**: there is no `deadline_height`; only the output floor binds | 6.1 |
+| DEX | stale execution after a mempool delay | `deadline_height` (bounded to 1,000 blocks) plus the auction price, so a delayed order executes at its block's single price or not at all | 6.2 |
 | DEX | pool spam | closed asset universe and the liquidity a pool needs; no creation fee was built | 6.5 |
 | Bridge | one party stalls | timelocks on both legs, refunds signed by the party that locked | 7.4 |
 | Bridge | reorg after the second leg locks | second leg waits `reorg_depth + 1` confirmations | 7.4 |
@@ -988,7 +1002,7 @@ column says otherwise.
 | 3 | Chess960 | separate asset / a parameter on ZQWX | separate asset `C960`, Stockfish with `UCI_Chess960` | yes, shipped |
 | 4 | Endowment payout | linear per block / per epoch / manual | per epoch, `endowment_drain_epochs`, off by default | **no -- not built** |
 | 5 | LP positions | non-transferable shares / an LP token asset | non-transferable | yes, `Pool.shares` |
-| 6 | Swap privacy | batch only / batch plus commit-reveal | batch default, commit-reveal above a size threshold | **no -- neither built** |
+| 6 | Swap privacy | batch only / batch plus commit-reveal | one clearing price per pool per block; commit-reveal not built | **partly: clearing shipped, commit-reveal open** |
 | 7 | First bridge chains | Ethereum mainnet / an L2 | mainnet plus one L2 (Base), because claim gas dominates small trades | open; the mapping that exists is devnet→Anvil 31337, testnet→Sepolia 11155111, mainnet→Ethereum 1 |
 | 8 | Timelock margin | 10 / 20 blocks on mainnet | 20 blocks (~200 min), 24 on devnet/testnet | yes, `sccp_margin` per environment |
 | 9 | Order transport | node REST / gossip | REST first, gossip later, same signed body | yes, REST only |

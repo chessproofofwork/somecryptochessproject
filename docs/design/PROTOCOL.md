@@ -254,6 +254,7 @@ detect "same moves, different claimed engine" substitutions.
 | Engine | Fingerprint |
 | --- | --- |
 | UCI binary | SHA-256 of the executable file, lowercase hex |
+| UCI binary + external networks | `<binary sha256>:nets=<first 32 hex of SHA-256("name=sha256\|name=sha256…")>`, names sorted |
 | `mock` | `mock-v1:<first 16 hex of SHA-256("mock-v1:<seed>:<name>")>` |
 | `scripted` | `scripted:<first 16 hex of SHA-256(<comma-joined move list>)>` |
 
@@ -264,6 +265,20 @@ platform, the HTTPS URL, the archive SHA-256 and the archive member. A download
 whose digest does not match is never extracted. Profiles in this release:
 `mock`, `stockfish-19` (current) and `stockfish-18` (older reference). Engine
 binaries are GPL-3.0 and are not redistributed with this package.
+
+A release also declares where its evaluation network lives. `network_mode:
+"embedded"` (both Stockfish builds) means the network is compiled into the
+binary, so the archive digest is the network pin: a different net is a different
+binary and fails the download check. `network_mode: "external"` requires a
+`networks` object pinning every network file (name, SHA-256, optional size); the
+fetcher extracts each one and installs nothing unless every digest matches.
+When a profile loads external networks, their digests are folded into the
+certificate fingerprint as shown above, so two miners with the same binary and
+different weights never share a fingerprint. `sccp miner run
+--require-pinned-engine` is the policy enforcement point: it refuses to start
+unless the manifest knows the profile and every declared network matches its
+pin. Any further provenance (a repacked binary, a self-built engine) is outside
+this guarantee and is what the bond and pairing diversity price.
 
 ## 6. Epoch beacon
 
@@ -896,7 +911,7 @@ the one scheme, not a second way to spend.
 | `create_pool` | `asset_a`?, `amount_a`, `asset_b`?, `amount_b`, `public_key`\* | creates the ordered pair's first pool; both sides positive; the omitted asset key means native ZQWX; shares are `isqrt(amount_a * amount_b)` |
 | `add_liquidity` | `pool_id`, `amount_a`, `amount_b`, `public_key`\* | deposits both sides; mints `min(amount_a * shares / reserve_a, amount_b * shares / reserve_b)` shares |
 | `remove_liquidity` | `pool_id`, `shares`, `public_key`\* | burns the sender's shares and pays both reserves pro rata; a full redemption deletes the pool |
-| `swap` | `pool_id`, `asset_in`?, `amount_in`, `min_amount_out`, `public_key`\* | moves `amount_in` into one reserve and the constant-product output out of the other; omitted `asset_in` means ZQWX; rejects an output below `min_amount_out` |
+| `swap` | `pool_id`, `asset_in`?, `amount_in`, `min_amount_out`, `deadline_height`, `public_key`\* | a limit order with an expiry: filled at its pool's single clearing price for the block (10.7), or cancelled if that price misses `min_amount_out`; omitted `asset_in` means ZQWX; `deadline_height` must be within `[height, height + 1,000]` |
 | `htlc_lock` | `hashlock`, `timelock_height`, `beneficiary`, `amount`, `asset`?, `public_key`\* | moves `amount` into consensus escrow under `sha256(preimage) == hashlock`; `timelock_height > height`; omitted `asset` means native ZQWX |
 | `htlc_claim` | `htlc_id`, `preimage`, `public_key`\* | signed by `beneficiary`, valid only before `timelock_height`, checks the preimage, pays the escrow and records the revealed secret |
 | `htlc_refund` | `htlc_id`, `public_key`\* | signed by the original locker, valid only at or after `timelock_height`; mutually exclusive with a claim |
@@ -1107,20 +1122,51 @@ pool-creation deposit and no protocol-owned minimum liquidity, so the first
 deposit is the whole of `k` and a zero-share initial deposit is refused rather
 than burned.
 
-**Execution model.** A swap carries `min_amount_out` and nothing else: there is no
-`deadline_height` and no per-block clearing price. Transactions execute in block
-order against the reserves the earlier transactions in that block left, and the
-only bound on the price a swap receives is its own `min_amount_out`, checked when
-it applies. Two consequences follow and are deliberate for v1:
+### 10.7 Swap execution: one clearing price per pool per block
 
-- a builder who orders a swap before another can move the price the later one
-  pays, up to that transaction's bound;
-- a transaction delayed in a mempool executes at whatever the curve yields when
-  it is included, because nothing expires it.
+A swap carries `deadline_height` as well as `min_amount_out`. It is a limit
+order with an expiry, and a block fills every order for a pool at **one price**:
 
-Both are open design items rather than oversights; `BIG_PICTURE.md` section 6.2
-records the alternatives (a deadline field, batch clearing, an opt-in
-commit-reveal) and `THREAT_MODEL.md` section 4 carries the residual risk.
+1. Before any transaction in the block is applied, the block's swaps are grouped
+   by pool and direction from their payloads alone.
+2. For each pool, the totals `in_a` and `in_b` are priced against the reserves
+   the block started with:
+   `out_a = curve(reserve_a, reserve_b, in_a)` and
+   `out_b = curve(reserve_b, reserve_a, in_b)`. If paying both directions would
+   overdraw either reserve, both outputs are scaled by one common factor, which
+   is a pro-rata fill: every order keeps the same price and receives a smaller
+   share.
+3. Each order receives `amount_in * out_direction / total_in_direction`. If that
+   share is below its `min_amount_out`, the order is **cancelled**: it takes
+   nothing, pays nothing, and still consumes its nonce and fee. An order is
+   filled or cancelled, never topped up at a worse price.
+
+Because the price is fixed from the block's start-of-block reserves and the
+block's whole swap set, neither the position of a swap inside the block nor the
+order a builder lists transactions in can change what it receives. Two swaps of
+the same size in one block pay the same price. A node applies the auction in
+`chain/tx.py: plan_swaps` and `chain/dex.py: clear_pool`; the block validator
+computes it before applying any transaction, so every node derives the same
+fills.
+
+`deadline_height` is the last height that may include the order. It must lie in
+`[height, height + MAX_SWAP_DEADLINE_BLOCKS]` (`1,000` blocks) at validation, so
+a signed order cannot sit in a mempool indefinitely and then be mined at a price
+its signer never saw. `sccp dex swap` sets it twenty blocks past the chain head
+and `--deadline-blocks` overrides that; the browser wallet does the same.
+
+Two residual properties remain, and are deliberate:
+
+- a swap whose share is cancelled still pays its fee, because the block space it
+  occupied was bought; a client that wants certainty re-signs with a wider
+  `min_amount_out` rather than assuming a fill;
+- if an earlier transaction in the same block removes liquidity from a pool, a
+  fill that no longer fits the remaining reserve is cancelled rather than
+  partially paid. The price still does not depend on order; only the quantity,
+  in the one case where the liquidity that backed it left in the same block.
+
+`BIG_PICTURE.md` section 6 and `THREAT_MODEL.md` section 4 record the design and
+its residual risks.
 
 ## 11. Ledger state
 
@@ -1423,6 +1469,7 @@ an orphan block on `POST /v1/blocks` → 202.
 | GET | `/v1/status` | `NodeStatus`: network, protocol version, height, tip, genesis, peers, syncing, mempool sizes, native and variant-token minted totals, native issuance excluding transaction fees (`minted_subsidy`), the native burned total, and the epoch's active clock-witness count (`witnesses`, which the relay gates pairing on) |
 | GET | `/v1/params` | the network parameters, including each variant and the asset it mints |
 | GET | `/v1/blocks` | `BlockList`: newest first (`?limit=`, default 25, max 200; `?before_height=` for the next page), with proof counts per variant |
+| GET | `/v1/blocks/bodies` | `BlockBodyList`: whole blocks newest first with the same paging, for pull-sync (`node/p2p.py: fetch_blocks`); a syncing peer pages this instead of one request per block |
 | GET | `/v1/blocks/{reference}` | `BlockView`: network, hash, parent, height, work, main-chain flag, block |
 | POST | `/v1/blocks` | `BlockView`, or 202 when the parent is unknown |
 | GET | `/v1/accounts/{address}` | `AccountView`: network, native and per-asset balances, immature queues, bonded, nonce, registration variant, endpoint, engine, key, ban height |
@@ -1596,9 +1643,15 @@ The table is a cache with rules, not a list that only grows:
 - An untrusted peer nobody has heard from for an hour is forgotten, and its
   socket slot is free for the next one. A gossiped URL has to be `http`/`https`
   with a host and no credentials, query or fragment, and a literal loopback,
-  private, link-local (the cloud metadata endpoint) or multicast address is
-  refused outright — the node will not be talked into fetching an internal
-  endpoint.
+  private, link-local (the cloud metadata endpoint), unspecified (`0.0.0.0`,
+  `::`), IPv4-mapped IPv6 or zoned address is refused outright — the node will
+  not be talked into fetching an internal endpoint.
+- Untrusted peers are **shape-bounded as well as size-bounded**: at most two
+  slots per host name or literal address and four per IPv4 /24 or IPv6 /64
+  (`p2p.py: peer_bucket`). A single operator that can answer a hundred gossiped
+  names from one host therefore cannot hold the whole table, which is the
+  eclipse the table exists to make expensive. Operator-named peers are exempt:
+  they are the operator's own choice.
 - Scoring a peer never needs a free slot. A failure for a URL the table has not
   seen evicts the least recently seen untrusted peer and records it; only a table
   whose every slot is held by a trusted peer gives up (and then returns no
@@ -1607,21 +1660,78 @@ The table is a cache with rules, not a list that only grows:
 
 Pull-sync asks the peer for `/v1/status`, refuses a peer on another network,
 then requests heights `local_height + 1 .. min(remote_height, local_height +
-max_sync_blocks)` in strict order. Every block is validated and ingested through
-the same path as a gossiped block, so a reorg is adopted only when the peer's
-branch is heavier. A malformed document, a wrong height or a ledger error aborts
-the sync, penalises the peer and leaves the local chain untouched beyond the
-blocks already accepted. A block that cannot be connected (its parent is still
+max_sync_blocks)` in strict order. It fetches them from
+`GET /v1/blocks/bodies` in pages of up to 200 (`SYNC_PAGE`), newest first, and
+reorders them locally, so catching up 5,000 blocks costs about 25 requests
+instead of 5,000; a peer that only serves one block at a time is walked height
+by height through the same budget. One sync may spend at most
+`max_sync_requests` (16) requests, and the requested range is clipped to what
+that budget can cover, so a partial answer is always a contiguous run from
+`local_height + 1`. Every block is validated and ingested through the same path
+as a gossiped block, so a reorg is adopted only when the peer's branch is
+heavier. A malformed document, a wrong height or a ledger error aborts the sync,
+penalises the peer and leaves the local chain untouched beyond the blocks
+already accepted. A block that cannot be connected (its parent is still
 missing) is counted as `orphaned` and retried by a later sync.
 
 `sccp node run --peer URL` runs this once per URL before serving, through
 `sccp.node.service.sync_peers`, after adding the URL as a trusted peer. A peer
 that cannot be reached at all is recorded as one failure and skipped: startup
 must not depend on a peer being up, and the peer table bans an address that keeps
-failing. Only an operator-named URL is ever dialled — `HttpPeerClient` re-checks
-its shape at construction, and no gossiped URL reaches it.
+failing. `--peer-file` reads the same URLs from a file (one per line, `#` starts
+a comment), which is how a node names several operators' peers without a long
+command line. A node started with fewer than two peers prints a warning: one
+peer is a single point of failure and can eclipse the node.
 
-### 14.4 Derived miner ratings (Elo)
+### 14.4 Opt-in seed discovery
+
+An operator can pass `--discover` to let the node find peers from a seed list
+(`--seed URL`, `--seed-file PATH`, or the bundled `data/seeds.json`) instead of
+naming every peer by hand. Discovery is **off by default**, and it is the only
+place the node dials a name it did not receive from its operator:
+
+- a seed URL is shape-checked by `validate_peer_url` first, so a literal private
+  address never reaches a resolver;
+- every address the name resolves to is checked, and **one** non-global answer
+  refuses the whole name — a "mostly public" answer is how a rebinding attack
+  gets in;
+- the connection is **pinned** to a vetted address: the request URL is rewritten
+  to that IP, the original host travels in `Host` and in TLS SNI
+  (`sni_hostname`), redirects are off and `trust_env` is off, so proxy
+  environment variables and a second DNS answer cannot move an established
+  request. The name is resolved again for every sync round, not once at startup;
+- discovered peers enter the table as **untrusted**: they are dialled for
+  pull-sync, never used as a gossip fanout target, and the per-host/per-subnet
+  limits above apply to them.
+
+The seed list is a bootstrap, not a directory: it is capped at 32 entries, read
+as at most 64 KiB of JSON, and a list whose `network` names another network is
+refused. `data/seeds.json` is the release's own bootstrap list; an operator can
+point `--seed-file` at their own. Discovery does not change any consensus rule,
+and a node that never passes `--discover` behaves exactly as before: it dials
+only the URLs it was given.
+
+### 14.5 Transport security
+
+The API has no transport authentication. Gossip envelopes are signed, and every
+gossiped object is revalidated by the ledger, so a man in the middle can read,
+drop or delay traffic but cannot forge a block, proof or transaction. What it
+*can* do is answer in a node's place during sync, which is why TLS matters for a
+peer the operator does not control, and why a bind on a non-loopback interface
+without TLS is refused:
+
+- `sccp node run` binds `127.0.0.1` by default;
+- a non-loopback `--host` needs `--tls-cert`/`--tls-key` (uvicorn serves HTTPS
+  directly) or the explicit `--i-terminate-tls-elsewhere`, which records that a
+  reverse proxy in front of this process terminates TLS;
+- a peer URL may be `https://`; `HttpPeerClient` verifies certificates with
+  httpx's default trust store, so sync to a TLS peer works without extra flags.
+
+Deployments behind a proxy terminate TLS at the edge and set `--trust-proxy` so
+the write guard and the faucet see the real client address
+(`deploy/explorer/nginx.conf`, `docs/operations/TLS_AND_DNS.md`).
+
+### 14.6 Derived miner ratings (Elo)
 
 `GET /v1/ratings` and `GET /v1/ratings/{address}` expose a Glicko-2 rating for
 every address that has settled a game. The rating is **derived, not committed**:
@@ -1717,6 +1827,16 @@ testnet of equal-strength engines from drawing every game in an epoch.
 - Adding a header tag, changing a hash payload key, changing result or
   termination semantics, or changing selection all require a protocol version
   bump (`sccp/v2`) and a golden-vector update.
+- **0.46.0 changed one transaction payload and one block rule without a `sccp/v2`
+  bump**: `swap` gained `deadline_height` and a block now clears every swap for a
+  pool at one price (§10.7). The domain prefix stayed `sccp/v1` because the
+  payload check is strict per transaction type (`ALLOWED`) and no *other* type,
+  hash domain or header field changed. The migration note is blunt: a 0.45.0 node
+  rejects a 0.46.0 swap (unknown payload key) and a 0.46.0 node rejects a 0.45.0
+  swap (missing `deadline_height`), and the two apply different state transitions
+  to the same block, so a running network must upgrade every validating node at
+  one height or reset. The testnet resets on deploy; a value-bearing network
+  would need an activation height before this change, not after it.
 - The **one-scheme** rule is not a versioned option. These must stay true, and
   each has a test or a grep invariant behind it:
   - `SCHEMES`, `SCHEME_ED25519`, `SigningKey`, `ADDRESS_PQ` and

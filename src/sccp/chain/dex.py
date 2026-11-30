@@ -21,6 +21,7 @@ which is what pays liquidity providers.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from math import isqrt
 from typing import Final
 
@@ -127,10 +128,126 @@ def proportional_amount(
     return (amount_a * reserve_b + reserve_a - 1) // reserve_a
 
 
+# -- the per-block clearing auction ------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class SwapFill:
+    """What one swap gets in a block's clearing auction.
+
+    ``amount_in`` is what is actually taken from the swapper (never more than
+    the swap's ``amount_in``, and zero when the order is cancelled), and
+    ``amount_out`` is what it is paid. A cancelled order takes nothing, pays
+    nothing, and still consumes its nonce and fee: the fee buys the block space
+    the order occupied, and a cancelled order is not a failed transaction.
+    """
+
+    amount_in: int
+    amount_out: int
+    cancelled: bool = False
+
+    @property
+    def filled(self) -> bool:
+        """Whether the order moved any value."""
+        return not self.cancelled and self.amount_out > 0
+
+
+@dataclass(frozen=True, slots=True)
+class PoolAuction:
+    """One pool's single clearing price for one block.
+
+    Every swap for the pool in the block is filled at the price this object
+    fixes, which is derived from the pool's reserves at the **start of the
+    block** and the block's whole swap set for that pool -- never from where a
+    swap happens to sit in the block. That is what removes the ordering
+    advantage a later swap used to have: two swaps of the same size in the same
+    block pay the same price.
+
+    Both directions may clear in one block. Each direction's total output is
+    computed from the pre-auction reserves, and if the two together would
+    overdraw either reserve, both are scaled by one common factor. Scaling the
+    output (rather than the input) is a pro-rata fill: every order in a
+    direction keeps the same price and receives a smaller share.
+    """
+
+    pool_id: str
+    asset_a: str
+    asset_b: str
+    fee_bps: int
+    total_in_a: int
+    total_in_b: int
+    out_a: int
+    out_b: int
+
+    def output_for(self, *, asset_in: str, amount_in: int, min_amount_out: int) -> SwapFill:
+        """The fill for one order, or a cancellation when its limit is missed.
+
+        A limit order is filled or cancelled, never partially: its share is
+        ``amount_in * out / total_in``, and if that is below
+        ``min_amount_out`` the order is better off not trading at all. The
+        caller's input stays in its account, so nothing needs refunding.
+        """
+        if amount_in <= 0:
+            return SwapFill(amount_in=0, amount_out=0, cancelled=True)
+        if asset_in == self.asset_a:
+            total_in, out = self.total_in_a, self.out_a
+        elif asset_in == self.asset_b:
+            total_in, out = self.total_in_b, self.out_b
+        else:  # pragma: no cover - callers check the asset is a pool side
+            return SwapFill(amount_in=0, amount_out=0, cancelled=True)
+        if total_in <= 0 or out <= 0:
+            return SwapFill(amount_in=0, amount_out=0, cancelled=True)
+        share = amount_in * out // total_in
+        if share <= 0 or share < min_amount_out:
+            return SwapFill(amount_in=0, amount_out=0, cancelled=True)
+        return SwapFill(amount_in=amount_in, amount_out=share)
+
+
+def clear_pool(
+    *,
+    pool_id: str,
+    asset_a: str,
+    asset_b: str,
+    reserve_a: int,
+    reserve_b: int,
+    fee_bps: int,
+    total_in_a: int,
+    total_in_b: int,
+) -> PoolAuction:
+    """Fix one pool's clearing price for a block, given the block's swap totals."""
+    out_a = swap_output(reserve_a, reserve_b, total_in_a, fee_bps) if total_in_a else 0
+    out_b = swap_output(reserve_b, reserve_a, total_in_b, fee_bps) if total_in_b else 0
+    if out_a < 0 or out_b < 0:  # pragma: no cover - swap_output never returns < 0
+        raise StateError("a clearing output cannot be negative")
+    # A direction can pay at most the other reserve plus what the opposite
+    # direction brings into it. One common scale keeps both directions at the
+    # same price per unit.
+    limit_a = reserve_b + total_in_b
+    limit_b = reserve_a + total_in_a
+    scale_num, scale_den = 1, 1
+    if out_a > limit_a:
+        scale_num, scale_den = limit_a, out_a
+    if out_b > limit_b and limit_b * scale_den < scale_num * out_b:
+        scale_num, scale_den = limit_b, out_b
+    return PoolAuction(
+        pool_id=pool_id,
+        asset_a=asset_a,
+        asset_b=asset_b,
+        fee_bps=fee_bps,
+        total_in_a=total_in_a,
+        total_in_b=total_in_b,
+        out_a=out_a * scale_num // scale_den,
+        out_b=out_b * scale_num // scale_den,
+    )
+
+
 __all__ = [
     "BPS_DENOMINATOR",
     "NATIVE_ASSET",
+    "PoolAuction",
+    "SwapFill",
     "added_shares",
+    "clear_pool",
     "initial_shares",
     "normalize_pair",
     "pool_id",

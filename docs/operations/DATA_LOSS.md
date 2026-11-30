@@ -216,4 +216,62 @@ that from the outside.
    with a full disk.
 3. Never copy a live SQLite file. Stop the node, or use the backup API.
 
+## Retention: what may be pruned, and what may not
+
+`chain.sqlite` holds two kinds of thing, and only one is a cache:
+
+| Data | Grows with | Retention |
+| --- | --- | --- |
+| Block bodies and the PGNs inside their proofs | chain length, games | **archival: never pruned.** A node serves them to peers and explorers, and a pruned body cannot be fetched back |
+| State snapshots (`snapshots` table) | chain length / `snapshot_interval` | **a cache.** Restore replays blocks and checks the snapshot's `state_root`, so a snapshot only shortens a restart |
+
+The node writes a snapshot every `snapshot_interval` blocks and reads only the
+newest one. Keeping a bounded number of them is therefore safe and is the only
+supported pruning:
+
+```bash
+sccp --data-dir /data chain storage        # database size, bodies, snapshot count and heights
+sccp --data-dir /data chain prune --snapshots --keep 2
+```
+
+`chain prune` refuses to run without `--snapshots`: there is no block- or
+PGN-pruning path, on purpose. To keep a second copy of the games outside the
+database, export them — one file per proof, named by height, existing files are
+not rewritten:
+
+```bash
+sccp --data-dir /data chain export-pgn --out /backup/pgn
+```
+
+`chain storage` is the growth metric: run it from cron, alert on `database_bytes`
+against disk, and watch `blocks` for a chain that is not advancing.
+
+## Restore rehearsal
+
+A backup that has never been restored is a hope. The rehearsal is cheap because
+the node replays through full validation:
+
+```bash
+# 1. stop the node, copy the database and its WAL aside (never copy a live file)
+docker compose stop node
+cp /data/chain.sqlite* /backup/
+# 2. prove the copy is a chain, not bytes
+sccp --data-dir /backup chain verify        # replays every block, prints the tip
+sccp --data-dir /backup chain storage       # size and snapshot heights
+# 3. rehearse the restore into a scratch directory
+mkdir -p /tmp/restore && cp /backup/chain.sqlite* /tmp/restore/
+sccp --data-dir /tmp/restore chain verify
+# 4. start from the scratch copy and compare
+sccp --data-dir /tmp/restore node run --network testnet
+sccp node status
+```
+
+Record the wall-clock time of steps 2-4. That number is the restore target for
+this chain size; re-measure it when the database doubles. A restore that reports
+a different tip than the backup's `chain verify` is a restore that must not be
+served: `restore_chain` refuses a snapshot whose state root disagrees with the
+replayed state, and refuses a stored tip that is not the heaviest block, so a
+mismatch here is real corruption rather than a preference.
+
+
 

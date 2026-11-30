@@ -74,7 +74,12 @@ def main(argv: list[str] | None = None) -> int:
         if args.list:
             for release in releases.values():
                 platforms = ", ".join(sorted(release.assets))
-                print(f"{release.name} ({release.version}): {platforms}")
+                networks = (
+                    ", ".join(sorted(release.networks))
+                    if release.network_mode == "external"
+                    else "embedded"
+                )
+                print(f"{release.name} ({release.version}): {platforms}; networks: {networks}")
             return 0
         binary = fetch_engine(
             args.engine,

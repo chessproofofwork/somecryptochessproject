@@ -24,6 +24,9 @@ from sccp.config import NetworkParams, get_network
 from sccp.errors import ChainError
 from sccp.protocol.models import Block, BlockHeader, Transaction, WinProof
 
+MAX_ORPHANS = 64
+"""Blocks kept waiting for an unknown parent; the oldest is dropped past this."""
+
 
 @dataclass(slots=True)
 class StoredBlock:
@@ -71,6 +74,8 @@ class Chain:
     genesis_state: State
     blocks: dict[str, StoredBlock] = field(default_factory=dict)
     orphans: dict[str, list[Block]] = field(default_factory=dict)
+    max_orphans: int = MAX_ORPHANS
+    """How many blocks may wait for an unknown parent before the oldest goes."""
     book: OpeningBook | None = None
     _tip: str = ""
 
@@ -179,7 +184,7 @@ class Chain:
             return None
         parent = self.blocks.get(block.header.prev_hash)
         if parent is None:
-            self.orphans.setdefault(block.header.prev_hash, []).append(block)
+            self._remember_orphan(block)
             return None
 
         connected: ConnectedBlock = connect_block(
@@ -222,6 +227,28 @@ class Chain:
     def pending_orphans(self) -> int:
         """How many blocks are waiting for an unknown parent."""
         return sum(len(items) for items in self.orphans.values())
+
+    def _remember_orphan(self, block: Block) -> None:
+        """Keep ``block`` for a parent that may still arrive, within bounds.
+
+        The orphan pool is attacker-reachable through gossip: a peer can send
+        blocks whose parent never exists. It is therefore bounded -- by total
+        size, with the oldest parent's blocks dropped first, and by repetition,
+        since the same block retransmitted is already pending.
+        """
+        digest = block_hash(block.header)
+        bucket = self.orphans.setdefault(block.header.prev_hash, [])
+        if any(block_hash(pending.header) == digest for pending in bucket):
+            return
+        bucket.append(block)
+        if self.max_orphans < 0:  # unbounded, for tests that want the pool to grow
+            return
+        while self.pending_orphans() > self.max_orphans:
+            oldest = next(iter(self.orphans))
+            dropped = self.orphans[oldest]
+            dropped.pop(0)
+            if not dropped:
+                del self.orphans[oldest]
 
     def _adopt_if_better(self, candidate: StoredBlock) -> Reorg | None:
         current = self.blocks[self._tip]

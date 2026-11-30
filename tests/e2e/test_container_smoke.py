@@ -759,6 +759,7 @@ with httpx.Client(
             amount_in=swap_in,
             min_amount_out=quote * 9950 // 10000,
             nonce=traffic.nonce(client, TRADER.address),
+            deadline_height=traffic.tip_height(client) + 20,
             params=DEVNET,
         ),
     )

@@ -142,6 +142,16 @@ class RelayError(ProtocolError):
     """The match relay rejected a request (bad seat, illegal move, wrong state)."""
 
 
+class RelayUnavailable(RelayError):
+    """No relay answered: the transport failed or every attempt returned 5xx.
+
+    Deliberately a subclass of :class:`RelayError` so existing handlers keep
+    working, but distinct where it matters: failing over to another relay
+    endpoint is only safe for this kind. A 4xx answer is the relay rejecting the
+    request itself, and repeating it elsewhere would not help.
+    """
+
+
 class GossipError(ProtocolError):
     """A gossip envelope, peer table entry or sync response is invalid."""
 
