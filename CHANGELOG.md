@@ -5,6 +5,70 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
+## [0.50.1] - 2026-11-30
+
+The deploy fix for 0.50.0. The first `deploy-testnet-miners` run after the drand
+release got past `bootstrap` (19 blocks, both boundaries attested) and then
+stopped at the seat check: for 1 800 s `/stack/synthetic-fleet.json` never
+reported the slow and GNU Chess seats, and the generator's reason was
+`the grant to sccpt1q9... never confirmed` for both. Nothing was wrong with
+drand. A chain with no proof to settle builds heartbeat blocks, and a heartbeat
+block carries exactly one transaction, so the pool drains at one transaction per
+30 s block. Every transaction in that queue paid the minimum fee, and
+`Mempool.select_transactions` breaks a fee tie by sender address, so the faucet --
+whose address sorts after the wallets' and the roster's -- was served only when
+nothing else was pending. Its grants sat in the pool while the traffic
+container's own wallet fundings and the roster's availability commitments kept
+the queue non-empty, and each seat then spent its whole 900 s grant wait on one.
+
+No consensus change: the fix moves the seats off the faucet at run time and out
+of that queue.
+
+### Changed
+
+- **The bootstrap funds the two role seats (`deploy/bootstrap_testnet_stack.py`).**
+  `--seat-count` (default: every seat the pool defines, 2) sends each one
+  `SEAT_FUNDING`, the same 100 coins a runtime grant gave, in block 1 beside the
+  four fixed miners and the three clock witnesses. The addresses come from
+  `synthetic_miner_creation.extra_miner`, the one place that maps a seat index to
+  a key, so the bootstrap funds exactly the account the fleet will register.
+  A seat now has only its own registration to land, from its own address and
+  nonce, and `docker-compose.yml` spells `--seat-count 2` beside the traffic
+  service's `--extra-miners 2`.
+- **A seat's registration pays `REGISTRATION_FEE`, 20× the network floor.**
+  0.0002 coins of extra fee puts it at the head of a fee-tied queue instead of
+  behind every minimum-fee transaction already in the pool. The grant path stays
+  as the top-up when a seat drops below `MIN_BALANCE_COINS`.
+- **The traffic container logs unbuffered.** `PYTHONUNBUFFERED=1` in
+  `docker-compose.yml`: compose attaches a pipe, so Python block-buffered the
+  generator's per-cycle and per-retry lines and `docker compose logs traffic`
+  showed a single start-up line. The failure above was diagnosed from
+  `/stack/synthetic-fleet.json` and the node's access log, not from the process
+  that knew why.
+
+### Fixed
+
+- **Seating no longer depends on the faucet's queue depth.** On a chain that is
+  settling proofs, blocks carry a whole body and the faucet drains in a block or
+  two; on a chain that is not -- this testnet settles no proofs, so every block
+  is a heartbeat block with one transaction -- the faucet is the last sender
+  served. The seat check's 1 800 s budget cannot be met that way, and the
+  previous release's 0.50.0 run plus the two before it only met it because the
+  queue happened to be short.
+
+### Notes
+
+- The underlying policy is unchanged and still worth revisiting: with
+  `limit=1`, `select_transactions` serves one sender's queue in address order
+  until it empties, so a steady stream of minimum-fee transactions from a
+  low-sorting address can starve a higher one indefinitely. Changing the
+  tie-break or the heartbeat cap is a consensus-policy decision, not a deploy
+  fix, and this patch deliberately does neither.
+- `tests/unit/test_deploy_bootstrap.py` pins the funded seats (addresses, amount,
+  no bond, not on the bootstrap roster) and the bound on `--seat-count`;
+  `tests/unit/test_deploy_synthetic_miner_creation.py` pins the registration fee
+  above the floor.
+
 ## [0.50.0] - 2026-11-30
 
 The drand consensus release. Mixing was a per-beacon flag that nothing supplied:
