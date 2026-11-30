@@ -2,7 +2,7 @@
 
 ## Chess as proof of work
 
-**Whitepaper for protocol v1 · reference implementation 0.46.0 · November 2026**
+**Whitepaper for protocol v1 · reference implementation 0.48.0 · November 2026**
 
 > **Scope.** This document explains how the current reference implementation
 > works end to end: identity, chess proofs, matchmaking, the ledger, consensus,
@@ -1270,7 +1270,8 @@ block chain.
 | `create_pool` | Create a DEX pair and make its first deposit |
 | `add_liquidity` | Deposit both sides of a pool and mint LP shares |
 | `remove_liquidity` | Burn LP shares and withdraw both sides pro rata |
-| `swap` | Trade one reserve for the other under the constant-product curve |
+| `swap` | Trade one reserve for the other under the constant-product curve, optionally as a commit-reveal pair |
+| `swap_commit` | Publish a digest of a swap so its terms stay off the mempool until it executes |
 | `htlc_lock` | Move coins into consensus escrow under a SHA-256 hashlock |
 | `htlc_claim` | Reveal the preimage and take a locked hash lock |
 | `htlc_refund` | Reclaim a hash lock after its timelock |
@@ -1422,10 +1423,18 @@ server. Second, a swap is a limit order with an expiry, and a block clears every
 order for a pool at one price: `deadline_height` bounds when it may execute,
 `min_amount_out` bounds what it may receive, and neither the order's position in
 the block nor the builder's transaction ordering can change its fill. An order
-whose clearing share misses its floor is cancelled rather than repriced. The one
-open privacy item is commit-reveal, which was not built: an order's size and floor
-are visible in the mempool before the block exists (`PROTOCOL.md` section 10.7,
-`BIG_PICTURE.md` section 6.2).
+whose clearing share misses its floor is cancelled rather than repriced.
+
+Pre-trade privacy is available but not free. A trader can send `swap_commit`, a
+digest of the order plus a 32-byte salt, and reveal it in a later block with the
+salt in an ordinary `swap`; until that block the mempool shows a digest, a sender
+and an expiry, not a pool, size or floor. The reveal consumes the commitment, a
+reveal is refused in the same block as its commit, and an unrevealed commitment
+is pruned at its expiry, so the pair adds no way to execute twice and no
+unbounded state. What it does not hide is that the address is trading, or what it
+traded once the reveal is mined: commit-reveal buys privacy, not confidentiality,
+and it costs a second fee. `sccp dex swap --private` runs the pair
+(`PROTOCOL.md` section 10.8, `BIG_PICTURE.md` section 6.2).
 
 Fees for pool transactions are paid in native ZQWX, so an account holding only a
 variant token needs a small ZQWX balance to trade it.

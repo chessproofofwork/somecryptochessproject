@@ -112,6 +112,49 @@ def swap_output(
     return numerator // denominator
 
 
+def swap_commitment(
+    *,
+    sender: str,
+    pool_id: str,
+    asset_in: str,
+    amount_in: int,
+    min_amount_out: int,
+    deadline_height: int,
+    salt: str,
+) -> str:
+    """``H("sccp/v1/swap-commit", order)``: what a ``swap_commit`` publishes.
+
+    The preimage is the whole order -- the pool, the side, the size, the floor,
+    the deadline -- plus one 32-byte salt. The commitment is a digest of that
+    tuple, so the block that carries the ``swap_commit`` reveals none of it, and
+    the later ``swap`` that carries the salt proves the order it executes is the
+    one that was committed to.
+
+    ``asset_in`` is the empty string for native ZQWX, matching every other pool
+    side in state and in payloads: one asset must not have two spellings, or two
+    commitments could name one order.
+
+    This function is the single definition. The wallet builds a commitment with
+    it, block validation recomputes it from a reveal's payload to find the
+    record, and the applier recomputes it again to consume that record, so a
+    signer and a validator cannot disagree about what was committed to.
+    """
+    if len(salt) != 64 or salt != salt.lower() or salt.strip("0123456789abcdef"):
+        raise StateError("a swap salt must be a 32-byte lowercase hex string")
+    return domain_hex(
+        Domain.SWAP_COMMIT,
+        {
+            "sender": sender,
+            "pool_id": pool_id,
+            "asset_in": asset_in,
+            "amount_in": amount_in,
+            "min_amount_out": min_amount_out,
+            "deadline_height": deadline_height,
+            "salt": salt,
+        },
+    )
+
+
 def proportional_amount(
     amount_a: int,
     reserve_a: int,
@@ -253,5 +296,6 @@ __all__ = [
     "pool_id",
     "proportional_amount",
     "removed_amounts",
+    "swap_commitment",
     "swap_output",
 ]

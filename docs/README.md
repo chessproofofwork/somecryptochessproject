@@ -12,6 +12,7 @@ folder table below it.
 | run a whole network on this machine | [`setup/RUN_A_DEVNET.md`](setup/RUN_A_DEVNET.md) |
 | deploy to a cloud VM | [`setup/GCP_RESOURCE_SETUP.md`](setup/GCP_RESOURCE_SETUP.md) |
 | know what healthy looks like, and how to restart it | [`operations/RUNBOOK.md`](operations/RUNBOOK.md) |
+| let a node find peers from a seed list, or publish one | [`operations/PEER_DISCOVERY.md`](operations/PEER_DISCOVERY.md) |
 | handle an outage: triage, fix, prove it, write it up | [`operations/README.md`](operations/README.md) |
 | exercise the bridge, the DEX and Chess960 | [`guides/TEST_DEVNET_BRIDGE_DEX.md`](guides/TEST_DEVNET_BRIDGE_DEX.md) |
 | deploy the bridge against Sepolia and run a testnet swap | [`guides/TEST_TESTNET_BRIDGE.md`](guides/TEST_TESTNET_BRIDGE.md) |
@@ -77,6 +78,7 @@ what to do now, what to do afterwards, and how to prove the fix.
 | [`CHAIN_STALLED.md`](operations/CHAIN_STALLED.md) | the API answers but no proof settles, though height may creep on heartbeat blocks |
 | [`DATA_LOSS.md`](operations/DATA_LOSS.md) | a volume, a database, a key, or the disk |
 | [`TLS_AND_DNS.md`](operations/TLS_AND_DNS.md) | certificates, ACME, records, port 80 |
+| [`PEER_DISCOVERY.md`](operations/PEER_DISCOVERY.md) | opt-in `--discover`, seed documents, publishing and trusting a list |
 | [`DEPLOY_FAILURES.md`](operations/DEPLOY_FAILURES.md) | a red deploy, or a green one that changed nothing |
 | [`FAUCET_AND_KEYS.md`](operations/FAUCET_AND_KEYS.md) | the faucet is dry, a key is missing or leaked |
 | [`SECURITY_INCIDENT.md`](operations/SECURITY_INCIDENT.md) | an exposed port, abuse, a compromised host or credential |

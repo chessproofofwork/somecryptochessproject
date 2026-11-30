@@ -82,6 +82,7 @@ const DEFAULT_LABELS: Record<string, string> = {
   add_liquidity: "Add liquidity",
   remove_liquidity: "Remove liquidity",
   swap: "Swap",
+  swap_commit: "Private swap commitment",
   htlc_lock: "Bridge lock",
   htlc_claim: "Bridge claim",
   htlc_refund: "Bridge refund",

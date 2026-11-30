@@ -766,6 +766,11 @@ def apply_block_body(
     to put it in.
     """
     work.release_matured(header.height)
+    # Commit-reveal orders whose salt can no longer be revealed leave the state
+    # before the block's transactions run, so a record expiring at ``h`` is still
+    # revealable at ``h`` and every node prunes the same keys from the same
+    # height (PROTOCOL.md section 10.8).
+    work.expire_swap_commits(header.height)
     fees = 0
     # The clearing auction is fixed before any transaction is applied, from the
     # state the block starts from: every swap for a pool in this block is filled

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import secrets
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -11,15 +12,18 @@ from typing import Annotated
 import typer
 
 from sccp.chain import dex
+from sccp.chain.tx import txid
 from sccp.config import (
     DEFAULT_TIME_CONTROL_DELAY_MS,
     DEFAULT_TIME_CONTROL_INCREMENT_MS,
     DEFAULT_TIME_CONTROL_INITIAL_MS,
+    NetworkParams,
     coins_to_units,
     derive_token_asset_id,
     token_variant_name,
 )
 from sccp.crypto.wallet import Wallet
+from sccp.miner.engine_miner import NodeClient
 from sccp.protocol.clocks import time_control_from_tag, time_control_tag
 from sccp.protocol.models import TimeControl, Transaction
 from sccp.wallet.service import WalletService
@@ -617,6 +621,107 @@ def dex_remove_liquidity(
     _report_transaction(ctx, tx, receipt, "removed liquidity")
 
 
+def _await_inclusion(node: str, digest: str, *, timeout: float) -> int:
+    """Poll ``node`` until it has ``digest`` in a block; return that height.
+
+    ``--private`` cannot reveal an order before the block that carries its
+    commitment exists, and the chain deliberately refuses a reveal in the same
+    block, so the wait is part of the protocol rather than a convenience.
+    """
+    client = NodeClient(node)
+    give_up = time.monotonic() + timeout
+    try:
+        while True:
+            document = _run(lambda: client.transaction(digest))
+            height = document.get("height")
+            if isinstance(height, int) and not isinstance(height, bool):
+                return height
+            if time.monotonic() >= give_up:
+                _fail(
+                    f"the commitment {digest} was not mined within {timeout:g}s. Nothing is "
+                    "escrowed by a commitment, so no funds are at risk: sign the order again "
+                    f"against a busy node, or raise --reveal-timeout"
+                )
+            time.sleep(1.0)
+    finally:
+        client.close()
+
+
+def _private_swap(
+    ctx: typer.Context,
+    accounts_node: str | None,
+    accounts_params: NetworkParams,
+    wallet: Wallet,
+    *,
+    tip_height: int | None,
+    pool_id: str,
+    asset_in: str | None,
+    amount_in: int,
+    minimum: int,
+    deadline_blocks: int,
+    fee: int | None,
+    reveal_timeout: float,
+) -> None:
+    """Commit an order, wait for its block, then reveal it in a later block.
+
+    The salt never leaves this process and never reaches a command line, so a
+    shell history or a process list cannot leak the order the commitment hides.
+    If the process dies between the two submits, the commitment simply expires:
+    it escrowed nothing, and only its fee is spent.
+    """
+    url = accounts_node or DEFAULT_NODE_URL
+    salt = secrets.token_hex(32)
+    with _account_source(ctx, accounts_params, wallet.address, accounts_node) as accounts:
+        deadline_height = (
+            tip_height if tip_height is not None else accounts.service.state.height
+        ) + deadline_blocks
+        commit = _run(
+            lambda: accounts.service.build_swap_commit(
+                wallet.signer,
+                pool_id=pool_id,
+                asset_in=asset_in,
+                amount_in=amount_in,
+                min_amount_out=minimum,
+                deadline_height=deadline_height,
+                salt=salt,
+                fee=fee,
+            )
+        )
+    commit_receipt = _submit_transaction(ctx, url, commit)
+    if commit_receipt.get("accepted") is False:
+        detail = commit_receipt.get("detail") or "no reason given"
+        _fail(f"the node refused the commitment {txid(commit)}: {detail}")
+    commit_height = _await_inclusion(url, txid(commit), timeout=reveal_timeout)
+    if commit_height >= deadline_height:
+        _fail(
+            f"the commitment was mined at height {commit_height}, at or past its own deadline "
+            f"{deadline_height}; nothing was traded, so run again with a larger "
+            "--deadline-blocks"
+        )
+    with _account_source(ctx, accounts_params, wallet.address, accounts_node) as accounts:
+        reveal = _run(
+            lambda: accounts.service.build_swap(
+                wallet.signer,
+                pool_id=pool_id,
+                asset_in=asset_in,
+                amount_in=amount_in,
+                min_amount_out=minimum,
+                deadline_height=deadline_height,
+                salt=salt,
+                fee=fee,
+            )
+        )
+    receipt = _submit_transaction(ctx, url, reveal)
+    _report_transaction(
+        ctx,
+        reveal,
+        receipt,
+        f"committed at height {commit_height}, then swapped {_coins(amount_in)} for at least "
+        f"{_coins(minimum)} (expires at height {deadline_height})",
+        extra={"commit_txid": txid(commit), "commit_height": commit_height},
+    )
+
+
 @dex_app.command("swap")
 def dex_swap(
     ctx: typer.Context,
@@ -651,16 +756,56 @@ def dex_swap(
             help="Blocks ahead of the chain head at which this swap expires.",
         ),
     ] = 20,
+    private: Annotated[
+        bool,
+        typer.Option(
+            "--private",
+            help=(
+                "Commit the order, wait for its block, then reveal it: the order's "
+                "pool, size and floor stay off the mempool until it executes."
+            ),
+        ),
+    ] = False,
+    reveal_timeout: Annotated[
+        float,
+        typer.Option(
+            "--reveal-timeout",
+            help="Seconds --private waits for the commitment to be mined before giving up.",
+        ),
+    ] = 120.0,
     node: Annotated[
         str | None, typer.Option("--node", help="Node that receives the transaction.")
     ] = None,
     network: Annotated[str | None, typer.Option("--network", help="Require this network.")] = None,
 ) -> None:
-    """Swap one pool side for the other, with a minimum output and an expiry."""
+    """Swap one pool side for the other, with a minimum output and an expiry.
+
+    ``--private`` spends two transactions and two fees to keep the order off the
+    mempool until it executes: a ``swap_commit`` first, then the ``swap`` that
+    reveals it in a later block. It needs ``--node``, because the wait is a poll
+    of that node for the commitment's block. Without ``--private`` the order is
+    public before its block exists, which is the default because single-price
+    clearing already makes ordering inside a block worthless (``PROTOCOL.md``
+    section 10.7-10.8).
+    """
     if min_out is not None and min_out < 0:
         _fail("--min-out cannot be negative", code=2)
     if not 1 <= deadline_blocks <= 1_000:
         _fail("--deadline-blocks must be between 1 and 1000", code=2)
+    if private and deadline_blocks < 2:
+        _fail(
+            "--private needs --deadline-blocks of at least 2: the reveal is mined in a later "
+            "block than the commitment",
+            code=2,
+        )
+    if private and node is None:
+        _fail(
+            "--private needs --node: it polls that node for the block that carries the "
+            "commitment, which is what tells it the reveal is allowed",
+            code=2,
+        )
+    if private and reveal_timeout <= 0:
+        _fail("--reveal-timeout must be positive", code=2)
     if not 0 <= slippage_bps < 10_000:
         _fail("--slippage-bps must be between 0 and 9999", code=2)
     params = _resolve_network(ctx, network)
@@ -683,6 +828,22 @@ def dex_swap(
     )
     wallet = _wallet_for(ctx, key, network)
     head = _document_int(_node_document(node, "/v1/status"), "height") if node is not None else None
+    if private:
+        _private_swap(
+            ctx,
+            node,
+            params,
+            wallet,
+            tip_height=head,
+            pool_id=pool_id,
+            asset_in=asset_in,
+            amount_in=coins_to_units(amount_in),
+            minimum=minimum,
+            deadline_blocks=deadline_blocks,
+            fee=fee,
+            reveal_timeout=reveal_timeout,
+        )
+        return
     with _account_source(ctx, params, wallet.address, node) as accounts:
         deadline_height = (head if head is not None else accounts.service.state.height) + (
             deadline_blocks

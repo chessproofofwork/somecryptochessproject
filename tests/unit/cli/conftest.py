@@ -10,6 +10,7 @@ import pytest
 from sccp.cli import PASSPHRASE_ENV
 from sccp.cli import _node_client as cli_node_client
 from sccp.cli import _support as cli_support
+from sccp.cli import dex as cli_dex
 from sccp.config import DEVNET
 
 from ._helpers import _RecordingNode
@@ -66,6 +67,7 @@ def recorded_node(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
     # ``_submit_transaction`` for broadcasts, so the stand-in has to replace both.
     monkeypatch.setattr(cli_node_client, "NodeClient", _RecordingNode)
     monkeypatch.setattr(cli_support, "NodeClient", _RecordingNode)
+    monkeypatch.setattr(cli_dex, "NodeClient", _RecordingNode)
     return _RecordingNode.submitted
 
 

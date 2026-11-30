@@ -73,25 +73,39 @@ credentials.
 3. **start** — `docker compose up -d` in the deploy directory. Idempotent: it
    recreates a container only when its configuration changed, and the certificates
    live in the `caddy_data` volume, so a deploy never re-issues them.
-4. **reload** — `caddy reload` in the `tls` container. A bind-mounted Caddyfile is
-   not part of compose's config hash and Caddy does not watch it, so a changed
-   site block would otherwise wait for a restart. On a first run the admin
-   endpoint may not be listening yet; the step falls back to
-   `docker compose restart tls`, which loads the same file.
-5. **switch** — for each origin, `ln -sfn` a `current.next` link and `mv -T` it
+4. **reload the origin** — `nginx -t`, then `nginx -s reload` in the `explorer`
+   container, falling back to `docker compose restart explorer`. A bind-mounted
+   `nginx.conf` is not part of compose's config hash and nginx reads its
+   configuration once, at start or on `SIGHUP`, so a changed header block would
+   otherwise wait for a container that happened to be recreated. It waited for
+   weeks once: the `Content-Security-Policy` in the file was in no response, and
+   `watch-site.yml` failed every fifteen minutes on a site that was serving
+   pages. `-t` first, because a reload of a file nginx refuses is a silent no-op
+   that leaves the previous configuration serving — see [Response
+   headers](#response-headers).
+5. **reload the TLS terminator** — `caddy reload` in the `tls` container. Same
+   trap, same fix: a bind-mounted Caddyfile is not part of compose's config hash
+   and Caddy does not watch it, so a changed site block would otherwise wait for
+   a restart. On a first run the admin endpoint may not be listening yet; the
+   step falls back to `docker compose restart tls`, which loads the same file.
+6. **switch** — for each origin, `ln -sfn` a `current.next` link and `mv -T` it
    over `current`. That rename is the deploy: nginx resolves the symlink per
    request, so no container is restarted and no request can see a half-written
    tree. The step then asserts that both links resolve to the new release, and
    smoke-tests the two loopback listeners.
-6. **prune** — keeps the last five releases of each origin, for rollback.
+7. **prove** — reads `Content-Security-Policy`, `X-Frame-Options` and
+   `Referrer-Policy` back off both listeners with `wget -S` and fails the deploy
+   if one is missing. The file is what should be served; this is what is served,
+   which is the only thing the browser and the probe can see.
+8. **prune** — keeps the last five releases of each origin, for rollback.
 
 The workflow does not call the public site afterwards; it smoke-tests both
-loopback listeners after the switch. Every step it can assert locally — the
-bundle built, the containers came up, both symlinks moved, the landing document
-and app shell answer — it asserts, and the public surface is one `curl` away in
-the next section; a check from GitHub would also have to wait out a first-time
-certificate issue, which is the one moment the sites are legitimately not
-answerable.
+loopback listeners after the switch, then proves the headers off them. Every step
+it can assert locally — the bundle built, the containers came up, both symlinks
+moved, the landing document and app shell answer — it asserts, and the public
+surface is one `curl` away in the next section; a check from GitHub would also
+have to wait out a first-time certificate issue, which is the one moment the
+sites are legitimately not answerable.
 
 ## Public endpoint
 
@@ -405,6 +419,29 @@ each one. A new location that forgets it loses the policy silently — which is
 why `tests/unit/test_deploy_explorer_headers.py` walks every location, and why
 `watch-site.yml` checks the deployed header every fifteen minutes.
 
+A file with the header in it is not a response with the header in it. nginx reads
+its configuration at start or on `SIGHUP`, and `docker compose up -d` leaves a
+running container alone when only a bind-mounted file changed, so an edited
+`nginx.conf` sits on the VM unused until something reloads the origin. That was
+the state from 2026-11-30 until the deploy learned to reload: the file carried
+the policy, the origin still answered with the two headers it had before, and
+`watch-site.yml` failed every fifteen minutes with `GET
+https://app.proofofchess.com/ sends no Content-Security-Policy` on a site that
+was serving pages fine. `deploy-explorer.yml` now runs `nginx -t` and `nginx -s
+reload` after uploading the file, then reads both origins' headers back with
+`wget -S` and fails the deploy if any is missing, so a stale process cannot
+outlive a deploy. By hand, on the VM:
+
+```bash
+cd /opt/sccp-explorer
+docker compose exec -T explorer nginx -t \
+  && docker compose exec -T explorer nginx -s reload
+```
+
+`nginx -t` first: a reload of a file nginx refuses is a silent no-op that leaves
+the previous configuration serving, which is the same wrong answer with a
+greener log.
+
 ## Rollback
 
 The last five releases stay on disk for each origin. List them and move the
@@ -465,6 +502,8 @@ does not talk to the relay; the legacy Play route is hidden and unsupported.
 | `404` on `/assets/*.js` | Release upload incomplete, or the symlink points at an empty directory | `ls -l /opt/sccp-explorer/www/app/current/`; re-run the workflow |
 | Page serves an old bundle | `current` was not switched | `readlink -f /opt/sccp-explorer/www/app/current` — it must be the newest release |
 | Apex serves an old landing page | `landing/current` was not switched | `readlink -f /opt/sccp-explorer/www/landing/current` — it must be the newest release |
+| Page loads, but `watch-site.yml` fails on `sends no Content-Security-Policy` | `nginx.conf` was uploaded and the running nginx never reloaded it | `cd /opt/sccp-explorer && docker compose exec -T explorer nginx -t && docker compose exec -T explorer nginx -s reload`; the deploy does this in **Load the origin's configuration** |
+| `nginx -t` reports `unknown directive` after an edit | The uploaded file is wrong; the previous configuration is still serving | Fix the file in `deploy/explorer/nginx.conf` and re-run the workflow — the reload step stops the deploy rather than leaving the old policy live |
 | nginx crash-loops with `cannot open /etc/nginx/conf.d/default.conf` | `nginx.conf` was never uploaded (a directory exists at that path) | Re-run the workflow; it copies the file before starting the container |
 | `bind source path does not exist` | `www` missing because no release has been uploaded | Run the workflow once |
 | `mkdir: cannot create directory '/opt/sccp-explorer': Permission denied` | The deploy directory was never created and the user has no passwordless sudo | Run the `sudo install -d` command in [the deploy directory](#gcp-the-deploy-directory); the job's **Prepare the deploy directory** step now stops first and prints it |

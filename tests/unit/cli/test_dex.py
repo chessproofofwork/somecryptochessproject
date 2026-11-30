@@ -342,3 +342,133 @@ def test_dex_register_token_accepts_a_pgn_time_control(
     assert recorded_node[0].payload["time_control_initial_ms"] == 300_000
     assert recorded_node[0].payload["time_control_increment_ms"] == 0
     assert recorded_node[0].payload["time_control_delay_ms"] == 5_000
+
+
+def test_dex_swap_private_commits_then_reveals_the_same_order(
+    tmp_path: Path,
+    env: dict[str, str],
+    recorded_node: list[Any],
+    node_accounts: dict[str, dict[str, object]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``--private`` submits a commit, waits for its block, then the matching reveal."""
+    from sccp.chain import dex
+    from sccp.config import CHESS960_ASSET_ID
+    from sccp.protocol.models import TxType
+
+    key = tmp_path / "trader.key"
+    created = runner.invoke(
+        app, ["wallet", "new", "--out", str(key), "--network", "devnet", *FAST], env=env
+    )
+    assert created.exit_code == 0, created.output
+    address = created.stdout.strip()
+    node_accounts[address] = account_document(address, spendable=200 * UNITS_PER_COIN, nonce=7)
+
+    pool_id = "ab" * 32
+    documents: dict[str, dict[str, object]] = {
+        f"/v1/pools/{pool_id}": {
+            "pool_id": pool_id,
+            "asset_a": "",
+            "asset_b": CHESS960_ASSET_ID,
+            "reserve_a": 10 * UNITS_PER_COIN,
+            "reserve_b": 20 * UNITS_PER_COIN,
+            "total_shares": 1_000,
+            "fee_bps": 30,
+        },
+        "/v1/status": {"height": 40},
+    }
+    monkeypatch.setattr(cli_dex, "_node_document", lambda _node, path: documents[path])
+
+    result = runner.invoke(
+        app,
+        [
+            "--json",
+            "--data-dir",
+            str(tmp_path / "no-chain"),
+            "dex",
+            "swap",
+            "--network",
+            "devnet",
+            "--key",
+            str(key),
+            "--node",
+            "http://node.test:8645",
+            "--pool",
+            pool_id,
+            "--amount-in",
+            "1",
+            "--min-out",
+            "1",
+            "--private",
+        ],
+        env=env,
+    )
+    assert result.exit_code == 0, result.output
+    commit, reveal = recorded_node
+    assert commit.type is TxType.SWAP_COMMIT
+    assert reveal.type is TxType.SWAP
+    # The commitment hides the order; the reveal's salt is what names it, and the
+    # two must digest to the same value or the chain would refuse the reveal.
+    assert (
+        dex.swap_commitment(
+            sender=address,
+            pool_id=pool_id,
+            asset_in="",
+            amount_in=reveal.payload["amount_in"],
+            min_amount_out=reveal.payload["min_amount_out"],
+            deadline_height=reveal.payload["deadline_height"],
+            salt=reveal.payload["salt"],
+        )
+        == commit.payload["commitment"]
+    )
+    assert commit.payload["expires_at_height"] == reveal.payload["deadline_height"]
+    payload = json.loads(result.stdout)
+    assert payload["type"] == "swap"
+    assert payload["commit_txid"]
+    assert payload["commit_height"] == 42
+
+
+def test_dex_swap_private_needs_room_for_a_second_block(tmp_path: Path) -> None:
+    """A one-block deadline could never be revealed: the chain needs a later block."""
+    result = runner.invoke(
+        app,
+        [
+            "dex",
+            "swap",
+            "--network",
+            "devnet",
+            "--key",
+            str(tmp_path / "missing.key"),
+            "--pool",
+            "ab" * 32,
+            "--amount-in",
+            "1",
+            "--deadline-blocks",
+            "1",
+            "--private",
+        ],
+    )
+    assert result.exit_code == 2
+    assert "at least 2" in result.output
+
+
+def test_dex_swap_private_needs_the_node_it_polls(tmp_path: Path) -> None:
+    """Without ``--node`` there is nothing to ask which block the commit landed in."""
+    result = runner.invoke(
+        app,
+        [
+            "dex",
+            "swap",
+            "--network",
+            "devnet",
+            "--key",
+            str(tmp_path / "missing.key"),
+            "--pool",
+            "ab" * 32,
+            "--amount-in",
+            "1",
+            "--private",
+        ],
+    )
+    assert result.exit_code == 2
+    assert "--private needs --node" in result.output

@@ -5,6 +5,77 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
+## [0.48.0] - 2026-11-30
+
+The privacy release. Two gaps that were recorded deliberately are closed:
+commit-reveal swaps (pre-trade privacy beside the clearing auction) and seed
+lists that more than one party can publish. Consensus changes: a new
+`swap_commit` transaction type, an optional `swap.salt`, and `swap_commits` in
+state and in `state_root`. A 0.46.0 node cannot validate a block that carries a
+commitment or a reveal; the testnet stack resets on deploy, and a value-bearing
+network would need an activation height.
+
+### Added
+
+- **Commit-reveal swaps (`PROTOCOL.md` §10.8).** `swap_commit` publishes
+  `H("sccp/v1/swap-commit", {sender, pool_id, asset_in, amount_in, min_amount_out,
+  deadline_height, salt})` plus `expires_at_height`; a later `swap` carrying the
+  salt is the only reveal, and validation recomputes the digest from that
+  payload, so no term can change between the two. `chain/dex.py: swap_commitment`
+  is the single definition the wallet, the validator and the applier share.
+- **`State.swap_commits`.** `commitment -> {sender, expires_at_height,
+  committed_at_height}`, one `swap_commit:<digest>` leaf in `state_root` (so a
+  chain that never uses the feature keeps byte-identical roots), pruned at the
+  start of the first block past its expiry by
+  `State.expire_swap_commits`/`apply_block_body`. A reveal must be mined in a
+  *later* block than its commitment and consumes the record, so the pair is
+  order-independent and single use.
+- **`sccp dex swap --private`.** Commits, waits for the commitment's block
+  (`--reveal-timeout`, 120 s; `--node` is required because it polls that node),
+  then reveals from a second signed transaction. The
+  salt is generated in-process and never printed; `WalletService.build_swap_commit`
+  and `build_swap(..., salt=...)` are the two halves for programmatic callers.
+- **Multi-publisher seed lists.** `--seed-file` is repeatable and the files are
+  unioned; a seed document may carry `publisher` and `updated`, both advisory and
+  both shown at startup and in a wrong-network error. `node/discovery.py:
+  load_seed_lists`. The bundled `data/seeds.json` now names its publisher, and
+  `docs/operations/PEER_DISCOVERY.md` documents running, trusting and publishing
+  a list -- including the blunt fact that the bundled one is curated by a single
+  party and that independent administrative domains, not entry count, are what
+  make a seed set robust.
+- `tests/unit/test_swap_commit.py` (18 tests: digest coverage, commit bounds and
+  duplicates, reveal matching/expiry/single-use, the two-block block path,
+  both-orderings rejection, mempool admission, snapshot and `state_root`
+  round-trip, wallet builders) and new seed-document/cli coverage in
+  `tests/unit/test_peer_hardening.py` and `tests/unit/cli/test_node.py`.
+
+### Changed
+
+- `PROTOCOL.md` gains §10.8, a `swap_commit` row in §10.2, the seed-document
+  fields in §14.4 and a 0.48.0 change-control note in §16. `BIG_PICTURE.md` §6.2,
+  `THREAT_MODEL.md` §4/§6/§7, `WHITEPAPER.md` §13.7/§13.2 and
+  `IMPLEMENTATION_PLAN.md` no longer record commit-reveal as unbuilt.
+- `tests/fixtures/openapi.json` regenerated for the new `TxType` member, and the
+  browser's `DOMAINS` registry gains `SWAP_COMMIT` so the web vectors stay in
+  step. The browser wallet still signs public swaps; `pending.ts` labels a
+  commitment as a private swap commitment.
+
+### Fixed
+
+- **The explorer deploy never loaded its own `nginx.conf`.** `docker compose up
+  -d` does not restart a container whose bind-mounted configuration changed and
+  the workflow reloaded Caddy but not nginx, so the `Content-Security-Policy`
+  block added to `deploy/explorer/nginx.conf` in 33ee680 was uploaded by every
+  deploy after it and loaded by none: the origin kept answering with the two
+  headers the file had before that commit, and `watch-site.yml` reported `GET
+  https://app.proofofchess.com/ sends no Content-Security-Policy` every fifteen
+  minutes from 2026-11-30 on a site that was otherwise healthy.
+  `deploy-explorer.yml` now reloads the `explorer` service after uploading the
+  file (`nginx -t` first, so an invalid file fails the deploy instead of being
+  silently ignored) and then reads both origins' headers back with `wget -S`, so
+  a stale process fails the deploy rather than the probe. The manual remedy is
+  one command, in `docs/setup/EXPLORER_DEPLOYMENT.md`.
+
 ## [0.46.0] - 2026-11-29
 
 The Priority 1 hardening release. It closes the DEX execution gap that

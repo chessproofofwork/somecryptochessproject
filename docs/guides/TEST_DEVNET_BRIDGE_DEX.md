@@ -1004,6 +1004,29 @@ You can pass `--min-out <whole coins>` instead, but the minimum is part of the
 signed transaction: if the pool moves beyond it before the block, the chain
 rejects the swap instead of filling it at a worse price.
 
+That swap is public from the moment it reaches the mempool. To keep its pool,
+size and floor off the mempool until it executes, add `--private`: the CLI signs
+a `swap_commit` first, polls `--node` until the commitment is in a block, then
+signs the reveal with a salt it generated in memory and never prints.
+
+```bash
+sccp --json dex swap \
+  --key "$BOB_KEY" \
+  --pool "$POOL_ID" \
+  --asset-in ZQWX \
+  --amount-in 10 \
+  --min-out 9 \
+  --private \
+  --deadline-blocks 20 \
+  --node "$NODE"
+```
+
+The result names the reveal it executed and the commitment that authorised it
+(`commit_txid`, `commit_height`). It costs two fees, `--deadline-blocks` must be
+at least 2 because the reveal is mined in a later block, and dying between the
+two submits loses only the commitment's fee: a commit escrows nothing. The web
+wallet has no private path; see `PROTOCOL.md` 10.8 for the rules.
+
 Check Bob's balances:
 
 ```bash

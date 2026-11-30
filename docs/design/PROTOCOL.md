@@ -911,7 +911,8 @@ the one scheme, not a second way to spend.
 | `create_pool` | `asset_a`?, `amount_a`, `asset_b`?, `amount_b`, `public_key`\* | creates the ordered pair's first pool; both sides positive; the omitted asset key means native ZQWX; shares are `isqrt(amount_a * amount_b)` |
 | `add_liquidity` | `pool_id`, `amount_a`, `amount_b`, `public_key`\* | deposits both sides; mints `min(amount_a * shares / reserve_a, amount_b * shares / reserve_b)` shares |
 | `remove_liquidity` | `pool_id`, `shares`, `public_key`\* | burns the sender's shares and pays both reserves pro rata; a full redemption deletes the pool |
-| `swap` | `pool_id`, `asset_in`?, `amount_in`, `min_amount_out`, `deadline_height`, `public_key`\* | a limit order with an expiry: filled at its pool's single clearing price for the block (10.7), or cancelled if that price misses `min_amount_out`; omitted `asset_in` means ZQWX; `deadline_height` must be within `[height, height + 1,000]` |
+| `swap` | `pool_id`, `asset_in`?, `amount_in`, `min_amount_out`, `deadline_height`, `salt`?, `public_key`\* | a limit order with an expiry: filled at its pool's single clearing price for the block (10.7), or cancelled if that price misses `min_amount_out`; omitted `asset_in` means ZQWX; `deadline_height` must be within `[height, height + 1,000]`; a `salt` turns it into the reveal half of a commit-reveal order (10.8) |
+| `swap_commit` | `commitment`, `expires_at_height`, `public_key`\* | commits to one swap without publishing it (10.8): `commitment = H("sccp/v1/swap-commit", {sender, pool_id, asset_in, amount_in, min_amount_out, deadline_height, salt})`; `expires_at_height` lies in `(height, height + 1,000]`, and a live digest cannot be committed again |
 | `htlc_lock` | `hashlock`, `timelock_height`, `beneficiary`, `amount`, `asset`?, `public_key`\* | moves `amount` into consensus escrow under `sha256(preimage) == hashlock`; `timelock_height > height`; omitted `asset` means native ZQWX |
 | `htlc_claim` | `htlc_id`, `preimage`, `public_key`\* | signed by `beneficiary`, valid only before `timelock_height`, checks the preimage, pays the escrow and records the revealed secret |
 | `htlc_refund` | `htlc_id`, `public_key`\* | signed by the original locker, valid only at or after `timelock_height`; mutually exclusive with a claim |
@@ -1168,6 +1169,68 @@ Two residual properties remain, and are deliberate:
 `BIG_PICTURE.md` section 6 and `THREAT_MODEL.md` section 4 record the design and
 its residual risks.
 
+### 10.8 Commit-reveal swaps: hiding an order until it executes
+
+Single-price clearing makes *ordering* worthless (10.7), but a mempool is still
+public: an order's pool, side, size and floor are visible before its block
+exists. A trader who cares about that can buy the same order in two
+transactions:
+
+1. `swap_commit` publishes
+   `commitment = H("sccp/v1/swap-commit", {sender, pool_id, asset_in, amount_in,
+   min_amount_out, deadline_height, salt})` and an `expires_at_height`. `asset_in`
+   is the empty string for native ZQWX, exactly as in `pool_id` and in state, so
+   one order has one spelling. The block that carries the commitment learns the
+   digest, the expiry and the sender -- nothing about the order.
+2. A `swap` carrying the same terms and the `salt` in its payload is the reveal.
+   Validation recomputes the digest from the reveal's own payload and looks it up
+   in state, so the two transactions cannot disagree about a term: changing any
+   field produces a different digest, and a digest the chain does not hold is
+   refused. The applier recomputes it once more to consume the record.
+
+The rules that keep that pair from being an attack surface:
+
+- **A reveal must be mined in a later block than its commitment.** A block that
+  lists both is invalid in either order, so a builder cannot make an order valid
+  by ordering it after its own commit -- this rule removes an order dependency
+  instead of adding one.
+- **A mempool will not hold a reveal before its block exists.** Admission
+  validates against the state the next block starts from *with the pool's
+  pending transactions already applied*, so a reveal submitted while its own
+  commitment is still pending is refused. It becomes valid once the commitment's
+  block exists, which is why `sccp dex swap --private` polls for that block
+  instead of submitting both at once.
+- **A commitment is single use.** The reveal consumes the record, so a copy of
+  the same reveal that a peer re-broadcasts cannot execute the order twice.
+- **Expiry bounds the state.** `expires_at_height` must lie in
+  `(height, height + 1,000]`. The record is dropped at the start of the first
+  block above that height, before the block's transactions run, so a commitment
+  expiring at `h` is still revealable *at* `h` and not at `h + 1`. An unrevealed
+  commitment therefore costs its fee and leaves the state within 1,000 blocks.
+- **A live digest cannot be committed again.** The same commitment may be
+  re-committed once its record is pruned, which is how a trader retries a
+  transaction that never confirmed instead of paying for a new salt.
+- **No funds are escrowed.** A commit reserves nothing; the reveal must still
+  afford its input and fee at the price the pool has when it executes. An order
+  the auction cancels (10.7) spends its commitment too: an order is one shot
+  either way.
+
+What it does **not** hide: that a given address is trading, and -- once the
+reveal is mined -- what it traded, because the reveal is an ordinary `swap`
+signed by the same sender. An unrevealed commitment hides its terms permanently;
+a revealed one hides them only until its block. The pair also costs two
+transaction fees, which is the price of pre-trade privacy and the reason
+`sccp dex swap` only takes that path when asked.
+
+`sccp dex swap --private` does the pair in one command: it commits, polls
+`GET /v1/transactions/{txid}` on the node named by `--node` (required, since that
+is what says when the commitment has a block) until the commitment is mined
+(`--reveal-timeout`, 120 s by default), and reveals from a second signed
+transaction. The salt is generated in the process and never printed, so a shell
+history or a process list cannot leak it; dying between the two submits costs the
+commitment's fee and nothing else. The browser wallet has no commit-reveal path:
+it signs public swaps.
+
 ## 11. Ledger state
 
 The state is a deterministic, integer-only object (`src/sccp/chain/state.py`);
@@ -1188,15 +1251,19 @@ alongside the proof and match registries (`game_hash -> proof_id`, match id ->
 epoch/round/seats), per-miner stats (wins, games, last opponent epoch, which is
 what the opponent cooldown reads), per-epoch records (beacon, roster, quotas,
 matchable flag), the availability commitments and reveals (by epoch), the clock
-witness registry, open/closed timeout claims, and the DEX pools
-(`pool_id -> {asset_a, asset_b, reserve_a, reserve_b, total_shares, shares}`).
+witness registry, open/closed timeout claims, the DEX pools
+(`pool_id -> {asset_a, asset_b, reserve_a, reserve_b, total_shares, shares}`) and
+the live commit-reveal records
+(`commitment -> {sender, expires_at_height, committed_at_height}`, 10.8).
 
 `state_root` is the merkle root (section 1) over `address -> account` leaves,
 where an account leaf commits to every field of the table above. When the chain
-has DEX pools, it also commits one leaf per pool under the key `pool:<pool_id>`,
-and one leaf per hash lock under `htlc:<htlc_id>`, so reserves, LP positions and
-escrowed secrets are as authenticated as balances and the two namespaces cannot
-collide with an address. `roster_root` is
+has DEX pools, hash locks or unrevealed swap commitments, it also commits one
+leaf per pool under the key `pool:<pool_id>`, one per hash lock under
+`htlc:<htlc_id>` and one per commitment under `swap_commit:<commitment>`, so
+reserves, LP positions, escrowed secrets and the right to reveal an order are as
+authenticated as balances and the namespaces cannot collide with an address.
+`roster_root` is
 the same construction over the epoch's roster, committing only
 `{public_key, max_games}` per member plus `variant` for non-standard members.
 Both are recomputed rather than trusted.
@@ -1204,8 +1271,8 @@ Both are recomputed rather than trusted.
 Snapshots are JSON with the top-level keys `network`, `height`, `tip_hash`,
 `accounts`, `proofs`, `proof_ids`, `matches`, `miner_stats`, `epochs`,
 `availability`, `reveals`, `witnesses`, `timeout_claims`, `difficulty`,
-`last_k_change_height`, `timestamps`, `minted` and, when non-empty, `pools` and
-`htlcs`. A
+`last_k_change_height`, `timestamps`, `minted` and, when non-empty, `pools`,
+`htlcs` and `swap_commits`. A
 snapshot is a cache: a node replaying blocks checks the snapshot's `state_root`
 against the state it rebuilds, so a corrupted snapshot cannot become consensus.
 
@@ -1706,10 +1773,20 @@ place the node dials a name it did not receive from its operator:
 
 The seed list is a bootstrap, not a directory: it is capped at 32 entries, read
 as at most 64 KiB of JSON, and a list whose `network` names another network is
-refused. `data/seeds.json` is the release's own bootstrap list; an operator can
-point `--seed-file` at their own. Discovery does not change any consensus rule,
-and a node that never passes `--discover` behaves exactly as before: it dials
-only the URLs it was given.
+refused. A seed document is
+`{"format": 1, "network": "testnet", "publisher": "who wrote it", "updated":
+<unix seconds>, "peers": [...]}`, where `publisher` and `updated` are optional
+and advisory: they let an operator see whose list named a peer, and nothing is
+decided from them (every URL is vetted the same way whoever published it).
+
+`--seed-file` is repeatable, and the files are unioned: an operator who trusts
+three publishers more than one names all three, and one list cannot become the
+whole answer. `data/seeds.json` is the release's own bootstrap list, published by
+this project and *curated by one party* -- on its own it is a single point of
+failure, which is why the operator's own list or an independent publisher's is
+worth adding. Discovery does not change any consensus rule, and a node that never
+passes `--discover` behaves exactly as before: it dials only the URLs it was
+given. `docs/operations/PEER_DISCOVERY.md` is the runbook.
 
 ### 14.5 Transport security
 
@@ -1837,6 +1914,15 @@ testnet of equal-strength engines from drawing every game in an epoch.
   to the same block, so a running network must upgrade every validating node at
   one height or reset. The testnet resets on deploy; a value-bearing network
   would need an activation height before this change, not after it.
+- **0.48.0 added `swap_commit` and an optional `swap.salt` without a `sccp/v2`
+  bump**, exactly as 0.46.0 added `deadline_height` (§10.7). The new type is
+  additive for readers -- a node that does not know it rejects the block -- so the
+  migration rule is the 0.46.0 one: every validating node upgrades at one height
+  or the network resets, and the testnet stack resets on deploy. A value-bearing
+  network needs an activation height before the change, not after it. The record
+  is consensus state (`swap_commit:` leaves in `state_root`), which is why a chain
+  that never uses the feature keeps byte-identical roots and a chain that does
+  stops agreeing with 0.46.0 at the first commitment.
 - The **one-scheme** rule is not a versioned option. These must stay true, and
   each has a test or a grep invariant behind it:
   - `SCHEMES`, `SCHEME_ED25519`, `SigningKey`, `ADDRESS_PQ` and

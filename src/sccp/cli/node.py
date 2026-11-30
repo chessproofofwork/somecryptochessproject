@@ -19,7 +19,13 @@ from sccp.errors import SccpError
 from sccp.node.abuse import forwarded_allow_ips, trust_proxy_enabled
 from sccp.node.app import create_app as create_node_app
 from sccp.node.app import web_dist_root
-from sccp.node.discovery import discover, load_seeds, system_resolver, vet_peer
+from sccp.node.discovery import (
+    discover,
+    load_seed_lists,
+    load_seeds,
+    system_resolver,
+    vet_peer,
+)
 from sccp.node.miner import NodeMiner, proof_summary
 from sccp.node.service import HttpPeerClient, NodeService, sync_peers
 from sccp.token_notes import (
@@ -418,8 +424,14 @@ def node_run(
         typer.Option("--seed", help="Seed base URL for --discover (repeatable)."),
     ] = None,
     seed_file: Annotated[
-        Path | None,
-        typer.Option("--seed-file", help="JSON seed list for --discover."),
+        list[Path] | None,
+        typer.Option(
+            "--seed-file",
+            help=(
+                "JSON seed list for --discover (repeatable: one file per publisher). "
+                "Omit it and --seed to use the bundled data/seeds.json."
+            ),
+        ),
     ] = None,
     discover_seconds: Annotated[
         float,
@@ -574,19 +586,40 @@ def node_run(
         if discover_seconds <= 0:
             _fail("--discover-seconds must be positive", code=2)
         try:
-            seeds = load_seeds(seed_file)
+            # One document per publisher, unioned: an operator who trusts three
+            # curators more than one names all three here.
+            lists = load_seed_lists(tuple(seed_file or ()))
+            if not seed_file:
+                lists = (load_seeds(),)
         except SccpError as exc:
             _fail(f"seed list: {exc}", code=2)
-        if seeds.network not in ("*", params.network_id):
-            _fail(
-                f"seed list is for {seeds.network!r}, this node is {params.network_id!r}",
-                code=2,
-            )
-        seed_urls.extend(seeds.urls)
+        for seeds in lists:
+            if seeds.network not in ("*", params.network_id):
+                attribution = (
+                    f" (published by {seeds.publisher})" if seeds.publisher else " (unattributed)"
+                )
+                _fail(
+                    f"seed list is for {seeds.network!r}{attribution}, this node is "
+                    f"{params.network_id!r}",
+                    code=2,
+                )
+            seed_urls.extend(seeds.urls)
         seed_urls = list(dict.fromkeys(seed_urls))
         if not seed_urls:
             _fail("--discover needs at least one seed (--seed or a seed file)", code=2)
-    elif seed_urls or seed_file is not None:
+        for seeds in lists:
+            typer.echo(
+                f"seeds: {len(seeds.urls)} from {seeds.publisher or '(unpublished list)'}"
+                f" ({seeds.network})",
+                err=True,
+            )
+            if seeds.publisher is None:
+                typer.echo(
+                    "warning: a seed list without a 'publisher' field cannot be attributed "
+                    "to anyone; treat its peers as unattributed",
+                    err=True,
+                )
+    elif seed_urls or seed_file:
         _fail("--seed/--seed-file only apply with --discover", code=2)
     _check_node_run_limits(limits, peers, peer_poll_seconds)
     _check_node_mining(params, mine, miner_address, mine_poll_seconds, mine_interval_seconds)

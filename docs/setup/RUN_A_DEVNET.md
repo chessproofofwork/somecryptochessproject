@@ -61,7 +61,7 @@ sccp --version
 ```
 
 ```text
-sccp 0.46.0 (protocol v1)
+sccp 0.48.0 (protocol v1)
 ```
 
 `-e` keeps `src/sccp` in place, so an edit to the checkout is the code you run.
@@ -298,6 +298,10 @@ a settlement miner. What each part does:
   address earns slowly, not instantly.
 - **`--peer http://...`** pull-syncs another node at startup (`--peer-file` reads
   a list), and `--genesis <file>` overrides the genesis document (tests only).
+  `--discover` instead reads a seed list (`--seed`/`--seed-file`, one file per
+  publisher, repeatable); it is off by default and
+  [`../operations/PEER_DISCOVERY.md`](../operations/PEER_DISCOVERY.md) covers the
+  file format and what the bundled list does and does not promise.
 - **`--host 0.0.0.0`** exposes the API beyond loopback, which now needs either
   `--tls-cert`/`--tls-key` or `--i-terminate-tls-elsewhere` (a proxy in front
   terminates TLS). A plaintext non-loopback bind is refused at startup.

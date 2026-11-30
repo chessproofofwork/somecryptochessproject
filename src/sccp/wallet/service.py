@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from sccp.chain import dex
 from sccp.chain.chain import Chain
 from sccp.chain.state import Account, HtlcRecord, State, epoch_of
-from sccp.chain.tx import MAX_TOKEN_AMOUNT, sign_transaction, txid
+from sccp.chain.tx import MAX_SWAP_DEADLINE_BLOCKS, MAX_TOKEN_AMOUNT, sign_transaction, txid
 from sccp.chess.rulesets import (
     canonical_opening_line,
     normalise_token_start_fen,
@@ -490,6 +490,7 @@ class WalletService:
         amount_in: int,
         min_amount_out: int,
         deadline_height: int | None = None,
+        salt: str | None = None,
         fee: int | None = None,
         nonce: int | None = None,
     ) -> Transaction:
@@ -500,6 +501,13 @@ class WalletService:
         wallet's view of the chain, which is long enough for a block or two of
         confirmation latency and short enough that a delayed order cannot be
         mined at a price its signer never saw.
+
+        ``salt`` makes the swap the *reveal* half of a commit-reveal order
+        (``PROTOCOL.md`` section 10.8): pass the same salt, and the same terms,
+        that :meth:`build_swap_commit` was given. The node executes the swap only
+        if a matching commitment is live and was mined in an earlier block, so a
+        commitment is checkable rather than a promise. Without ``salt`` this is
+        an ordinary public swap, which is what the browser wallet always signs.
         """
         sender = self.address_for(keypair)
         self._require_pool_id(pool_id)
@@ -507,13 +515,7 @@ class WalletService:
             raise WalletServiceError("a swap input must be positive")
         if min_amount_out < 0:
             raise WalletServiceError("a swap minimum output cannot be negative")
-        expiry = (
-            self.state.height + SWAP_DEADLINE_BLOCKS if deadline_height is None else deadline_height
-        )
-        if expiry < self.state.height:
-            raise WalletServiceError(
-                f"a swap deadline of {expiry} has already passed at height {self.state.height}"
-            )
+        expiry = self._swap_deadline(deadline_height)
         resolved_in = self._trade_asset(asset_in)
         pool = self.state.pools.get(pool_id)
         if pool is not None:
@@ -544,6 +546,8 @@ class WalletService:
         }
         if resolved_in != dex.NATIVE_ASSET:
             payload["asset_in"] = resolved_in
+        if salt is not None:
+            payload["salt"] = self._swap_salt(salt)
         tx = Transaction(
             network=self.params.network_id,
             type=TxType.SWAP,
@@ -553,6 +557,101 @@ class WalletService:
             payload=payload,
         )
         return sign_transaction(keypair, tx)
+
+    def build_swap_commit(
+        self,
+        keypair: HybridKeypair,
+        *,
+        pool_id: str,
+        asset_in: str | None,
+        amount_in: int,
+        min_amount_out: int,
+        deadline_height: int | None = None,
+        salt: str,
+        expires_at_height: int | None = None,
+        fee: int | None = None,
+        nonce: int | None = None,
+    ) -> Transaction:
+        """Build and sign a ``swap_commit`` for the order the arguments name.
+
+        The transaction carries only the order's digest and the height at which
+        the salt stops working, so a mempool observer learns neither the pool nor
+        the size nor the floor before the reveal is mined. The salt stays with
+        the caller: it is what makes the later :meth:`build_swap` valid, and
+        losing it costs the commitment's fee and nothing else -- a commit escrows
+        no funds.
+
+        ``expires_at_height`` defaults to the order's own deadline, because a
+        commitment that outlives the order it hides buys nothing. A caller that
+        wants a grace period can pass a later height, up to
+        ``MAX_SWAP_DEADLINE_BLOCKS`` past the chain's tip.
+        """
+        sender = self.address_for(keypair)
+        self._require_pool_id(pool_id)
+        if amount_in <= 0:
+            raise WalletServiceError("a swap input must be positive")
+        if min_amount_out < 0:
+            raise WalletServiceError("a swap minimum output cannot be negative")
+        deadline = self._swap_deadline(deadline_height)
+        expires = deadline if expires_at_height is None else expires_at_height
+        if expires <= self.state.height:
+            raise WalletServiceError(
+                f"a commitment expiring at {expires} is not after height {self.state.height}"
+            )
+        if expires > self.state.height + MAX_SWAP_DEADLINE_BLOCKS:
+            raise WalletServiceError(
+                f"a commitment more than {MAX_SWAP_DEADLINE_BLOCKS} blocks past height "
+                f"{self.state.height} would outlive any order it could hide"
+            )
+        commitment = dex.swap_commitment(
+            sender=sender,
+            pool_id=pool_id,
+            asset_in=self._trade_asset(asset_in),
+            amount_in=amount_in,
+            min_amount_out=min_amount_out,
+            deadline_height=deadline,
+            salt=self._swap_salt(salt),
+        )
+        resolved_fee = self.required_fee(fee)
+        if self.state.spendable(sender) < resolved_fee:
+            raise WalletServiceError(
+                f"{sender} cannot pay the {format_coins(resolved_fee)} ZQWX fee"
+            )
+        tx = Transaction(
+            network=self.params.network_id,
+            type=TxType.SWAP_COMMIT,
+            sender=sender,
+            nonce=self._resolve_nonce(sender, nonce),
+            fee=resolved_fee,
+            payload={
+                "commitment": commitment,
+                "expires_at_height": expires,
+                "public_key": keypair.public_key_hex,
+            },
+        )
+        return sign_transaction(keypair, tx)
+
+    def _swap_deadline(self, deadline_height: int | None) -> int:
+        """Resolve the expiry both swap builders and the chain must agree on."""
+        expiry = (
+            self.state.height + SWAP_DEADLINE_BLOCKS if deadline_height is None else deadline_height
+        )
+        if expiry < self.state.height:
+            raise WalletServiceError(
+                f"a swap deadline of {expiry} has already passed at height {self.state.height}"
+            )
+        if expiry > self.state.height + MAX_SWAP_DEADLINE_BLOCKS:
+            raise WalletServiceError(
+                f"a swap deadline more than {MAX_SWAP_DEADLINE_BLOCKS} blocks past height "
+                f"{self.state.height} cannot be mined"
+            )
+        return expiry
+
+    def _swap_salt(self, salt: str) -> str:
+        """Require a 32-byte hex salt: one spelling, shared by both halves."""
+        if len(salt) != 64 or salt != salt.lower() or salt.strip("0123456789abcdef"):
+            raise WalletServiceError("a swap salt must be a 32-byte lowercase hex string")
+        return salt
 
     def _resolve_asset_name(self, asset: str | None) -> str | None:
         """Resolve an asset id, variant name or symbol to an id (native is None).
