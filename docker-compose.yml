@@ -133,6 +133,15 @@ services:
       - http://node:8645
       - --engine-path
       - /usr/games/stockfish
+      # Fund the two role seats in block 1. They used to ask the faucet for their
+      # grant when the traffic container started, and on 2026-11-30 neither grant
+      # confirmed inside the deploy's 1 800 s: a pool with nothing to settle drains
+      # one transaction per block (`Mempool.select_transactions`, heartbeat limit),
+      # so the faucet's transfers queued behind the wallets' fundings and the
+      # roster's availability commitments. Spelled out rather than left to the
+      # default so it moves with `traffic`'s `--extra-miners` below.
+      - --seat-count
+      - "2"
     volumes:
       - stack:/stack
     depends_on:
@@ -330,6 +339,13 @@ services:
   traffic:
     <<: *sccp-service
     entrypoint: ["python", "/app/deploy/synthetic_testnet_traffic.py"]
+    # Unbuffered: this process prints a line per cycle and per retry, and docker
+    # compose attaches a pipe, so block buffering hid every one of them. On
+    # 2026-11-30 the deploy read `/stack/synthetic-fleet.json` and found two failed
+    # grants with no explanation in `docker compose logs traffic` -- the grant that
+    # never confirmed had printed its reason into a 4 KiB buffer that never filled.
+    environment:
+      PYTHONUNBUFFERED: "1"
     command:
       - --node
       - http://node:8645

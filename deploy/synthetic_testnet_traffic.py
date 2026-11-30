@@ -58,9 +58,13 @@ sees well-behaved wallets never exercises them:
   and the signed flag plus the bonded timeout claim are exercised; the other runs
   GNU Chess, so the roster is not a monoculture of one engine.
 
-Those miners spend from the same faucet as the wallets, through the same gateway,
-so all of a cycle's nonces are numbered in one place. They are one flag away from
-off: ``--extra-miners 0`` leaves exactly the wallet traffic.
+The bootstrap funds those seats in block 1 (`deploy/bootstrap_testnet_stack.py
+--seat-count`), so seating them needs no faucet transaction at run time: a seat
+only has to land its own registration, from its own address and nonce. The
+gateway below stays their top-up path -- a seat that falls under
+``MIN_BALANCE_COINS`` asks the same faucet the wallets use, through the same
+gateway, so all of a cycle's nonces are numbered in one place. They are one flag
+away from off: ``--extra-miners 0`` leaves exactly the wallet traffic.
 
 The bridge and DEX traffic is best-effort and reports what it did on the cycle
 line. A bridge leg only needs native ZQWX: the lock pays one wallet, the claim

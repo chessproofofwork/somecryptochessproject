@@ -38,6 +38,9 @@ ADDRESS = re.compile(r"sccpt1[0-9a-z]+")
 TRAFFIC = "/app/deploy/synthetic_testnet_traffic.py"
 """The generator's script inside the container, as the traffic service runs it."""
 
+BOOTSTRAP = "/app/deploy/bootstrap_testnet_stack.py"
+"""The bootstrap job's script inside the container."""
+
 SEED = "deploy.seed_testnet_demo"
 """The demo pool and bridge seeder module, run with ``python -m``."""
 
@@ -118,6 +121,22 @@ def _service_arguments(text: str, entrypoint: str) -> list[str]:
             break
         arguments.append(stripped.removeprefix("- ").strip().strip('"'))
     return arguments
+
+
+def test_the_bootstrap_funds_as_many_seats_as_the_traffic_asks_for() -> None:
+    """Two numbers in two services: the chain pays for exactly the seats run.
+
+    The bootstrap's `--seat-count` funds the role seats in block 1 and the traffic
+    container's `--extra-miners` seats them. A bootstrap that funded fewer leaves
+    a seat asking the faucet at run time -- the 2026-11-30 failure -- and one that
+    funded more pays for accounts nothing runs.
+    """
+    text = COMPOSE.read_text(encoding="utf-8")
+    funded = _service_arguments(text, BOOTSTRAP)
+    seated = _service_arguments(text, TRAFFIC)
+
+    assert funded[funded.index("--seat-count") + 1] == "2"
+    assert seated[seated.index("--extra-miners") + 1] == "2"
 
 
 def test_the_seed_command_speaks_the_flags_the_seeder_accepts() -> None:

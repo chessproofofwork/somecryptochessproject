@@ -286,7 +286,15 @@ def test_the_registration_is_a_transaction_the_chain_accepts(tmp_path: Path) -> 
         miner, nonce=0, engine=ENGINE_DIGEST, bond=TESTNET.min_bond
     )
     assert tx.type is TxType.REGISTER
-    assert (tx.network, tx.sender, tx.fee) == (TESTNET.network_id, miner.address, TESTNET.min_fee)
+    # Above the floor on purpose: a pool with nothing to settle drains one
+    # transaction per block, so a floor-fee registration queues behind every
+    # wallet funding and availability commitment already in it (2026-11-30).
+    assert (tx.network, tx.sender, tx.fee) == (
+        TESTNET.network_id,
+        miner.address,
+        miners.REGISTRATION_FEE,
+    )
+    assert tx.fee > TESTNET.min_fee
     assert tx.payload["public_key"] == miner.keypair.public_key_hex
     assert tx.payload["endpoint"] == miner.endpoint
     assert tx.payload["engine"] == ENGINE_DIGEST
@@ -294,7 +302,7 @@ def test_the_registration_is_a_transaction_the_chain_accepts(tmp_path: Path) -> 
     assert tx.signature
 
     state = State(params=TESTNET, height=5)
-    state.ensure(miner.address).balance = TESTNET.min_bond + TESTNET.min_fee
+    state.ensure(miner.address).balance = TESTNET.min_bond + miners.REGISTRATION_FEE
     validate_transaction(tx, TESTNET, state, height=6)
 
 
@@ -555,6 +563,29 @@ def test_two_extra_seats_fit_after_the_node_relay_and_witnesses() -> None:
     capacity = miners.host_capacity(max_extra=miners.MAX_EXTRA_MINERS, cpu_count=2, memory_mb=7168)
     assert capacity.allowed == 2
     assert miners.MAX_EXTRA_MINERS == 2
+
+
+def test_a_bootstrap_funded_seat_registers_without_the_faucet(
+    fleet: _FleetFactory,
+) -> None:
+    """What the bootstrap's `--seat-count` buys: seating with no faucet transaction.
+
+    The seat starts funded (100 coins in block 1), so the registration is its own
+    transaction and nothing waits on the faucet's queue -- which is the queue that
+    starved both grants for 1 800 s on 2026-11-30.
+    """
+
+    def refused(_address: str, _coins: int) -> tuple[str, bool]:
+        raise AssertionError("a bootstrap-funded seat must not ask the faucet")
+
+    node = _Node(balance=coins_to_units(miners.GRANT_COINS), registered=False)
+    extra = fleet(node.transport())
+
+    extra.start(extra.pool[0], grant=refused)
+
+    assert len(fleet.commands) == 1
+    assert [tx.type for tx in node.submitted] == [TxType.REGISTER]
+    assert node.submitted[0].fee == miners.REGISTRATION_FEE
 
 
 def test_a_grant_that_never_confirms_stops_the_start(fleet: _FleetFactory) -> None:
