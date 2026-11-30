@@ -1930,6 +1930,7 @@ inherits testnet and changes only what determinism needs:
 | `min_bond` | 0 | faucet funding is enough to register |
 | `genesis_timestamp` | 1700000000 | fixed median-time-past start |
 | `genesis_hash` | pinned in `NetworkParams` | one chain for every run |
+| `drand_chain` | off (`None`) | a public beacon would make every devnet history depend on it |
 
 Consensus-defined bootstrap lets the first three blocks be empty, which is
 exactly the window funding, registration and availability commitments need; the
@@ -1973,6 +1974,19 @@ testnet of equal-strength engines from drawing every game in an epoch.
   is consensus state (`swap_commit:` leaves in `state_root`), which is why a chain
   that never uses the feature keeps byte-identical roots and a chain that does
   stops agreeing with 0.46.0 at the first commitment.
+- **0.50.0 made drand a block-validity rule without a `sccp/v2` bump.** The
+  header's two attestation keys (`drand_round`, `drand_signature`) enter the
+  preimage only when they are present and are absent from every history built by
+  a network with `drand_chain = None`, so those keep byte-identical hashes. What
+  changes is validity: on mainnet and testnet the block that opens an epoch must
+  carry the derived round and a signature the pinned key accepts, which no 0.49.0
+  node requires, so the two disagree at the first epoch boundary and a 0.49.0
+  node refuses an attested header as an unknown field. The migration rule is the
+  0.46.0 one -- every validating node upgrades at one height, or the network
+  resets; the testnet resets on deploy. Round derivation reads the chain's
+  `genesis_time` (`drand_genesis_time` in `NetworkParams`), so the parameters
+  document changed with it: a document that still carries `drand_round_offset`
+  does not load.
 - The **one-scheme** rule is not a versioned option. These must stay true, and
   each has a test or a grep invariant behind it:
   - `SCHEMES`, `SCHEME_ED25519`, `SigningKey`, `ADDRESS_PQ` and
