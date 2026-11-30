@@ -18,8 +18,8 @@ from sccp.config import MAINNET
 from sccp.errors import BeaconError, DrandUnavailableError
 from sccp.protocol import drand
 from sccp.protocol.beacon import (
+    DRAND_QUICKNET_GENESIS_TIME,
     DRAND_QUICKNET_PERIOD_SECONDS,
-    DRAND_QUICKNET_ROUND_OFFSET,
     DRAND_SIGNATURE_BYTES,
     compute_beacon,
     verify_beacon,
@@ -75,7 +75,9 @@ def test_the_pinned_verifier_is_mainnet_quicknet() -> None:
     """The key a verifier uses is the chain the mainnet policy names."""
     assert MAINNET.drand_chain == "quicknet"
     assert MAINNET.drand_period_seconds == DRAND_QUICKNET_PERIOD_SECONDS
-    assert MAINNET.drand_round_offset == DRAND_QUICKNET_ROUND_OFFSET
+    assert MAINNET.drand_genesis_time == DRAND_QUICKNET_GENESIS_TIME
+    # The values from GET /{chain-hash}/info: round 1 was sealed at this second.
+    assert DRAND_QUICKNET_GENESIS_TIME == 1692803367
     assert QUICKNET_VERIFIER.chain_hash == QUICKNET_CHAIN_HASH
     assert QUICKNET_VERIFIER.public_key == QUICKNET_PUBLIC_KEY
     assert len(bytes.fromhex(QUICKNET_CHAIN_HASH)) == 32

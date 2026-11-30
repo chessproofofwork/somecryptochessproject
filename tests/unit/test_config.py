@@ -407,10 +407,10 @@ def test_drand_is_a_network_switch_not_a_per_beacon_choice() -> None:
     assert MAINNET.drand_required and MAINNET.drand_chain == "quicknet"
     assert TESTNET.drand_required and TESTNET.drand_chain == "quicknet"
     assert not DEVNET.drand_required
-    assert DEVNET.drand_period_seconds is None and DEVNET.drand_round_offset is None
+    assert DEVNET.drand_period_seconds is None and DEVNET.drand_genesis_time is None
     # The timing constants are what derive_drand_round reads, so a network that
     # requires drand must carry both.
-    assert (MAINNET.drand_period_seconds, MAINNET.drand_round_offset) == (3, 1)
+    assert (MAINNET.drand_period_seconds, MAINNET.drand_genesis_time) == (3, 1692803367)
 
 
 def test_params_are_frozen_and_hashable() -> None:

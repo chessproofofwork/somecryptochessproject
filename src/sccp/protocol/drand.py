@@ -24,11 +24,12 @@ into a :class:`~sccp.errors.BeaconError`. Only a missing BLS backend raises
 (:class:`~sccp.errors.DrandUnavailableError`), because that is a broken
 installation rather than a verdict about a beacon.
 
-Bundling the verifier is not the same as using drand. ``chain/block.py:
-epoch_beacon`` still derives pure commit/reveal beacons and passes no signature,
-so a beacon this module can check reaches a verifier only when someone supplies
-one -- currently ``sccp verify proof``. Wiring the miner to fetch a round and
-``connect_block`` to require it is separate work (`WHITEPAPER.md` section 17.2).
+Bundling the verifier is not the same as using drand. ``chain/block.py``
+computes ``epoch_beacon`` from commit/reveal reveals and mixes in the signature
+only when one is supplied; on a drand network (``NetworkParams.drand_chain``,
+quicknet for mainnet and testnet) ``connect_block`` requires it on the block that
+opens an epoch and rejects an attestation anywhere else. ``sccp verify proof``
+accepts a beacon with no signature on a beacon-only network.
 """
 
 from __future__ import annotations

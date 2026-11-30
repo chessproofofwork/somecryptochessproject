@@ -77,7 +77,7 @@ still open.
 | Decision: no automated market maker | 0.46.0 | Liquidity stays operator-supplied (`BIG_PICTURE.md` §7.6); a future quoter needs an inventory cap and a kill switch before it touches real funds |
 | Commit-reveal swaps and multi-publisher seed lists | 0.48.0 | `chain/dex.py: swap_commitment`, `chain/tx.py: _validate_swap_commit`, `chain/state.py: SwapCommitment`, `wallet/service.py: build_swap_commit`, `sccp dex swap --private`, `node/discovery.py: SeedList.publisher`, `docs/operations/PEER_DISCOVERY.md` |
 | Pinned drand quicknet verifier | 0.49.0 | `protocol/drand.py` pins the chain hash and the 96-byte G2 public key and is injected by `sccp verify proof`; four real quicknet rounds are pinned in `tests/unit/test_drand.py` |
-| drand as a network parameter | unreleased | `config.py: drand_chain` (mainnet and testnet `quicknet`, devnet off), `chain/block.py: _check_drand` enforces it in both directions and the opening block carries `drand_round`/`drand_signature`, `node/drand.py` verifies before caching, `GET /v1/drand/{round}` proxies a verified round, `sccp node run --drand-url`; `tests/unit/test_drand_consensus.py`, `tests/unit/test_node_drand.py` |
+| drand as a network parameter | unreleased | `config.py: drand_chain` (mainnet and testnet `quicknet`, devnet off) plus the chain's `period_seconds` and `genesis_time`, `chain/block.py: _check_drand` enforces it in both directions and the opening block carries `drand_round`/`drand_signature`, `node/drand.py` verifies before caching, `GET /v1/drand/{round}` proxies a verified round, `sccp node run --drand-url`; `tests/unit/test_drand_consensus.py`, `tests/unit/test_node_drand.py` |
 
 ---
 

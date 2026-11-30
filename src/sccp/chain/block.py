@@ -392,12 +392,12 @@ def expected_drand_round(params: NetworkParams, parent_state: State) -> int | No
     if not params.drand_required or not parent_state.timestamps:
         return None
     period = params.drand_period_seconds
-    offset = params.drand_round_offset
-    assert period is not None and offset is not None  # NetworkParams validates the pair
+    genesis_time = params.drand_genesis_time
+    assert period is not None and genesis_time is not None  # NetworkParams validates the pair
     return derive_drand_round(
         median_time_past(parent_state.timestamps[-MTP_WINDOW:]),
         period_seconds=period,
-        offset=offset,
+        genesis_time=genesis_time,
     )
 
 

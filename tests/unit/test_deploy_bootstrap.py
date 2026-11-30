@@ -23,7 +23,7 @@ OFFLINE_TESTNET = NetworkParams.model_validate(
         **TESTNET.model_dump(),
         "drand_chain": None,
         "drand_period_seconds": None,
-        "drand_round_offset": None,
+        "drand_genesis_time": None,
     }
 )
 """Testnet with the drand switch off, for a chain built without a network.

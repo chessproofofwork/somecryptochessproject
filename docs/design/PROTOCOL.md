@@ -334,9 +334,12 @@ Validation:
    `drand_used` disagrees with the rule is invalid, as is one whose fields are
    half-set.
 5. The round is deterministic:
-   `round(e) = mtp(H_e) // drand_period_seconds + drand_round_offset`, where
+   `round(e) = (mtp(H_e) - drand_genesis_time) // drand_period_seconds + 1`, where
    `mtp` is the median of the last 11 block timestamps ending at `H_e` (lower
-   median for an even count). quicknet uses 3 s and offset 1.
+   median for an even count). `drand_genesis_time` is the chain's `genesis_time`
+   from its `/info` document, the second round 1 was sealed at; quicknet uses
+   1692803367 and 3 s. A chain whose median time past precedes that origin has no
+   round to attest, and the boundary is invalid rather than attested by round 0.
 6. Recompute `B_e` and compare it with the declared `hash`.
 
 drand quicknet signs with BLS12-381. The reference implementation ships a
@@ -353,11 +356,15 @@ The attestation travels in the header of the block that opens the epoch
 must also declare which signature produced it. The miner that assembles that
 block fetches the round from a drand endpoint (`--drand-url`), retries on
 failure, and never falls back to a drand-less beacon; a node serves a verified
-round at `GET /v1/drand/{round}` for miners with no egress. Because the round is
-derived from median time past it is always in the past, so an outage delays the
-epoch boundary rather than making the attestation impossible. Testnet at
-`seal_bits = 0` rehearses the fetch, the carry and the consensus check, not the
-anti-grinding property, which needs seal work to matter.
+round at `GET /v1/drand/{round}` for miners with no egress. The endpoint is
+`{host}/{chain-hash}/public/{round}`, and the default names quicknet's chain
+hash: `api.drand.sh` serves several chains, and its bare `/public/{round}` route
+answers with a different one, whose signature the pinned key refuses. A bare
+host is only correct for a mirror that serves exactly the pinned chain. Because
+the round is derived from median time past it is always in the past, so an
+outage delays the epoch boundary rather than making the attestation impossible.
+Testnet at `seal_bits = 0` rehearses the fetch, the carry and the consensus
+check, not the anti-grinding property, which needs seal work to matter.
 
 
 ## 7. Pairing

@@ -827,12 +827,16 @@ A miner cannot change a nonce after committing, but the last unrevealed identity
 can see earlier reveals and the parent hash before deciding whether to reveal.
 Withholding changes the set of entries that produce `B_e`, and an operator with
 many identities has more selection power. This is bias by participation, not by
-grinding an open nonce. The design reserves an optional drand mix-in to close
-that gap. The build ships a verifier pinned to quicknet's chain hash and public
-key (`protocol/drand.py`) and `sccp verify proof` uses it, so a drand-attested
-beacon can be checked offline. **The chain does not use drand yet**: `epoch_beacon`
-still computes pure commit/reveal beacons and passes no signature, so testnet,
-devnet and mainnet beacons are not drand-attested. Do not describe them as such.
+grinding an open nonce. drand closes that gap by mixing a value nobody on the
+chain controls into every beacon: `drand_chain` is a network parameter, so
+mainnet and testnet run quicknet and devnet runs without it to keep its fixtures
+deterministic. On a drand network the block that opens an epoch carries
+`drand_round` and a 48-byte `drand_signature`, the round is derived from the
+parent's median time past (`(mtp - genesis_time) // 3 + 1` on quicknet), and a
+node that sees a boundary without a signature the pinned key accepts rejects the
+block. The verifier is in `protocol/drand.py` and `sccp verify proof` uses it, so
+an attested beacon is checkable offline. A drand outage delays the next epoch
+boundary; it never silently falls back to a drand-less beacon.
 
 ### 9.5 Beacon properties and limits
 
@@ -841,8 +845,8 @@ devnet and mainnet beacons are not drand-attested. Do not describe them as such.
   height.
 - **Post-commitment:** miners choose availability before they see the result.
 - **Not unbiasable:** a last revealer can bias the entry set by revealing or
-  withholding; drand is the intended mitigation, and the pinned verifier is in
-  the tree, but the chain does not request or carry a signature yet.
+  withholding. The drand mix-in is what removes that lever, and mainnet and
+  testnet require it.
 - **Not a VDF:** the beacon is not proof of elapsed time, and it does not make
   chess search sequential.
 
@@ -1125,7 +1129,8 @@ The verifier is deliberately ordered from cheap and objective to expensive:
 
 1. **Network.** Proof, certificate and beacon must name the verifier's network.
 2. **Beacon.** Recompute `B_e` from reveals; check availability if supplied;
-   check drand only if the beacon says drand was used.
+   check drand when the beacon declares it, and require that declaration on a
+   drand network.
 3. **Certificate shape.** Match id, epoch, round, seats, colour draw and fixed
    time control must agree with each other.
 4. **Opening.** The proof's opening must equal the certificate's, be internally
@@ -1959,7 +1964,7 @@ claim otherwise.
 | Fabricated PGN | Full replay, certificate tags, result/termination agreement, signatures | A legal but thrown game still passes |
 | Replay a famous game | Game hash uniqueness; certificate binding to seats and epoch | None if hashes are checked |
 | Claim someone else's win | Winner must equal block miner; seats and result signatures | None for a valid signature scheme |
-| Forge availability | Commit/reveal with chain-stored commitment; reveal window | Last-revealer selection and withholding remain without drand |
+| Forge availability | Commit/reveal with chain-stored commitment; reveal window | Withholding still biases the entry set on a network without drand (devnet) |
 | Relay lies about a flag | Witness-signed receipts, quorum, bonds, slashing | A corrupted witness quorum can lie |
 | Miner withholds a proof | Claim window; proof remains valid until expiry | Lost opportunity, not a safety break |
 | Long-range fork | Cumulative work; no finality gadget | A heavier history wins, even if old |
@@ -2065,7 +2070,7 @@ strong chess. Do not describe a proof as "proof of honest play".
 | Continuous public testnet and 72-hour soak | Not yet run |
 | Metrics, alerting and block explorer | Not implemented |
 | Production bridge deployment | `EthHtlc.sol` and its Foundry tests are in-repo; a deployed, reviewed contract on Sepolia or mainnet is operator configuration, and no protocol-owned contract is live |
-| drand quicknet verifier | Pinned verifier and offline `sccp verify proof` landed in 0.49.0 (`protocol/drand.py`); `epoch_beacon` still derives pure commit/reveal beacons |
+| drand quicknet verifier | Pinned verifier and offline `sccp verify proof` landed in 0.49.0 (`protocol/drand.py`); drand became a network parameter: quicknet on mainnet and testnet, off on devnet |
 | Faucet limit persistence | Limits are in memory |
 | Storage pruning and restore tooling | Not implemented |
 | Light client / SPV proofs | Not implemented |
@@ -2439,9 +2444,10 @@ the engine-marked tests.
 - **python-chess** — board state, move generation, PGN and UCI support.
 - **glicko2** — the Glicko-2 one-period rating update behind the derived Elo view
   (MIT).
-- **drand quicknet** — BLS12-381 randomness beacon, supported as an optional
-  mix-in; the verifier pinned to quicknet's chain key ships in `protocol/drand.py`
-  and is used by `sccp verify proof`.
+- **drand quicknet** — BLS12-381 randomness beacon; a network parameter
+  (`drand_chain`), on for mainnet and testnet. The verifier pinned to quicknet's
+  chain key and genesis time ships in `protocol/drand.py` and is used by both the
+  miner's fetch and `sccp verify proof`.
 
 ### 20.3 Design lineage
 

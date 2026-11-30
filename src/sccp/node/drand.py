@@ -31,10 +31,11 @@ import httpx
 from sccp.errors import DrandUnavailableError
 from sccp.node.models import DrandRound
 from sccp.protocol.beacon import DRAND_SIGNATURE_BYTES
-from sccp.protocol.drand import QUICKNET_VERIFIER
+from sccp.protocol.drand import QUICKNET_CHAIN_HASH, QUICKNET_VERIFIER
 
-DEFAULT_DRAND_URL: Final = "https://api.drand.sh"
-"""quicknet's public HTTP endpoint. ``--drand-url`` overrides it."""
+DEFAULT_DRAND_URL: Final = f"https://api.drand.sh/{QUICKNET_CHAIN_HASH}"
+"""quicknet's public HTTP endpoint: the host *and* the chain hash the pinned key
+belongs to, so one URL names one chain. ``--drand-url`` overrides it."""
 
 
 @dataclass(slots=True)
@@ -43,7 +44,7 @@ class DrandFeed:
 
     network: str
     base_url: str = DEFAULT_DRAND_URL
-    """Either a drand endpoint (``/public/2/{round}`` is appended) or a URL
+    """Either a drand endpoint (``/public/{round}`` is appended) or a URL
     template containing ``{round}``, so a node can point at a peer's
     ``/v1/drand/{round}`` proxy instead of the public API."""
     timeout_seconds: float = 4.0
@@ -119,10 +120,17 @@ class DrandFeed:
         return signature, digest
 
     def url_for(self, round_number: int) -> str:
-        """The URL one round is fetched from, template or public API."""
+        """The URL one round is fetched from, template or public API.
+
+        drand's HTTP API reserves ``/public`` for the beacon itself and puts the
+        round after it: ``{host}/{chain-hash}/public/{round}``, or
+        ``{host}/public/{round}`` when the host serves a single chain. There is no
+        version segment in the path -- ``/public/2/{round}`` answers 404, which is
+        how a boundary that could not fetch its round looked in a deployed stack.
+        """
         if "{round}" in self.base_url:
             return self.base_url.format(round=round_number)
-        return f"{self.base_url}/public/2/{round_number}"
+        return f"{self.base_url}/public/{round_number}"
 
     def _fetch(self, round_number: int) -> object:
         """GET one round, retrying transient failures with a small backoff."""
