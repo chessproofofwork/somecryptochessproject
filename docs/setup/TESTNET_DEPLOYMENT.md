@@ -141,8 +141,10 @@ Early` (the round has not been published yet) or a 404 (the URL is not drand's).
 
 The bootstrap registers the four fixed miners and the three witnesses once, for
 `registration_epochs` (20 testnet epochs: five blocks each at a 30-second target,
-so roughly 50 minutes). The two role seats register when the traffic fleet starts
-them, and re-register only when it starts them again. Nothing renews a fixed
+so roughly 50 minutes). The two role seats are funded by the bootstrap in block 1
+(`--seat-count`) and register themselves when the traffic fleet starts them, from
+their own keys and nonces, so seating them needs no faucet transaction; they
+re-register only when it starts them again. Nothing renews a fixed
 seat's or a witness's registration while it stays up, so a deploy has a finite
 match window: after it the bootstrap registrations have lapsed, `/v1/status`
 reports `witnesses: 0`, and the relay opens no rounds. The node API and the drip

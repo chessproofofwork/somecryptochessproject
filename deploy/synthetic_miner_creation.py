@@ -91,6 +91,19 @@ GRANT_COINS: Final = 100
 MIN_BALANCE_COINS: Final = 20
 """Top an account up when it holds less than this, so it can always register."""
 
+REGISTRATION_FEE: Final = 20 * TESTNET.min_fee
+"""What a seat's registration pays: twenty times the network floor, as dust.
+
+A pool with nothing to settle drains one transaction per block (a proofless
+heartbeat block carries exactly one), and ``Mempool.select_transactions`` breaks
+a fee tie by sender address. The row of equal-fee minimum-fee transactions a
+redeploy creates -- wallet fundings, availability commitments, the drip -- is
+therefore served in address order, and an address near the end of it waits for
+everything ahead of it, one block each. On 2026-11-30 that starved both seats'
+grants for the whole 1 800 s the deploy waits. Twenty times a dust floor still
+costs 0.0002 coins; it just puts the registration at the head of the queue, so
+seating does not depend on how deep the pool happens to be."""
+
 CORES_PER_MINER: Final = 0.5
 """Share of a core one extra miner budgets.
 
@@ -415,14 +428,21 @@ def registration_transaction(
     engine: str,
     bond: int,
     params: NetworkParams = TESTNET,
+    fee: int = REGISTRATION_FEE,
 ) -> Transaction:
-    """Build and sign the registration a miner submits; the node still validates it."""
+    """Build and sign the registration a miner submits; the node still validates it.
+
+    ``fee`` defaults to :data:`REGISTRATION_FEE` rather than the network floor:
+    a seat that queued behind every minimum-fee transaction in the pool would
+    wait one block per transaction ahead of it, and the deploy's seat check has a
+    fixed budget.
+    """
     tx = Transaction(
         network=params.network_id,
         type=TxType.REGISTER,
         sender=miner.address,
         nonce=nonce,
-        fee=params.min_fee,
+        fee=fee,
         payload={
             "public_key": miner.keypair.public_key_hex,
             "endpoint": miner.endpoint,
@@ -949,7 +969,7 @@ class ExtraMinerFleet:
 
     def _register(self, miner: ExtraMiner, *, grant: Grant | None, engine: str) -> None:
         """Fund, then register ``miner`` for the epochs it is about to play."""
-        cost = self.params.min_bond + self.params.min_fee
+        cost = self.params.min_bond + REGISTRATION_FEE
         threshold = max(cost, coins_to_units(MIN_BALANCE_COINS))
         view = account_view(self.client, miner.address)
         balance = _integer(view.get("balance"), "balance", miner.address)

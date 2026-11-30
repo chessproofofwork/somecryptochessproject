@@ -14,8 +14,9 @@ It is a testnet convenience, not a miner and not a consensus shortcut. Every
 block is built with the same :class:`~sccp.miner.block_builder.BlockBuilder` a
 miner uses, submitted through the node's public ``POST /v1/blocks``, and
 validated by the node like any other block. The only special input is the
-published genesis faucet key, which funds the four fixed miners and the three
-clock witnesses.
+published genesis faucet key, which funds the four fixed miners, the three
+clock witnesses and the traffic container's role seats -- the last of which the
+fleet registers itself, so seating needs no faucet transaction at run time.
 
 Usage::
 
@@ -52,6 +53,11 @@ from sccp.node.service import NodeService
 from sccp.protocol.models import Block, Transaction
 from sccp.wallet.service import WalletService
 
+try:  # the tests import this module as ``deploy.bootstrap_testnet_stack``
+    from deploy import synthetic_miner_creation as seats
+except ImportError:  # pragma: no cover - compose runs the file, not the package
+    import synthetic_miner_creation as seats  # type: ignore[no-redef,import-not-found]
+
 BOOTSTRAP_EPOCH: Final = 3
 """The epoch whose roster the relay starts with.
 
@@ -68,6 +74,18 @@ FUNDING: Final = coins_to_units(100)
 
 WITNESS_FUNDING: Final = coins_to_units(5)
 """Coins sent to each clock witness: the 1-coin testnet witness bond plus fees."""
+
+SEAT_FUNDING: Final = coins_to_units(seats.GRANT_COINS)
+"""Coins sent to each traffic role seat, matching a runtime grant.
+
+The slow and GNU Chess seats used to ask the faucet for this at run time, and on
+2026-11-30 neither grant confirmed inside the deploy's 1 800 s: a pool with
+nothing to settle drains one transaction per block, so the faucet's transfers
+queued behind the wallets' fundings and the roster's availability commitments
+until the check gave up. Funding them here is one more transfer in block 1, and
+it removes the faucet from the seating path entirely -- a seat then only has to
+land its own registration, from its own address and nonce.
+"""
 
 DEFAULT_ENGINE_PATH: Final = Path("/usr/games/stockfish")
 """Where Debian's ``stockfish`` package installs the binary in the image."""
@@ -172,6 +190,24 @@ def load_witnesses(directory: Path) -> tuple[BootstrapWitness, ...]:
             )
         )
     return tuple(witnesses)
+
+
+def seat_addresses_for(count: int, directory: Path) -> tuple[str, ...]:
+    """The role seats' addresses, derived from the fleet's published seeds.
+
+    ``synthetic_miner_creation.extra_miner`` is the one place that maps a seat
+    index to a key, and the traffic container builds its keyfiles from it at
+    start-up. Only the address is taken here: the bootstrap funds the seat and
+    the fleet registers it, so the two never share a nonce. ``directory`` is
+    where the fleet would keep the keyfile; it is not created or read.
+    """
+    if count < 0:
+        raise BootstrapError("a seat count cannot be negative")
+    if count > seats.MAX_EXTRA_MINERS:
+        raise BootstrapError(
+            f"{count} role seats were asked for, but the pool defines {seats.MAX_EXTRA_MINERS}"
+        )
+    return tuple(seats.extra_miner(index, directory).address for index in range(count))
 
 
 def load_stack(directory: Path) -> tuple[BootstrapMiner, ...]:
@@ -279,6 +315,7 @@ def _transactions_for(
     faucet: HybridKeypair,
     engine: str,
     witnesses: Sequence[BootstrapWitness] = (),
+    seat_addresses: Sequence[str] = (),
 ) -> list[Transaction]:
     """The deterministic transactions that belong in bootstrap block ``height``."""
     params = service.params
@@ -296,6 +333,13 @@ def _transactions_for(
             tx = wallet().build_transfer(
                 faucet, witness.address, WITNESS_FUNDING, fee=params.min_fee
             )
+            _add(pool, tx)
+            transactions.append(tx)
+        for address in seat_addresses:
+            # The role seats are only funded: the traffic container registers
+            # them from their own keyfiles once it starts, so the bootstrap
+            # neither needs their keys nor may claim their nonce.
+            tx = wallet().build_transfer(faucet, address, SEAT_FUNDING, fee=params.min_fee)
             _add(pool, tx)
             transactions.append(tx)
 
@@ -399,6 +443,7 @@ def build_chain(
     engine: str,
     params: NetworkParams = TESTNET,
     witnesses: Sequence[BootstrapWitness] = (),
+    seat_addresses: Sequence[str] = (),
     drand: DrandFeed | None = None,
 ) -> tuple[NodeService, tuple[Block, ...], dict[str, object]]:
     """Build the bootstrap blocks offline and return the relay config they imply.
@@ -407,6 +452,10 @@ def build_chain(
     that opens them can exist, so ``drand`` is the feed those rounds come from.
     Without one the bootstrap stops at its first boundary with a clear error
     rather than building a chain that no node on that network would accept.
+
+    ``seat_addresses`` are the traffic container's role miners (see
+    :func:`seat_addresses_for`): funding them in block 1 means seating them needs
+    no faucet transaction at run time.
     """
     service = NodeService.open(params)
     faucet = faucet_keypair(params.network_id)
@@ -421,6 +470,7 @@ def build_chain(
             faucet=faucet,
             engine=engine,
             witnesses=witnesses,
+            seat_addresses=seat_addresses,
         )
         if not transactions and height in (1, 2, 3, 5, 6, 10, 11, 15, 16):
             raise BootstrapError(f"bootstrap height {height} produced no transactions")
@@ -566,6 +616,16 @@ def main() -> None:
         help="How long to wait for the node to answer before giving up.",
     )
     parser.add_argument(
+        "--seat-count",
+        type=int,
+        default=seats.MAX_EXTRA_MINERS,
+        help=(
+            "Role seats to fund from the faucet in block 1 (default: every seat the "
+            "pool defines). The traffic container registers them at run time, so "
+            "seating needs no faucet transaction of its own."
+        ),
+    )
+    parser.add_argument(
         "--dry-run",
         action="store_true",
         help="Build the chain in memory and print its summary; publish nothing.",
@@ -588,12 +648,19 @@ def main() -> None:
         raise SystemExit(str(exc)) from exc
     miners = load_stack(arguments.stack)
     witnesses = load_witnesses(arguments.stack)
+    seats_funded = seat_addresses_for(arguments.seat_count, arguments.stack)
     drand = (
         None
         if not arguments.drand_url
         else DrandFeed(network=TESTNET.network_id, base_url=arguments.drand_url)
     )
-    service, blocks, relay = build_chain(miners, engine=engine, witnesses=witnesses, drand=drand)
+    service, blocks, relay = build_chain(
+        miners,
+        engine=engine,
+        witnesses=witnesses,
+        seat_addresses=seats_funded,
+        drand=drand,
+    )
     try:
         print(
             f"built {len(blocks)} bootstrap blocks: height {service.height}, tip {service.tip_hash}"
@@ -605,6 +672,8 @@ def main() -> None:
         print(f"relay epoch {beacon['epoch']} with {len(roster)} roster entries")
         if witnesses:
             print(f"registered {len(witnesses)} clock witnesses")
+        if seats_funded:
+            print(f"funded {len(seats_funded)} traffic seat(s)")
         if arguments.dry_run:
             return
         relay_out = (
