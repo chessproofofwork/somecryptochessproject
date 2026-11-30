@@ -222,6 +222,28 @@ jobs:
       - name: Start or update the proxy
         run: ssh explorer "cd '$DEPLOY_DIR' && docker compose up -d --remove-orphans"
 
+      # The trap the Caddy reload below exists for, one container over.
+      # `docker compose up -d` leaves a running container alone when only a
+      # bind-mounted file changed, and nginx reads its configuration once, at
+      # start or on SIGHUP. The Content-Security-Policy block landed in
+      # nginx.conf in 33ee680; every deploy since uploaded the file and none of
+      # them loaded it, so the origin kept answering with the two headers that
+      # file had before that commit. `watch-site.yml` is what noticed, every
+      # fifteen minutes, as "GET https://app.proofofchess.com/ sends no
+      # Content-Security-Policy" -- a red probe on a site that was up.
+      #
+      # `-t` runs first. A reload of a file nginx refuses is a silent no-op: the
+      # previous configuration keeps serving, which is exactly the failure this
+      # step removes. The restart fallback would not save it either -- a container
+      # that cannot parse its configuration exits -- so a file nginx rejects has
+      # to be a red deploy that names the directive.
+      - name: Load the origin's configuration
+        run: |
+          ssh explorer "cd '$DEPLOY_DIR' \
+            && docker compose exec -T explorer nginx -t \
+            && (docker compose exec -T explorer nginx -s reload \
+                || docker compose restart explorer)"
+
       # `docker compose up -d` does not restart a container whose bind-mounted
       # config changed, and Caddy does not watch the file, so an edited Caddyfile
       # (a changed site block) would sit unused until something restarted the
@@ -265,6 +287,55 @@ jobs:
           printf '%s' "$app" | grep -q 'id="root"'
           printf '%s' "$landing" | grep -q 'Proof of Chess'
           echo "app and landing both answer from the new release"
+
+      # The smoke test above proves the switched trees are the ones published;
+      # this proves the running process is serving the configuration that came
+      # with them. A header in `nginx.conf` and not in the response is invisible
+      # on the page, visible to `watch-site.yml`, and was the state of the site
+      # from 33ee680 until the reload step above existed. `-S` dumps the response
+      # headers, and the nginx image carries no curl, so this reads the origin
+      # with the wget it has -- on stderr, hence 2>&1.
+      - name: Prove the security headers are live
+        run: |
+          set -eu
+          headers() {
+            ssh explorer "cd '$DEPLOY_DIR' && docker compose exec -T explorer \
+              sh -c 'wget -S -O /dev/null $1 2>&1'"
+          }
+          # One message per property: the failing assertion names the header and
+          # where the file that sets it lives.
+          require() {
+            origin="$1"; got="$2"; pattern="$3"; what="$4"
+            if ! printf '%s' "$got" | grep -qi -- "$pattern"; then
+              echo "::error::the $origin origin sends no $what, so the proxy is still running the nginx.conf it started with: rerun this deploy, or 'docker compose exec -T explorer nginx -s reload' on the VM"
+              exit 1
+            fi
+          }
+          # An origin that did not answer is not an origin with a stale policy,
+          # and the two send a reader to different places: this one is the stack,
+          # the one below is the running configuration.
+          reachable() {
+            if ! printf '%s' "$2" | grep -q 'HTTP/'; then
+              echo "::error::the $1 origin did not answer: no HTTP status line in the wget output"
+              exit 1
+            fi
+          }
+
+          app="$(headers http://127.0.0.1:8080/ || true)"
+          landing="$(headers http://127.0.0.1:8081/ || true)"
+          printf '%s\n' "$app" "$landing" \
+            | grep -i 'content-security-policy\|x-frame-options\|referrer-policy' || true
+
+          reachable app "$app"
+          reachable landing "$landing"
+          for origin in app landing; do
+            if [ "$origin" = app ]; then got="$app"; else got="$landing"; fi
+            require "$origin" "$got" '^ *content-security-policy:' 'Content-Security-Policy'
+            require "$origin" "$got" 'frame-ancestors' "policy forbidding framing (frame-ancestors)"
+            require "$origin" "$got" '^ *x-frame-options: *DENY' 'X-Frame-Options: DENY'
+            require "$origin" "$got" '^ *referrer-policy: *no-referrer' 'Referrer-Policy: no-referrer'
+          done
+          echo "both origins send the headers the probe checks"
 
       - name: Keep the last five releases
         run: |

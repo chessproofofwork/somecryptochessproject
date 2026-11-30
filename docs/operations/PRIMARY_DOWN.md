@@ -246,6 +246,12 @@ that matches run; see [`CHAIN_STALLED.md`](CHAIN_STALLED.md).
   [`DATA_LOSS.md`](DATA_LOSS.md).
 - **The certificate expired while the host was down.** Restarting Caddy reissues,
   but the rate limit is real: [`TLS_AND_DNS.md`](TLS_AND_DNS.md).
+- **A page that loads with the wrong headers.** The probe fails on `GET
+  https://app.proofofchess.com/ sends no Content-Security-Policy` while the site
+  serves pages normally. Nothing on this page applies: the deploy uploaded
+  `nginx.conf` and the running nginx never reloaded it, so the fix is
+  `docker compose exec -T explorer nginx -s reload` on the VM —
+  [`../setup/EXPLORER_DEPLOYMENT.md`](../setup/EXPLORER_DEPLOYMENT.md#response-headers).
 
 ## Prevention, in the order it pays off
 

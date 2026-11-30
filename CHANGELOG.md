@@ -60,6 +60,23 @@ network would need an activation height.
   step. The browser wallet still signs public swaps; `pending.ts` labels a
   commitment as a private swap commitment.
 
+### Fixed
+
+- **The explorer deploy never loaded its own `nginx.conf`.** `docker compose up
+  -d` does not restart a container whose bind-mounted configuration changed and
+  the workflow reloaded Caddy but not nginx, so the `Content-Security-Policy`
+  block added to `deploy/explorer/nginx.conf` in 33ee680 was uploaded by every
+  deploy after it and loaded by none: the origin kept answering with the two
+  headers the file had before that commit, and `watch-site.yml` reported `GET
+  https://app.proofofchess.com/ sends no Content-Security-Policy` every fifteen
+  minutes from 2026-11-30 on a site that was otherwise healthy.
+  `deploy-explorer.yml` now reloads the `explorer` service after uploading the
+  file (`nginx -t` first, so an invalid file fails the deploy instead of being
+  silently ignored) and then reads both origins' headers back with `wget -S`, so
+  a stale process fails the deploy rather than the probe. The manual remedy is
+  one command, in `docs/setup/EXPLORER_DEPLOYMENT.md`.
+
+## [0.46.0] - 2026-11-29
 
 The Priority 1 hardening release. It closes the DEX execution gap that
 `BIG_PICTURE.md` §6.2 recorded (a swap had no expiry and block order moved the
