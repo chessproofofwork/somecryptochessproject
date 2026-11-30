@@ -139,9 +139,10 @@ audit and the measurement a long testnet run provides.
 - **Light clients.** `state_root` and `roster_root` are committed, but there is
   no SPV or light-client verifier.
 - **Block and fee policy.** Block capacity, fee market and proof-count limits
-  have not been stress-tested, and `max_games_per_block` is declared, validated
-  and served in `/v1/params` while no consensus check reads it
-  (`BIG_PICTURE.md` §5.4).
+  have not been stress-tested (`CAPACITY.md` records what has been measured).
+  `max_games_per_block` is gone: it was declared, validated and served in
+  `/v1/params` while no consensus check read it, so the payload now rejects it
+  (`PROTOCOL.md` 10.2).
 - **Drand-attested beacons.** Done: `drand_chain` is a network parameter, so a
   drand network's opening block carries the round its own median time past
   derives and the signature is checked against the pinned quicknet key before it

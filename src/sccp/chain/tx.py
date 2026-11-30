@@ -457,7 +457,6 @@ ALLOWED: dict[TxType, frozenset[str]] = {
             "halving_interval",
             "max_supply",
             "min_plies",
-            "max_games_per_block",
             "opening_book",
             "time_control_initial_ms",
             "time_control_increment_ms",
@@ -663,11 +662,6 @@ def _parse_token_registration(
     min_plies = (
         _field_int(payload, "min_plies", minimum=1) if "min_plies" in payload else params.min_plies
     )
-    max_games_per_block = (
-        _field_int(payload, "max_games_per_block", minimum=1)
-        if "max_games_per_block" in payload
-        else 1
-    )
     if "opening_book" in payload:
         opening_book = _field_text(payload, "opening_book")
     elif ticket is not None and openings:
@@ -729,7 +723,6 @@ def _parse_token_registration(
             halving_interval=halving_interval,
             max_supply=max_supply,
             min_plies=min_plies,
-            max_games_per_block=max_games_per_block,
             opening_book=opening_book or params.book_version,
             time_control_initial_ms=initial_ms,
             time_control_increment_ms=increment_ms,

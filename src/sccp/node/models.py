@@ -578,7 +578,6 @@ class TokenView(ProtocolModel):
     halving_interval: int | None = Field(default=None, ge=1)
     max_supply: int | None = Field(default=None, ge=1)
     min_plies: int = Field(ge=1)
-    max_games_per_block: int = Field(ge=1)
     opening_book: str = Field(min_length=1)
     time_control_initial_ms: int = Field(ge=1)
     time_control_increment_ms: int = Field(ge=0)

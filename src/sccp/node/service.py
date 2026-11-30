@@ -849,7 +849,6 @@ class NodeService:
             halving_interval=variant.halving_interval,
             max_supply=variant.max_supply,
             min_plies=variant.min_plies,
-            max_games_per_block=variant.max_games_per_block,
             opening_book=variant.opening_book,
             time_control_initial_ms=variant.time_control_initial_ms,
             time_control_increment_ms=variant.time_control_increment_ms,

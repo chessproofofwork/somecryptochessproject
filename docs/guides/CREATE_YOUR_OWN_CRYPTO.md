@@ -133,7 +133,6 @@ token with a limited supply:
 | `--max-supply` | `21000000` | Lifetime cap, in whole coins. Must be paired with `--halving-interval`. |
 | `--halving-interval` | `210000` | Blocks between subsidy halvings, counted from chain height. |
 | `--min-plies` | `20` | Shorter games do not earn the token. |
-| `--max-games-per-block` | `1` | Games of this token a block may settle, as served by the node. |
 | `--opening` | *(omit)* | Adds a token-specific opening line (up to 40 plies). Repeat for several lines. |
 | `--opening-book` | *(omit)* | Advanced book-version override; see below. |
 | `--time-control` | *(omit)* | Whole-second PGN clock; omit for sudden-death 10+0. |
@@ -263,7 +262,6 @@ sccp dex register-token \
     --max-supply 21000000 \
     --halving-interval 210000 \
     --min-plies 20 \
-    --max-games-per-block 1 \
     --time-control 600+0 \
     --node "$NODE"
 ```
@@ -320,7 +318,6 @@ sccp --json dex register-token \
     --max-supply 21000000 \
     --halving-interval 210000 \
     --min-plies 20 \
-    --max-games-per-block 1 \
     --time-control 600+0 \
     --node "$NODE" \
     | tee "$HOME/.sccp/token-0042-registration.json"

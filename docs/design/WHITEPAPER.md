@@ -1379,7 +1379,7 @@ token id identifies which one a balance or pool means. The token's games settle
 as proofs of that variant, and a block pays its `subsidy` (halved on its own
 `halving_interval`, capped by `max_supply * 10^decimals` base units) at most once
 per block. The payload fixes `ruleset`, `decimals`, `initial_supply`, `min_plies`,
-`max_games_per_block`, an optional pinned `start_fen`, `opening_book`, its
+an optional pinned `start_fen`, `opening_book`, its
 optional SAN `openings`, the initial/increment/delay clock and any later
 `time_control_periods`; an omitted `opening_book` is `token-<ticket>` when the
 token declares its own lines, `none` when it pins a start without lines, and

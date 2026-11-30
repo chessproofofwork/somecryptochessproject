@@ -256,7 +256,6 @@ class VariantParams(BaseModel):
     halving_interval: int | None = Field(default=None, ge=1)
     max_supply: int | None = Field(default=None, ge=1)
     min_plies: int = Field(ge=1)
-    max_games_per_block: int = Field(default=1, ge=1)
     opening_book: str = Field(default="v1", min_length=1, max_length=64)
     """Opening-book version the relay plays this variant's games from.
 
@@ -444,7 +443,6 @@ def c960_token(*, min_plies: int = 20) -> VariantParams:
         halving_interval=210_000,
         max_supply=21_000_000,
         min_plies=min_plies,
-        max_games_per_block=1,
         opening_book="none",
     )
 
@@ -634,7 +632,6 @@ class NetworkParams(BaseModel):
             halving_interval=self.halving_interval,
             max_supply=self.max_supply,
             min_plies=self.min_plies,
-            max_games_per_block=1,
             opening_book=self.book_version,
             time_control_initial_ms=(
                 supplied_standard.time_control_initial_ms
@@ -716,7 +713,7 @@ TESTNET: Final = NetworkParams(
     max_block_bytes=1_048_576,
     max_pgn_bytes=262_144,
     max_tx_bytes=131_072,
-    genesis_hash="68f4671eb55aa1571e0e6861d946d7d6d523a06e2772851d34f3ca6540f60543",
+    genesis_hash="036a54aa8be2584b72b5029df147d9e8c9f44d5460b566c6d0623c22ccaf0cd3",
 )
 
 MAINNET: Final = NetworkParams(
@@ -756,7 +753,7 @@ MAINNET: Final = NetworkParams(
     max_block_bytes=1_048_576,
     max_pgn_bytes=262_144,
     max_tx_bytes=131_072,
-    genesis_hash="e7949a3123a042ffcd683bfa6cd8beab0507b51f99b882a4dc7fe0646bf5d628",
+    genesis_hash="c65006f644c8b9b4e7e38df39205643c37f33b55b1f774f6ba0dbbf970eab8bf",
 )
 
 DEVNET: Final = NetworkParams.model_validate(
@@ -786,7 +783,7 @@ DEVNET: Final = NetworkParams.model_validate(
         "drand_period_seconds": None,
         "drand_round_offset": None,
         "genesis_timestamp": 1_700_000_000,
-        "genesis_hash": "e10f1b50e67163e25b9ab1afcae03c90731117f693c4a71c9c7aaef59758a496",
+        "genesis_hash": "b39bc641b57d5d5cb6a088f7b45d6a048592943aaf438327168cd11e2767fded",
     }
 )
 """In-process network for tests and CI: mock engines, zero seal difficulty."""

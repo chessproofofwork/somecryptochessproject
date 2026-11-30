@@ -404,6 +404,34 @@ def test_register_token_adds_a_variant_and_credits_its_initial_supply(
     assert _reason(again, ledger) is TxFailure.TYPE
 
 
+def test_a_token_registration_cannot_carry_max_games_per_block(
+    ledger: State, protocol_accounts: Mapping[str, Any]
+) -> None:
+    """The removed field is a schema error, not a key that is quietly ignored.
+
+    Nothing read it: a block's proof count is ``k``, not a token field. A
+    declared-but-ignored limit is worse than none, because it reads like a
+    promise, so the payload no longer accepts it at all -- an old client's
+    transaction fails loudly instead of registering a token whose limit does
+    nothing.
+    """
+    alice = protocol_accounts["alice"]
+    wallet = _wallet(ledger)
+    tx = wallet.build_register_token(
+        alice.keypair,
+        name="dragonchess",
+        ruleset="standard",
+        symbol="DRG",
+        display_name="Dragon Chess",
+        subsidy=50 * COINS,
+        min_plies=4,
+    )
+    stale = _resigned(
+        tx.model_copy(update={"payload": {**tx.payload, "max_games_per_block": 1}}), alice
+    )
+    assert _reason(stale, ledger) is TxFailure.SCHEMA
+
+
 def test_a_token_registration_can_certify_a_middle_game_prefix(
     ledger: State,
     protocol_accounts: Mapping[str, Any],

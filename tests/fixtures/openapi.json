@@ -3197,10 +3197,6 @@
             "minimum": 0.0,
             "type": "integer"
           },
-          "max_games_per_block": {
-            "minimum": 1.0,
-            "type": "integer"
-          },
           "max_supply": {
             "anyOf": [
               {
@@ -3342,7 +3338,6 @@
           "subsidy",
           "initial_supply",
           "min_plies",
-          "max_games_per_block",
           "opening_book",
           "time_control_initial_ms",
           "time_control_increment_ms",
