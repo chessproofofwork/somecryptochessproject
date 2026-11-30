@@ -113,6 +113,15 @@ class BeaconError(ProtocolError):
     """A beacon, commitment or reveal set is malformed or fails verification."""
 
 
+class DrandUnavailableError(SccpError, RuntimeError):
+    """The bundled BLS12-381 backend is missing, so drand cannot be checked.
+
+    Deliberately not a :class:`BeaconError`: an absent ``py_ecc`` is an
+    installation fault, and reporting a valid signature as invalid would
+    misattribute a broken install to the beacon being verified.
+    """
+
+
 class PairingError(ProtocolError):
     """A matchup cannot be recomputed from the roster and beacon."""
 

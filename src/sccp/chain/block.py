@@ -22,6 +22,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
+from functools import lru_cache
 from typing import Final, NoReturn
 
 from sccp.chain.difficulty import (
@@ -59,7 +60,13 @@ from sccp.errors import (
     TimeoutClaimError,
     TxValidationError,
 )
-from sccp.protocol.beacon import MTP_WINDOW, compute_beacon, median_time_past
+from sccp.protocol.beacon import (
+    MTP_WINDOW,
+    compute_beacon,
+    derive_drand_round,
+    median_time_past,
+)
+from sccp.protocol.drand import QUICKNET_VERIFIER
 from sccp.protocol.models import (
     Beacon,
     BeaconReveal,
@@ -92,6 +99,7 @@ class BlockFailure(StrEnum):
     TIMESTAMP = "timestamp"
     EPOCH = "epoch"
     BEACON = "beacon"
+    DRAND = "drand"
     DIFFICULTY = "difficulty"
     SEAL = "seal"
     SIZE = "size"
@@ -107,8 +115,15 @@ def _fail(reason: BlockFailure, message: str) -> NoReturn:
 
 
 def header_payload(header: BlockHeader) -> dict[str, object]:
-    """The exact mapping a header hash commits to."""
-    return {
+    """The exact mapping a header hash commits to.
+
+    The drand attestation is present in the preimage only when the header
+    carries one, i.e. on the opening block of an epoch on a drand network.
+    Everywhere else the two keys are omitted rather than null, so a header
+    without an attestation encodes exactly as it did before drand became a
+    network parameter and existing histories keep their hashes.
+    """
+    payload: dict[str, object] = {
         "version": header.version,
         "network": header.network,
         "height": header.height,
@@ -124,6 +139,10 @@ def header_payload(header: BlockHeader) -> dict[str, object]:
         "seal_nonce": header.seal_nonce,
         "miner": header.miner,
     }
+    if header.drand_signature is not None:
+        payload["drand_round"] = header.drand_round
+        payload["drand_signature"] = header.drand_signature
+    return payload
 
 
 def block_hash(header: BlockHeader) -> str:
@@ -328,11 +347,17 @@ def epoch_beacon(
     state: State,
     epoch: int,
     parent_hash: str,
+    *,
+    drand_round: int | None = None,
+    drand_signature: str | None = None,
 ) -> Beacon | None:
     """``B_e`` from the reveals recorded for ``epoch`` and the hash at ``H_e``.
 
     ``state`` must be the state at ``H_e`` (the parent of the epoch's first
     block). Epochs before :func:`first_matchable_epoch` have no beacon at all.
+    ``drand_round``/``drand_signature`` are the attestation the opening block
+    carries; on a drand network they are mandatory and :func:`connect_block`
+    checks them before this function mixes them in.
     """
     if epoch < first_matchable_epoch(params):
         return None
@@ -348,7 +373,96 @@ def epoch_beacon(
         epoch=epoch,
         block_hash=parent_hash,
         reveals=entries,
+        drand_round=drand_round,
+        drand_signature=drand_signature,
     )
+
+
+def expected_drand_round(params: NetworkParams, parent_state: State) -> int | None:
+    """The pinned round an epoch's opening block must attest to, if any.
+
+    The round is derived from the median time past over the parent's last
+    :data:`~sccp.protocol.beacon.MTP_WINDOW` timestamps, so every node computes
+    the same round from the same history with no clock of its own. It is always
+    a *past* round: the boundary cannot be sealed before its parent exists, and
+    the parent's median is older than the parent. A quicknet outage therefore
+    delays a boundary; it can never make the attestation unavailable while the
+    block that needs it is still being built.
+    """
+    if not params.drand_required or not parent_state.timestamps:
+        return None
+    period = params.drand_period_seconds
+    offset = params.drand_round_offset
+    assert period is not None and offset is not None  # NetworkParams validates the pair
+    return derive_drand_round(
+        median_time_past(parent_state.timestamps[-MTP_WINDOW:]),
+        period_seconds=period,
+        offset=offset,
+    )
+
+
+@lru_cache(maxsize=64)
+def _quicknet_signature(round_number: int, signature: str) -> bool:
+    """The pinned verifier, memoised: replays and reorgs re-check the same rounds."""
+    return QUICKNET_VERIFIER(round_number, signature)
+
+
+def drand_signature_valid(chain: str, round_number: int, signature: str) -> bool:
+    """Whether ``signature`` is the pinned drand signature for ``round_number``.
+
+    Only chains with a bundled verifier are accepted; :class:`NetworkParams`
+    refuses any other value, so the ``False`` here is unreachable defence.
+    """
+    if chain != "quicknet":
+        return False
+    return _quicknet_signature(round_number, signature)
+
+
+def _check_drand(params: NetworkParams, header: BlockHeader, parent_state: State) -> None:
+    """Enforce the network's drand rule on the block that opens an epoch.
+
+    The switch is the parameter, in both directions: a drand network's beacon
+    without an attestation is invalid, and an attestation on a beacon-only
+    network is equally invalid. Letting one epoch opt out would be a free bit
+    for the colluding roster that controls the reveal nonces, which is the
+    whole reason the beacon is mixed with drand in the first place.
+    """
+    if not params.drand_required:
+        if header.drand_round is not None or header.drand_signature is not None:
+            _fail(
+                BlockFailure.DRAND,
+                f"drand is not a consensus input on {params.network_id}, "
+                "but the opening block carries an attestation",
+            )
+        return
+    expected = expected_drand_round(params, parent_state)
+    if header.drand_round is None or header.drand_signature is None:
+        _fail(
+            BlockFailure.DRAND,
+            "this network's epoch beacon requires a drand round and signature",
+        )
+    if expected is not None and header.drand_round != expected:
+        _fail(
+            BlockFailure.DRAND,
+            f"drand round is {header.drand_round}, the parent history derives {expected}",
+        )
+    if not drand_signature_valid(
+        params.drand_chain or "", header.drand_round, header.drand_signature
+    ):
+        _fail(
+            BlockFailure.DRAND,
+            f"drand signature does not verify for round {header.drand_round} "
+            f"against the pinned {params.drand_chain} key",
+        )
+
+
+def _reject_drand(header: BlockHeader) -> None:
+    """No attestation outside the block that opens a beacon-carrying epoch."""
+    if header.drand_round is not None or header.drand_signature is not None:
+        _fail(
+            BlockFailure.DRAND,
+            "only the block that opens an epoch may carry a drand attestation",
+        )
 
 
 def _check_header_shape(
@@ -837,9 +951,26 @@ def connect_block(
     work = parent_state.copy()
     record: EpochRecord | None
     if header.height % params.epoch_length == 0:
-        beacon = epoch_beacon(params, parent_state, header.epoch, parent_hash)
+        if header.epoch < first_matchable_epoch(params):
+            # No beacon exists yet, so there is nothing for drand to attest to.
+            _reject_drand(header)
+            beacon = None
+        else:
+            # The attestation is checked before it is mixed in: a wrong round
+            # or a signature from the wrong key is a different failure than a
+            # beacon hash that does not match, and the reason should say which.
+            _check_drand(params, header, parent_state)
+            beacon = epoch_beacon(
+                params,
+                parent_state,
+                header.epoch,
+                parent_hash,
+                drand_round=header.drand_round,
+                drand_signature=header.drand_signature,
+            )
         record = work.open_epoch(header.epoch, beacon=beacon, height=header.height)
     else:
+        _reject_drand(header)
         record = work.epochs.get(header.epoch)
         if record is None:
             _fail(BlockFailure.EPOCH, f"epoch {header.epoch} was never opened")
@@ -884,10 +1015,11 @@ def connect_block(
     for asset, amount in rewards.items():
         work.credit_asset_coinbase(header.miner, asset, amount, header.height)
 
-    if header.state_root != work.state_root():
+    root = work.state_root()
+    if header.state_root != root:
         _fail(
             BlockFailure.STATE_ROOT,
-            f"header state root is {header.state_root}, the block applies to {work.state_root()}",
+            f"header state root is {header.state_root}, the block applies to {root}",
         )
 
     parent_difficulty = parent_state.difficulty
@@ -916,7 +1048,9 @@ __all__ = [
     "bootstrap_end_height",
     "check_proof",
     "connect_block",
+    "drand_signature_valid",
     "epoch_beacon",
+    "expected_drand_round",
     "header_payload",
     "merkle_root_of",
     "minted_subsidy",

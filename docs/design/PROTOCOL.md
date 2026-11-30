@@ -306,6 +306,16 @@ contributes 64 bytes (32-byte commitment + 32-byte nonce); entries are sorted as
 byte strings, so reveal order never affects the result. `u64(x)` is 8-byte
 big-endian.
 
+Whether drand is mixed in is a **network parameter**, not a per-beacon choice.
+`drand_chain` is set in the network's parameters (quicknet for mainnet; testnet
+too, to rehearse the path) and then every epoch beacon on that network carries
+the attestation. `drand_used` on a beacon is derived from that rule and is
+consensus-checked in both directions, so no epoch can opt out: the roster that
+controls the reveal nonces could otherwise pick, per epoch, whichever of the two
+valid beacons pairs it with a colluding account -- a free bit, which is exactly
+what drand is there to remove. A network with `drand_chain = None` (devnet)
+derives the plain digest and refuses any beacon that carries an attestation.
+
 Validation:
 
 1. `network` is the verifier's network and `epoch` is the epoch being checked.
@@ -316,21 +326,39 @@ Validation:
 3. Availability with no reveal is **not** a beacon error: the miner is omitted
    from the epoch roster and the withholding is public, so the chain or relay can
    record it.
-4. `drand_used = 1` requires both `drand_round` and a 48-byte (96 hex chars)
-   `drand_signature`, plus a pinned verifier that accepts `(round, signature)`.
-   A flag with no signature, a signature with the flag clear, or a missing
-   verifier is invalid. `drand_used = 0` is always valid and needs no verifier.
+4. On a drand network the opening block of every epoch that has a beacon must
+   carry `drand_round` and a 48-byte (96 hex chars) `drand_signature`, the round
+   must be the one derived below, and a verifier pinned to `drand_chain` must
+   accept `(round, signature)`. No other block may carry either field, and no
+   block on a network without `drand_chain` may carry them. A beacon whose
+   `drand_used` disagrees with the rule is invalid, as is one whose fields are
+   half-set.
 5. The round is deterministic:
    `round(e) = mtp(H_e) // drand_period_seconds + drand_round_offset`, where
    `mtp` is the median of the last 11 block timestamps ending at `H_e` (lower
    median for an even count). quicknet uses 3 s and offset 1.
 6. Recompute `B_e` and compare it with the declared `hash`.
 
-drand quicknet signs with BLS12-381. The reference implementation injects a
-`DrandVerifier` rather than pulling in a second crypto stack. A verifier pinned
-to the quicknet chain key is not bundled yet, so a caller must supply one;
-without it, `drand_used = 1` is rejected instead of accepted blindly. Pinning
-the verifier is tracked in the implementation plan.
+drand quicknet signs with BLS12-381. The reference implementation ships a
+verifier pinned to quicknet's chain hash and 96-byte G2 public key
+(`protocol/drand.py`); it checks
+`e(signature, G2) = e(H(SHA256(u64(round))), pk)` with the `..._SSWU_RO_NUL_`
+hash-to-curve tag. `sccp verify proof` always supplies that verifier, so a
+beacon with an attestation is verifiable offline. A beacon attested by any other
+drand chain fails closed: one key is pinned, not a key server.
+
+The attestation travels in the header of the block that opens the epoch
+(§12), not in the beacon object, because it has to be committed by `prev_hash`:
+`B_e` is mixed with the signature, so the header that declares `beacon_hash`
+must also declare which signature produced it. The miner that assembles that
+block fetches the round from a drand endpoint (`--drand-url`), retries on
+failure, and never falls back to a drand-less beacon; a node serves a verified
+round at `GET /v1/drand/{round}` for miners with no egress. Because the round is
+derived from median time past it is always in the past, so an outage delays the
+epoch boundary rather than making the attestation impossible. Testnet at
+`seal_bits = 0` rehearses the fetch, the carry and the consensus check, not the
+anti-grinding property, which needs seal work to matter.
+
 
 ## 7. Pairing
 
@@ -765,8 +793,10 @@ why that is not a consensus question.
 
 `availability`, `quotas`, `drand_round` and the seen sets are optional. The
 opening book is loaded from the installed package unless `--book` names an
-override. drand needs a callable verifier, so a `drand_used = 1` beacon fails
-offline verification unless the caller supplies a pinned verifier.
+override. `sccp verify proof` supplies the pinned quicknet verifier (section 6),
+so a `drand_used = 1` beacon is checked offline against that chain key; a
+library caller that builds a `ProofContext` itself passes `drand_verifier`
+explicitly, and without one the beacon is rejected instead of accepted blindly.
 
 ### 9.2 Why quality is not arbitrated on chain
 
@@ -898,7 +928,7 @@ the one scheme, not a second way to spend.
 | --- | --- | --- |
 | `transfer` | `to`, `amount`, `public_key`\* | moves `amount` from `from` to `to`; `to != from`, `amount >= 1` |
 | `register` | `public_key`, `endpoint`, `engine`, `bond`, `variant`? | locks `bond >= min_bond`, stores key/endpoint/engine and the chosen variant (`standard` when omitted), sets `registered_until_epoch = epoch + registration_epochs`; refused while banned, and a miner already registered for a different variant must unregister first |
-| `register_token` | `ticket`, `display_name`, `symbol`, `ruleset`, `start_fen`?, `openings`?, `subsidy`, `initial_supply`?, `decimals`?, `halving_interval`?, `max_supply`?, `min_plies`?, `max_games_per_block`?, `opening_book`?, `time_control_initial_ms`?, `time_control_increment_ms`?, `time_control_delay_ms`?, `time_control_first_moves`?, `time_control_periods`?, `public_key`* | adds an immutable variant token; `ticket` must be 16 lowercase hex characters (or a four-digit short form) and unused, and is the token's unique registration serial, deriving the internal `variant = "token-<ticket>"`; `display_name` is the user-chosen name and `symbol` is the printable ticker, both are display metadata and need not be unique; `ruleset` must name a shipped ruleset, `subsidy >= 1`, and the derived `H("sccp/v1/asset", {kind: "registered-token", ticket, decimals, ruleset})` must be unused; an optional `start_fen` pins a legal canonical start position for every game and overrides a beacon-selected ruleset start such as Chess960; `openings` are canonicalised to SAN for that ruleset from `start_fen` (1–40 plies per line); an omitted `opening_book` is `token-<ticket>` when the token declares openings, `none` when it pins a start without lines, and otherwise the network's `book_version`; credits `initial_supply` base units to the sender and counts them as minted; `max_supply` is whole coins and is set together with `halving_interval`; clock values are whole seconds expressed in milliseconds and use an increment or a delay, not both, with `time_control_periods` giving FIDE-style later periods. Legacy name-based payloads (`variant` with `symbol` and `display_name`) remain accepted for pre-ticket chains. |
+| `register_token` | `ticket`, `display_name`, `symbol`, `ruleset`, `start_fen`?, `openings`?, `subsidy`, `initial_supply`?, `decimals`?, `halving_interval`?, `max_supply`?, `min_plies`?, `opening_book`?, `time_control_initial_ms`?, `time_control_increment_ms`?, `time_control_delay_ms`?, `time_control_first_moves`?, `time_control_periods`?, `public_key`* | adds an immutable variant token; `ticket` must be 16 lowercase hex characters (or a four-digit short form) and unused, and is the token's unique registration serial, deriving the internal `variant = "token-<ticket>"`; `display_name` is the user-chosen name and `symbol` is the printable ticker, both are display metadata and need not be unique; `ruleset` must name a shipped ruleset, `subsidy >= 1`, and the derived `H("sccp/v1/asset", {kind: "registered-token", ticket, decimals, ruleset})` must be unused; an optional `start_fen` pins a legal canonical start position for every game and overrides a beacon-selected ruleset start such as Chess960; `openings` are canonicalised to SAN for that ruleset from `start_fen` (1–40 plies per line); an omitted `opening_book` is `token-<ticket>` when the token declares openings, `none` when it pins a start without lines, and otherwise the network's `book_version`; credits `initial_supply` base units to the sender and counts them as minted; `max_supply` is whole coins and is set together with `halving_interval`; clock values are whole seconds expressed in milliseconds and use an increment or a delay, not both, with `time_control_periods` giving FIDE-style later periods. Legacy name-based payloads (`variant` with `symbol` and `display_name`) remain accepted for pre-ticket chains. |
 | `register_witness` | `public_key`, `endpoint`, `bond` | locks `bond >= clock_witness_bond` and registers a clock witness for `registration_epochs` |
 | `update_registration` | `endpoint`, `engine`, `extend_epochs`, `bond`, `public_key`\* | must change at least one of those; optionally tops up the bond |
 | `unregister` | `public_key`\* | clears registration and starts `unbond_delay` at `height + unbond_delay` |
@@ -919,6 +949,14 @@ the one scheme, not a second way to spend.
 
 \* optional: only needed for an account whose public key the chain does not
 already know (10.1).
+
+The `register_token` payload does not accept `max_games_per_block`. Nothing read
+it -- how much of a token reaches a block is the scheduled `k`, and the roster
+decides how many proofs exist -- so a limit that was declared, validated and
+served while no consensus check consulted it was removed rather than published
+as a promise. A payload that still carries the key fails as an unknown field
+instead of being quietly dropped.
+
 
 A registered token's identity is its asset id, not its display name or ticker.
 The ticket is a unique registration serial: it selects the internal variant name
@@ -1293,11 +1331,15 @@ sorted list of win proofs. The header commits, in wire order, to:
 | `timestamp` | strictly greater than the median of the last 11 timestamps, at most 2 h ahead of the verifier |
 | `epoch` | `height // epoch_length` |
 | `beacon_hash` | the epoch's `B_e` (0 before the first matchable epoch) |
+| `drand_round`, `drand_signature` | present only on the block that opens an epoch with a beacon on a drand network: the derived round and its 48-byte signature (section 6) |
 | `wins_required`, `seal_bits` | exactly the values the retarget schedule yields |
 | `seal_nonce` | the value the miner ground for the seal |
 | `miner` | the coinbase payee and the required winner of every proof |
 
-`block_hash = H("sccp/v1/header", header)`. `merkle_root` is the merkle root of
+`block_hash = H("sccp/v1/header", header)`. The two drand keys enter the hashed
+mapping only when they are present, never as nulls, so a header without an
+attestation hashes exactly as it did before drand became a network parameter.
+`merkle_root` is the merkle root of
 the ordered list `[coinbase_txid, txid..., proof_id...]` — *given* order, no
 sorting, leaves `sha256(0x00 || str(index) || 0x00 || canonical_json(item))`, an
 odd node promoted unchanged, and the 32-zero-byte hash for an empty body. Genesis
@@ -1557,6 +1599,7 @@ an orphan block on `POST /v1/blocks` → 202.
 | POST | `/v1/orders/{order_id}/cancels` | `OrderCancelled`: withdraw an untaken order with the maker's signature (`removed` says whether this node still held it) |
 | GET | `/v1/epochs/{epoch}` | `EpochView`: beacon, roster, availability, quotas, matchable flag |
 | GET | `/v1/epochs/{epoch}/beacon` | `Beacon` (404 when the chain has none) |
+| GET | `/v1/drand/{round}` | `DrandRound`: a quicknet round this node verified, proxied for miners with no egress (404 without a feed) |
 | GET | `/v1/difficulty` | `DifficultyView`: network, current `wins_required`/`seal_bits` and retarget history |
 | GET | `/v1/ratings` | `RatingsView`: derived Glicko-2 rating per miner, strongest first (`?limit=`, default 100), each row naming the miner's registered variant, plus the fixed-bucket distribution |
 | GET | `/v1/ratings/{address}` | `MinerRatingDetail`: rating, deviation, volatility, record, rank, registered variant and one history point per epoch (the 1500 prior when the seat has no settled game) |

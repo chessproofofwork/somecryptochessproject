@@ -501,7 +501,8 @@ def context_from_document(  # noqa: C901  complexity 26
          "seen_proof_ids": [...]}
 
     drand verification needs a callable, so it cannot come from JSON; pass
-    ``drand_verifier`` when the beacon uses drand.
+    ``drand_verifier`` when the beacon uses drand. ``sccp verify proof`` passes
+    :data:`sccp.protocol.drand.QUICKNET_VERIFIER`, the only chain this build pins.
     """
     if not isinstance(document, Mapping):
         _context_error("document must be a JSON object")

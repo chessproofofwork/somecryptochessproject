@@ -98,10 +98,7 @@ def _print_token_summary(token: Mapping[str, object], notes: Sequence[TokenNote]
     )
     typer.echo(f"max supply:   {max_display}")
     typer.echo(f"halving:      {halving if halving is not None else 'none'}")
-    typer.echo(
-        f"limits:       {_document_int(token, 'min_plies')} min plies, "
-        f"{_document_int(token, 'max_games_per_block')} games/block"
-    )
+    typer.echo(f"limits:       {_document_int(token, 'min_plies')} min plies")
     typer.echo(f"book:         {_document_text(token, 'opening_book')}")
     typer.echo(f"clock:        {_token_time_control(token)}")
     openings = token.get("openings")

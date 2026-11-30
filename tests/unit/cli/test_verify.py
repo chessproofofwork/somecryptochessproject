@@ -3,11 +3,71 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
+import pytest
+
 from sccp.cli import app
+from sccp.protocol.beacon import compute_beacon
 
 from ._helpers import _devnet_resignation_proof, _proof_files, runner
+
+# quicknet round 1, as published by https://api.drand.sh/<chain>/public/1.
+DRAND_ROUND = 1
+DRAND_SIGNATURE = (
+    "b55e7cb2d5c613ee0b2e28d6750aabbb78c39dcc96bd9d38c2c2e12198df9557"
+    "1de8e8e402a0cc48871c7089a2b3af4b"
+)
+
+
+def _write_context(
+    path: Path, *, expected_round: int = DRAND_ROUND, **beacon_updates: object
+) -> None:
+    """Rewrite the context's beacon and pin the expected drand round."""
+    context = json.loads(path.read_text(encoding="utf-8"))
+    context["drand_round"] = expected_round
+    context["beacon"].update(beacon_updates)
+    path.write_text(json.dumps(context), encoding="utf-8")
+
+
+@pytest.fixture()
+def drand_match(
+    signed_match_builder,
+    protocol_params,
+    protocol_accounts,
+    protocol_book,
+    protocol_beacon,
+    protocol_availability,
+    protocol_roster,
+    protocol_public_keys,
+):
+    """A signed match whose beacon carries a real quicknet signature.
+
+    Every derived artifact -- pairing, opening, certificate, proof -- is rebuilt
+    from the mixed beacon, exactly as a chain that used drand would produce it.
+    """
+    beacon = compute_beacon(
+        network=protocol_beacon.network,
+        epoch=protocol_beacon.epoch,
+        block_hash=protocol_beacon.block_hash,
+        reveals=protocol_beacon.reveals,
+        drand_round=DRAND_ROUND,
+        drand_signature=DRAND_SIGNATURE,
+    )
+    match = signed_match_builder(
+        params=protocol_params,
+        certificate_accounts=protocol_accounts,
+        book=protocol_book,
+        beacon=beacon,
+        roster=protocol_roster,
+        public_keys=protocol_public_keys,
+        availability={
+            availability.miner: availability.commitment
+            for availability in protocol_availability.values()
+        },
+    )
+    return replace(match, availability=protocol_availability)
 
 
 def test_help_lists_verify_commands() -> None:
@@ -111,3 +171,73 @@ def test_verify_proof_cli_rejects_bad_json(tmp_path: Path) -> None:
     )
     assert result.exit_code == 1
     assert "not valid JSON" in result.stderr
+
+
+def test_verify_proof_cli_accepts_a_drand_attested_beacon(drand_match, tmp_path: Path) -> None:
+    document = _devnet_resignation_proof(drand_match)
+    paths = _proof_files(drand_match, tmp_path, document)
+    _write_context(paths["context"])
+
+    result = runner.invoke(
+        app,
+        [
+            "--json",
+            "verify",
+            "proof",
+            str(paths["proof"]),
+            "--context",
+            str(paths["context"]),
+            "--book",
+            str(paths["book"]),
+            "--network",
+            "devnet",
+        ],
+    )
+    assert result.exit_code == 0, result.output + result.stderr
+    assert json.loads(result.stdout)["proof_id"] == document["proof_id"]
+
+
+def test_verify_proof_cli_rejects_a_bad_drand_signature(drand_match, tmp_path: Path) -> None:
+    document = _devnet_resignation_proof(drand_match)
+    paths = _proof_files(drand_match, tmp_path, document)
+    _write_context(paths["context"], drand_signature="00" * 48)
+
+    result = runner.invoke(
+        app,
+        [
+            "verify",
+            "proof",
+            str(paths["proof"]),
+            "--context",
+            str(paths["context"]),
+            "--book",
+            str(paths["book"]),
+            "--network",
+            "devnet",
+        ],
+    )
+    assert result.exit_code == 1
+    assert "drand signature does not verify" in result.stderr
+
+
+def test_verify_proof_cli_enforces_the_expected_drand_round(drand_match, tmp_path: Path) -> None:
+    document = _devnet_resignation_proof(drand_match)
+    paths = _proof_files(drand_match, tmp_path, document)
+    _write_context(paths["context"], expected_round=DRAND_ROUND + 1)
+
+    result = runner.invoke(
+        app,
+        [
+            "verify",
+            "proof",
+            str(paths["proof"]),
+            "--context",
+            str(paths["context"]),
+            "--book",
+            str(paths["book"]),
+            "--network",
+            "devnet",
+        ],
+    )
+    assert result.exit_code == 1
+    assert f"drand round is {DRAND_ROUND}" in result.stderr

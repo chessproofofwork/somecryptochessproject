@@ -256,7 +256,6 @@ class VariantParams(BaseModel):
     halving_interval: int | None = Field(default=None, ge=1)
     max_supply: int | None = Field(default=None, ge=1)
     min_plies: int = Field(ge=1)
-    max_games_per_block: int = Field(default=1, ge=1)
     opening_book: str = Field(default="v1", min_length=1, max_length=64)
     """Opening-book version the relay plays this variant's games from.
 
@@ -444,7 +443,6 @@ def c960_token(*, min_plies: int = 20) -> VariantParams:
         halving_interval=210_000,
         max_supply=21_000_000,
         min_plies=min_plies,
-        max_games_per_block=1,
         opening_book="none",
     )
 
@@ -522,8 +520,12 @@ class NetworkParams(BaseModel):
     # networks and for tests of the built-in path.
     variants: tuple[VariantParams, ...] = ()
 
-    # Beacon
-    beacon_grace_blocks: int = Field(ge=0)
+    # Beacon. ``drand_chain`` is a network-wide switch, never a per-epoch
+    # choice: when it is set every epoch beacon must carry the pinned
+    # signature for the derived round, and when it is unset no beacon may.
+    # A per-beacon flag would let the miner of the epoch's opening block pick
+    # whichever of the two valid beacons pairs it with a colluding account,
+    # which is exactly the grinding drand exists to prevent (PROTOCOL.md 6).
     drand_chain: str | None = None
     drand_period_seconds: int | None = Field(default=None, ge=1)
     drand_round_offset: int | None = None
@@ -538,6 +540,15 @@ class NetworkParams(BaseModel):
     mempool_ttl_blocks: int = Field(default=64, ge=1)
     snapshot_interval: int = Field(default=100, ge=1)
     reorg_depth: int = Field(default=10, ge=1)
+
+    @property
+    def drand_required(self) -> bool:
+        """Whether every epoch beacon on this network must carry a drand signature.
+
+        The rule is a parameter, not a per-beacon decision, so no epoch can opt
+        out of the beacon it would have got (see the field comment above).
+        """
+        return self.drand_chain is not None
 
     @property
     def max_money(self) -> int | None:
@@ -584,6 +595,11 @@ class NetworkParams(BaseModel):
             raise ConfigError("drand timing constants require drand_chain")
         if self.drand_chain is not None and any(field is None for field in drand_fields):
             raise ConfigError("drand_chain requires drand_period_seconds and drand_round_offset")
+        if self.drand_chain is not None and self.drand_chain != "quicknet":
+            raise ConfigError(
+                f"drand_chain {self.drand_chain!r} has no pinned verifier: only 'quicknet' "
+                "is bundled, and an unpinned chain cannot be checked offline"
+            )
 
         max_money = self.max_money
         if max_money is not None:
@@ -616,7 +632,6 @@ class NetworkParams(BaseModel):
             halving_interval=self.halving_interval,
             max_supply=self.max_supply,
             min_plies=self.min_plies,
-            max_games_per_block=1,
             opening_book=self.book_version,
             time_control_initial_ms=(
                 supplied_standard.time_control_initial_ms
@@ -686,11 +701,19 @@ TESTNET: Final = NetworkParams(
     max_plies=300,
     nodes_per_move=50_000,
     book_version="dev-1",
-    beacon_grace_blocks=4,
+    # Testnet runs drand for one reason: to rehearse mainnet's mandatory path
+    # before mainnet exists. Blocks are 30 s and the round derives from median
+    # time past, so the round a boundary needs is minutes old and already
+    # published -- there is no race against quicknet. A drand outage stalls the
+    # testnet, which is the accepted cost of the rehearsal; the escape hatch is
+    # redeploying with drand_chain=None, because the stack resets anyway.
+    drand_chain="quicknet",
+    drand_period_seconds=3,
+    drand_round_offset=1,
     max_block_bytes=1_048_576,
     max_pgn_bytes=262_144,
     max_tx_bytes=131_072,
-    genesis_hash="68f4671eb55aa1571e0e6861d946d7d6d523a06e2772851d34f3ca6540f60543",
+    genesis_hash="036a54aa8be2584b72b5029df147d9e8c9f44d5460b566c6d0623c22ccaf0cd3",
 )
 
 MAINNET: Final = NetworkParams(
@@ -724,14 +747,13 @@ MAINNET: Final = NetworkParams(
     max_plies=400,
     nodes_per_move=250_000,
     book_version="v1",
-    beacon_grace_blocks=6,
     drand_chain="quicknet",
     drand_period_seconds=3,
     drand_round_offset=1,
     max_block_bytes=1_048_576,
     max_pgn_bytes=262_144,
     max_tx_bytes=131_072,
-    genesis_hash="e7949a3123a042ffcd683bfa6cd8beab0507b51f99b882a4dc7fe0646bf5d628",
+    genesis_hash="c65006f644c8b9b4e7e38df39205643c37f33b55b1f774f6ba0dbbf970eab8bf",
 )
 
 DEVNET: Final = NetworkParams.model_validate(
@@ -754,9 +776,14 @@ DEVNET: Final = NetworkParams.model_validate(
         "registration_epochs": 10,
         "unbond_delay": 50,
         "timeout_dispute_window": 2,
-        "beacon_grace_blocks": 2,
+        # Devnet inherits testnet's parameters wholesale, so the drand switch has
+        # to be turned off explicitly: fixtures pin block hashes, and a drand
+        # round would make every devnet history depend on a public beacon.
+        "drand_chain": None,
+        "drand_period_seconds": None,
+        "drand_round_offset": None,
         "genesis_timestamp": 1_700_000_000,
-        "genesis_hash": "e10f1b50e67163e25b9ab1afcae03c90731117f693c4a71c9c7aaef59758a496",
+        "genesis_hash": "b39bc641b57d5d5cb6a088f7b45d6a048592943aaf438327168cd11e2767fded",
     }
 )
 """In-process network for tests and CI: mock engines, zero seal difficulty."""

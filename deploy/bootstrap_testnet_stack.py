@@ -37,15 +37,17 @@ from typing import Any, Final
 
 import httpx
 
+from sccp.chain.block import expected_drand_round
 from sccp.chain.genesis import faucet_keypair, zero_address
 from sccp.chain.mempool import Mempool
-from sccp.chain.state import epoch_start_height
+from sccp.chain.state import epoch_start_height, first_matchable_epoch
 from sccp.chess.engines import EngineError, engine_fingerprint
 from sccp.config import C960_VARIANT, TESTNET, NetworkParams, coins_to_units
 from sccp.crypto.pq import HybridKeypair
 from sccp.crypto.wallet import load_wallet
 from sccp.errors import SccpError
-from sccp.miner.block_builder import BlockBuilder
+from sccp.miner.block_builder import BlockBuilder, DrandAttestation
+from sccp.node.drand import DEFAULT_DRAND_URL, DrandFeed
 from sccp.node.service import NodeService
 from sccp.protocol.models import Block, Transaction
 from sccp.wallet.service import WalletService
@@ -364,14 +366,48 @@ def _transactions_for(
     return transactions
 
 
+def _boundary_attestation(
+    service: NodeService, height: int, *, drand: DrandFeed | None
+) -> DrandAttestation | None:
+    """The attestation the bootstrap block at ``height`` needs, if any.
+
+    The same rule the node's settlement miner applies: only the block that opens
+    a beacon-carrying epoch carries one, the round comes from median time past,
+    and a drand network cannot build that block without it.
+    """
+    params = service.params
+    if not params.drand_required or height % params.epoch_length != 0:
+        return None
+    epoch = height // params.epoch_length
+    if epoch < first_matchable_epoch(params):
+        return None
+    expected = expected_drand_round(params, service.chain.state)
+    if expected is None:
+        return None
+    if drand is None:
+        raise BootstrapError(
+            f"bootstrap height {height} opens epoch {epoch} on a drand network and "
+            f"needs round {expected}: pass --drand-url, or bootstrap a network without drand"
+        )
+    round_number, signature = drand.attestation(expected)
+    return DrandAttestation(round=round_number, signature=signature)
+
+
 def build_chain(
     miners: Sequence[BootstrapMiner],
     *,
     engine: str,
     params: NetworkParams = TESTNET,
     witnesses: Sequence[BootstrapWitness] = (),
+    drand: DrandFeed | None = None,
 ) -> tuple[NodeService, tuple[Block, ...], dict[str, object]]:
-    """Build the bootstrap blocks offline and return the relay config they imply."""
+    """Build the bootstrap blocks offline and return the relay config they imply.
+
+    A drand network's epoch boundaries need the pinned round before the block
+    that opens them can exist, so ``drand`` is the feed those rounds come from.
+    Without one the bootstrap stops at its first boundary with a clear error
+    rather than building a chain that no node on that network would accept.
+    """
     service = NodeService.open(params)
     faucet = faucet_keypair(params.network_id)
     blocks: list[Block] = []
@@ -393,7 +429,10 @@ def build_chain(
             chain=service.chain,
             mempool=pool,
             miner_address=zero_address(params),
-        ).build(timestamp=_tip_timestamp(service, height=height))
+        ).build(
+            timestamp=_tip_timestamp(service, height=height),
+            drand=_boundary_attestation(service, height, drand=drand),
+        )
         if block is None:
             raise BootstrapError(f"no block could be built at bootstrap height {height}")
         result = service.ingest_block(block)
@@ -531,6 +570,15 @@ def main() -> None:
         action="store_true",
         help="Build the chain in memory and print its summary; publish nothing.",
     )
+    parser.add_argument(
+        "--drand-url",
+        default=DEFAULT_DRAND_URL,
+        help=(
+            "drand endpoint for the epoch beacons' rounds (a template containing "
+            "'{round}' also works). Empty string only on a network without drand: an "
+            "epoch boundary cannot be built without its round."
+        ),
+    )
     arguments = parser.parse_args()
     if arguments.wait_seconds <= 0:
         parser.error("--wait-seconds must be positive")
@@ -540,7 +588,12 @@ def main() -> None:
         raise SystemExit(str(exc)) from exc
     miners = load_stack(arguments.stack)
     witnesses = load_witnesses(arguments.stack)
-    service, blocks, relay = build_chain(miners, engine=engine, witnesses=witnesses)
+    drand = (
+        None
+        if not arguments.drand_url
+        else DrandFeed(network=TESTNET.network_id, base_url=arguments.drand_url)
+    )
+    service, blocks, relay = build_chain(miners, engine=engine, witnesses=witnesses, drand=drand)
     try:
         print(
             f"built {len(blocks)} bootstrap blocks: height {service.height}, tip {service.tip_hash}"

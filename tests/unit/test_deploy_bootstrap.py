@@ -12,11 +12,32 @@ from deploy.init_testnet_stack import write_stack
 
 from sccp.chain.genesis import zero_address
 from sccp.chain.tx import txid
-from sccp.config import C960_VARIANT, coins_to_units
+from sccp.config import C960_VARIANT, TESTNET, NetworkParams, coins_to_units
 from sccp.miner.block_builder import BlockBuilder
 from sccp.node.service import unix_now
 from sccp.protocol.models import Block, Transaction, TxType
 from sccp.wallet.service import WalletService
+
+OFFLINE_TESTNET = NetworkParams.model_validate(
+    {
+        **TESTNET.model_dump(),
+        "drand_chain": None,
+        "drand_period_seconds": None,
+        "drand_round_offset": None,
+    }
+)
+"""Testnet with the drand switch off, for a chain built without a network.
+
+An epoch boundary on testnet must attest a real quicknet round, and no offline
+fixture can produce one. These tests exercise the bootstrap table rather than
+the beacon, so they build on the same parameters with drand off; the drand path
+is covered by ``test_drand_consensus.py`` and ``test_node_drand.py``.
+"""
+
+
+def _build(miners: Any, **kwargs: Any) -> Any:
+    """``build_chain`` on the offline profile."""
+    return bootstrap.build_chain(miners, params=OFFLINE_TESTNET, **kwargs)
 
 
 def test_the_stack_publishes_an_availability_secret_per_miner(tmp_path: Path) -> None:
@@ -71,7 +92,7 @@ def test_the_bootstrap_registers_every_witness_on_chain(tmp_path: Path) -> None:
     witnesses = bootstrap.load_witnesses(tmp_path)
     assert [witness.name for witness in witnesses] == ["witness-1", "witness-2", "witness-3"]
 
-    service, blocks, relay = bootstrap.build_chain(miners, engine="ab" * 32, witnesses=witnesses)
+    service, blocks, relay = _build(miners, engine="ab" * 32, witnesses=witnesses)
     try:
         registered = service.chain.state.witnesses
         assert set(registered) == {witness.address for witness in witnesses}
@@ -101,7 +122,7 @@ def test_a_stack_without_witnesses_still_bootstraps(tmp_path: Path) -> None:
     assert summary["witnesses"]
     assert bootstrap.load_witnesses(tmp_path) == ()
     miners = bootstrap.load_stack(tmp_path)
-    service, _blocks, relay = bootstrap.build_chain(miners, engine="ab" * 32)
+    service, _blocks, relay = _build(miners, engine="ab" * 32)
     try:
         assert service.chain.state.witnesses == {}
         assert "witnesses" not in relay
@@ -129,6 +150,14 @@ def test_a_rerun_keeps_the_published_relay_config(
         bootstrap,
         "_node_height",
         lambda client, wait_seconds=0: bootstrap.BOOTSTRAP_HEIGHT,
+    )
+    # ``main`` bootstraps the real testnet, whose boundaries need drand rounds
+    # that no offline fixture can supply; this test is about the relay file.
+    real_build = bootstrap.build_chain
+    monkeypatch.setattr(
+        bootstrap,
+        "build_chain",
+        lambda miners, **kwargs: real_build(miners, params=OFFLINE_TESTNET, **kwargs),
     )
     monkeypatch.setattr(
         sys,
@@ -172,7 +201,7 @@ def test_the_stack_builds_a_matchable_chain_and_relay_config(tmp_path: Path) -> 
     ]
 
     engine = "ab" * 32
-    service, blocks, relay = bootstrap.build_chain(miners, engine=engine)
+    service, blocks, relay = _build(miners, engine=engine)
     try:
         assert service.height == bootstrap.BOOTSTRAP_HEIGHT == 19
         assert len(blocks) == bootstrap.BOOTSTRAP_HEIGHT
@@ -218,7 +247,7 @@ def test_heartbeat_blocks_carry_a_proofless_epoch_across(tmp_path: Path) -> None
     """
     write_stack(tmp_path, passphrase="test-stack-passphrase")
     miners = bootstrap.load_stack(tmp_path)
-    service, _blocks, _relay = bootstrap.build_chain(miners, engine="ab" * 32)
+    service, _blocks, _relay = _build(miners, engine="ab" * 32)
     try:
         params = service.params
         assert service.height == bootstrap.BOOTSTRAP_HEIGHT
@@ -316,7 +345,7 @@ def test_bootstrap_blocks_end_at_the_wall_clock(tmp_path: Path) -> None:
     """
     write_stack(tmp_path, passphrase="test-stack-passphrase")
     miners = bootstrap.load_stack(tmp_path)
-    service, blocks, _relay = bootstrap.build_chain(miners, engine="ab" * 32)
+    service, blocks, _relay = _build(miners, engine="ab" * 32)
     try:
         stamps = [block.header.timestamp for block in blocks]
         assert len(stamps) == bootstrap.BOOTSTRAP_HEIGHT

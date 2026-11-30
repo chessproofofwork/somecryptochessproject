@@ -17,10 +17,12 @@ import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from sccp.chain.block import bootstrap_end_height
+from sccp.chain.block import bootstrap_end_height, expected_drand_round
+from sccp.chain.state import first_matchable_epoch
 from sccp.config import NetworkParams
-from sccp.errors import ChainError, SccpError
-from sccp.miner.block_builder import BlockBuilder
+from sccp.errors import ChainError, DrandUnavailableError, SccpError
+from sccp.miner.block_builder import BlockBuilder, DrandAttestation
+from sccp.node.drand import DrandFeed
 from sccp.node.service import NodeService, unix_now
 from sccp.protocol.models import Block
 
@@ -50,10 +52,44 @@ class NodeMiner:
     spacing instead. ``0`` mines as fast as the pool allows (the default; the
     retarget stays neutral because blocks are then limited by the chess).
     """
+    drand: DrandFeed | None = None
+    """The verified round cache the boundary block draws its attestation from.
+
+    The node usually passes the same object its ``/v1/drand`` route serves, so a
+    round fetched for a peer is a round this miner already holds.
+    """
+    last_error: str | None = None
+    """Why the last attempt built nothing, kept for operator logs."""
 
     @property
     def params(self) -> NetworkParams:
         return self.service.params
+
+    def _drand(self, height: int) -> DrandAttestation | None:
+        """The attestation the block at ``height`` must carry, if it needs one.
+
+        Only a drand network's epoch-opening block carries one, and only once
+        the epoch has a beacon at all. Fetching here rather than inside the
+        builder keeps the builder free of I/O: it mixes in a round it is given
+        and never decides which round that is.
+        """
+        params = self.params
+        if not params.drand_required or height % params.epoch_length != 0:
+            return None
+        epoch = height // params.epoch_length
+        if epoch < first_matchable_epoch(params):
+            return None
+        expected = expected_drand_round(params, self.service.chain.state)
+        if expected is None:
+            return None
+        feed = self.drand
+        if feed is None:
+            raise DrandUnavailableError(
+                f"epoch {epoch} opens with a drand beacon and this node has no feed: "
+                "pass --drand-url, or --drand-url '' to accept that boundaries stall"
+            )
+        round_number, signature = feed.attestation(expected)
+        return DrandAttestation(round=round_number, signature=signature)
 
     def _paced(self) -> bool:
         """Whether the tip is old enough for another block at this pace."""
@@ -94,6 +130,14 @@ class NodeMiner:
             if not self._paced():
                 return None
             height = self.service.height + 1
+            try:
+                drand = self._drand(height)
+            except DrandUnavailableError as exc:
+                # The boundary block cannot be built without its round, and
+                # building one anyway would be a beacon nothing attested to
+                # (PROTOCOL.md 6). The next poll retries the fetch.
+                self.last_error = str(exc)
+                return None
             for winner in self._candidates(height):
                 try:
                     block = BlockBuilder(
@@ -101,13 +145,15 @@ class NodeMiner:
                         chain=self.service.chain,
                         mempool=self.service.mempool,
                         miner_address=winner,
-                    ).build(timestamp=self._timestamp())
-                except (ChainError, SccpError, ValueError):
+                    ).build(timestamp=self._timestamp(), drand=drand)
+                except (ChainError, SccpError, ValueError) as exc:
+                    self.last_error = str(exc)
                     continue
                 if block is None:
                     continue
                 ingested = self.service.ingest_block(block)
                 if ingested.accepted:
+                    self.last_error = None
                     return block
         return None
 

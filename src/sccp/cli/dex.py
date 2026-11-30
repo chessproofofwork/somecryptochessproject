@@ -113,7 +113,6 @@ class _TokenRegistration:
     halving_interval: int | None
     max_supply: int | None
     min_plies: int | None
-    max_games_per_block: int
     start_fen: str | None
     opening_book: str | None
     openings: tuple[str, ...]
@@ -164,7 +163,6 @@ def _register_token_transaction(
             halving_interval=registration.halving_interval,
             max_supply=registration.max_supply,
             min_plies=registration.min_plies,
-            max_games_per_block=registration.max_games_per_block,
             start_fen=registration.start_fen,
             opening_book=registration.opening_book,
             openings=registration.openings,
@@ -267,10 +265,6 @@ def dex_register_token(
         int | None,
         typer.Option("--min-plies", help="Minimum game length (default: the network's)."),
     ] = None,
-    max_games_per_block: Annotated[
-        int,
-        typer.Option("--max-games-per-block", help="Games this token rewards in one block."),
-    ] = 1,
     start_fen: Annotated[
         str | None,
         typer.Option(
@@ -373,7 +367,6 @@ def dex_register_token(
         halving_interval=halving_interval,
         max_supply=max_supply,
         min_plies=min_plies,
-        max_games_per_block=max_games_per_block,
         start_fen=start_fen,
         opening_book=opening_book,
         openings=tuple(openings or ()),

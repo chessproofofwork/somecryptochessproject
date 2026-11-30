@@ -266,7 +266,6 @@ def _token_document() -> dict[str, object]:
         "max_supply": 21_000_000,
         "halving_interval": 210_000,
         "min_plies": 20,
-        "max_games_per_block": 1,
         "opening_book": "none",
         "time_control_initial_ms": 300_000,
         "time_control_increment_ms": 2_000,

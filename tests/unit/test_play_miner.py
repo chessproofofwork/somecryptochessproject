@@ -23,7 +23,7 @@ import pytest
 
 from sccp.chain.block import bootstrap_end_height
 from sccp.chess.engines import MockEngine
-from sccp.config import DEVNET, TESTNET
+from sccp.config import DEVNET, TESTNET, NetworkParams
 from sccp.crypto.pq import hybrid_keypair_from_seed
 from sccp.devnet import GENESIS_EPOCH
 from sccp.miner.matchmaker import ResignRequest
@@ -34,6 +34,22 @@ SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "play_miner.py"
 
 HUMAN_SEED = bytes([7]) * 32
 """The key the tests seat at the table."""
+
+OFFLINE_TESTNET = NetworkParams.model_validate(
+    {
+        **TESTNET.model_dump(),
+        "drand_chain": None,
+        "drand_period_seconds": None,
+        "drand_round_offset": None,
+    }
+)
+"""Testnet with the drand switch off, for a chain built without a network.
+
+Every epoch boundary on testnet must attest a real quicknet round, which no
+offline fixture can supply. The solo table's tests are about seating, pairing
+and settlement, so they build on the same parameters with drand off; the drand
+path is covered by ``test_drand_consensus.py`` and ``test_node_drand.py``.
+"""
 
 
 @pytest.fixture(scope="module")
@@ -401,7 +417,23 @@ def test_the_on_chain_table_bootstraps_a_devnet_chain(play: ModuleType, tmp_path
         table.close()
 
 
-def test_the_on_chain_table_bootstraps_a_testnet_chain(play: ModuleType, tmp_path: Path) -> None:
+def _offline_networks(play: ModuleType, monkeypatch: Any) -> None:
+    """Answer ``play.get_network`` with the drand-less testnet profile.
+
+    Only testnet is replaced: the same tests assert that resuming as another
+    network is refused, which needs the real registry for that name.
+    """
+    real = play.get_network
+
+    def lookup(name: str) -> Any:
+        return OFFLINE_TESTNET if name == "testnet" else real(name)
+
+    monkeypatch.setattr(play, "get_network", lookup)
+
+
+def test_the_on_chain_table_bootstraps_a_testnet_chain(
+    play: ModuleType, tmp_path: Path, monkeypatch: Any
+) -> None:
     """A fresh testnet chain is the published stack: tip 19, epochs 3 and 4 pair.
 
     The bootstrap spreads funding, registration, availability and reveals over the
@@ -409,6 +441,7 @@ def test_the_on_chain_table_bootstraps_a_testnet_chain(play: ModuleType, tmp_pat
     the same thing -- a chain whose tip sits in the first epoch no game has used,
     with the commitments the epochs ahead need already on chain.
     """
+    _offline_networks(play, monkeypatch)
     chain_dir = tmp_path / "chain"
     options = play.Options(
         network="testnet", on_chain=True, chain_dir=chain_dir, color="auto", ascii=True
@@ -591,7 +624,9 @@ def test_on_chain_resumes_the_same_chain_for_another_game(play: ModuleType, tmp_
     assert settlements[0].proof_id != settlements[1].proof_id
 
 
-def test_testnet_on_chain_plays_one_game_per_epoch(play: ModuleType, tmp_path: Path) -> None:
+def test_testnet_on_chain_plays_one_game_per_epoch(
+    play: ModuleType, tmp_path: Path, monkeypatch: Any
+) -> None:
     """Testnet epochs are five blocks long, so each game closes its own epoch.
 
     The bootstrap parks the tip on the last block of epoch 3, so the first proof
@@ -600,6 +635,7 @@ def test_testnet_on_chain_plays_one_game_per_epoch(play: ModuleType, tmp_path: P
     commitments and reveals the epochs ahead need, and settles in the block that
     opens the next one: 25, then 30.
     """
+    _offline_networks(play, monkeypatch)
     chain_dir = tmp_path / "chain"
     options = play.Options(
         network="testnet", on_chain=True, chain_dir=chain_dir, color="auto", ascii=True
@@ -626,7 +662,9 @@ def test_testnet_on_chain_plays_one_game_per_epoch(play: ModuleType, tmp_path: P
     assert len({settlement.proof_id for settlement in settlements}) == 3
     # The blocks between the bootstrap and the last proof are the chain's clock,
     # so every one of them carries a transaction or a proof, never nothing.
-    service = play.NodeService.open(TESTNET, storage=play.Storage(chain_dir / play.CHAIN_DB_NAME))
+    service = play.NodeService.open(
+        OFFLINE_TESTNET, storage=play.Storage(chain_dir / play.CHAIN_DB_NAME)
+    )
     try:
         for height in range(20, 31):
             block = service.chain.block_at_height(height)

@@ -2,7 +2,7 @@
 
 ## Chess as proof of work
 
-**Whitepaper for protocol v1 · reference implementation 0.48.0 · November 2026**
+**Whitepaper for protocol v1 · reference implementation 0.49.0 · November 2026**
 
 > **Scope.** This document explains how the current reference implementation
 > works end to end: identity, chess proofs, matchmaking, the ledger, consensus,
@@ -828,11 +828,11 @@ can see earlier reveals and the parent hash before deciding whether to reveal.
 Withholding changes the set of entries that produce `B_e`, and an operator with
 many identities has more selection power. This is bias by participation, not by
 grinding an open nonce. The design reserves an optional drand mix-in to close
-that gap. **The current implementation bundles no drand verifier and the chain's
-`epoch_beacon` computes pure commit/reveal. Network parameters carry drand
-fields for the mainnet policy, and the beacon module accepts an injected
-verifier, but no production code supplies one.** Do not describe testnet beacons
-as drand-attested.
+that gap. The build ships a verifier pinned to quicknet's chain hash and public
+key (`protocol/drand.py`) and `sccp verify proof` uses it, so a drand-attested
+beacon can be checked offline. **The chain does not use drand yet**: `epoch_beacon`
+still computes pure commit/reveal beacons and passes no signature, so testnet,
+devnet and mainnet beacons are not drand-attested. Do not describe them as such.
 
 ### 9.5 Beacon properties and limits
 
@@ -841,7 +841,8 @@ as drand-attested.
   height.
 - **Post-commitment:** miners choose availability before they see the result.
 - **Not unbiasable:** a last revealer can bias the entry set by revealing or
-  withholding; drand is the intended mitigation.
+  withholding; drand is the intended mitigation, and the pinned verifier is in
+  the tree, but the chain does not request or carry a signature yet.
 - **Not a VDF:** the beacon is not proof of elapsed time, and it does not make
   chess search sequential.
 
@@ -1378,7 +1379,7 @@ token id identifies which one a balance or pool means. The token's games settle
 as proofs of that variant, and a block pays its `subsidy` (halved on its own
 `halving_interval`, capped by `max_supply * 10^decimals` base units) at most once
 per block. The payload fixes `ruleset`, `decimals`, `initial_supply`, `min_plies`,
-`max_games_per_block`, an optional pinned `start_fen`, `opening_book`, its
+an optional pinned `start_fen`, `opening_book`, its
 optional SAN `openings`, the initial/increment/delay clock and any later
 `time_control_periods`; an omitted `opening_book` is `token-<ticket>` when the
 token declares its own lines, `none` when it pins a start without lines, and
@@ -1716,6 +1717,7 @@ contract (snapshotted in `tests/fixtures/openapi.json`):
 | `POST /v1/proofs` | Submit a win proof |
 | `GET /v1/epochs/{epoch}` | Roster, beacon, quotas and withheld miners |
 | `GET /v1/epochs/{epoch}/beacon` | The epoch beacon document |
+| `GET /v1/drand/{round}` | A quicknet round this node verified, proxied for miners with no egress |
 | `GET /v1/games` | Settled games, paged, each naming its variant |
 | `GET /v1/games/{game_hash}` | Indexed proof/game metadata |
 | `GET /v1/games/{game_hash}/pgn` | The move text a proof carries |
@@ -2063,7 +2065,7 @@ strong chess. Do not describe a proof as "proof of honest play".
 | Continuous public testnet and 72-hour soak | Not yet run |
 | Metrics, alerting and block explorer | Not implemented |
 | Production bridge deployment | `EthHtlc.sol` and its Foundry tests are in-repo; a deployed, reviewed contract on Sepolia or mainnet is operator configuration, and no protocol-owned contract is live |
-| drand quicknet verifier wiring | Hook exists; pinned verifier not bundled |
+| drand quicknet verifier | Pinned verifier and offline `sccp verify proof` landed in 0.49.0 (`protocol/drand.py`); `epoch_beacon` still derives pure commit/reveal beacons |
 | Faucet limit persistence | Limits are in memory |
 | Storage pruning and restore tooling | Not implemented |
 | Light client / SPV proofs | Not implemented |
@@ -2078,10 +2080,9 @@ mainnet readiness. In priority order:
 
 1. Run a persistent public testnet and publish a 72-hour soak report.
 2. Add metrics, alerting and a block explorer.
-3. Bundle a pinned drand quicknet verifier.
-4. Persist faucet limits and harden storage, peer networking and miner/relay
+3. Persist faucet limits and harden storage, peer networking and miner/relay
    recovery.
-5. Populate the roster's funder/subnet fields so pairing diversity has real data,
+4. Populate the roster's funder/subnet fields so pairing diversity has real data,
    complete an external review and decide whether to launch mainnet.
 
 The acceptance criteria and the longer list of improvement areas are in
@@ -2439,7 +2440,8 @@ the engine-marked tests.
 - **glicko2** — the Glicko-2 one-period rating update behind the derived Elo view
   (MIT).
 - **drand quicknet** — BLS12-381 randomness beacon, supported as an optional
-  mix-in; a pinned verifier is still outstanding.
+  mix-in; the verifier pinned to quicknet's chain key ships in `protocol/drand.py`
+  and is used by `sccp verify proof`.
 
 ### 20.3 Design lineage
 

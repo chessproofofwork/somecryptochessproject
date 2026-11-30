@@ -11,9 +11,10 @@ Each entry is the revealed commitment's 32 bytes followed by the 32-byte nonce;
 entries are sorted as byte strings, so reveal order never matters.
 
 drand quicknet signs with BLS12-381, which ``cryptography`` does not implement.
-Rather than pull in a second crypto stack, signature checking is an injected
-:class:`DrandVerifier`: a caller that wants drand supplies one pinned to the
-quicknet key. ``drand_used = 0`` is always valid and needs no verifier.
+This module therefore stays free of the pairing stack: signature checking is an
+injected :class:`DrandVerifier`, and :mod:`sccp.protocol.drand` supplies the one
+pinned to quicknet's chain key (`sccp verify proof` injects it). ``drand_used = 0``
+is always valid and needs no verifier.
 """
 
 from __future__ import annotations

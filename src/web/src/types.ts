@@ -42,7 +42,6 @@ export interface VariantParams {
   halving_interval: number | null;
   max_supply: number | null;
   min_plies: number;
-  max_games_per_block: number;
   opening_book: string;
   /** Canonical SAN opening lines this token accepts, if it declares its own. */
   openings?: string[][];
@@ -82,7 +81,6 @@ export interface TokenView {
   halving_interval: number | null;
   max_supply: number | null;
   min_plies: number;
-  max_games_per_block: number;
   opening_book: string;
   openings: string[][];
   time_control_initial_ms: number;
@@ -246,6 +244,9 @@ export interface BlockHeader {
   timestamp: number;
   epoch: number;
   beacon_hash: string;
+  /** Set only on the block that opens an epoch on a drand network (section 6). */
+  drand_round?: number | null;
+  drand_signature?: string | null;
   wins_required: number;
   seal_bits: number;
   seal_nonce: number;

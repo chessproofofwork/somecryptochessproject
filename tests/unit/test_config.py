@@ -394,8 +394,23 @@ def test_testnet_windows_are_scaled_to_its_block_time() -> None:
     assert TESTNET.coinbase_maturity * TESTNET.target_block_seconds == 20 * 60
     assert TESTNET.unbond_delay * TESTNET.target_block_seconds == 50 * 60
     assert TESTNET.timeout_dispute_window * TESTNET.target_block_seconds == 2 * 60
-    assert TESTNET.beacon_grace_blocks * TESTNET.target_block_seconds == 2 * 60
     assert TESTNET.registration_epochs == 20  # ten 5-minute epochs
+
+
+def test_drand_is_a_network_switch_not_a_per_beacon_choice() -> None:
+    """Mainnet and testnet require drand; devnet must not inherit it.
+
+    The rule has to be readable from the parameters alone: a beacon that could
+    opt out per epoch would hand the colluding roster a free bit, which is what
+    the mix exists to prevent (PROTOCOL.md 6).
+    """
+    assert MAINNET.drand_required and MAINNET.drand_chain == "quicknet"
+    assert TESTNET.drand_required and TESTNET.drand_chain == "quicknet"
+    assert not DEVNET.drand_required
+    assert DEVNET.drand_period_seconds is None and DEVNET.drand_round_offset is None
+    # The timing constants are what derive_drand_round reads, so a network that
+    # requires drand must carry both.
+    assert (MAINNET.drand_period_seconds, MAINNET.drand_round_offset) == (3, 1)
 
 
 def test_params_are_frozen_and_hashable() -> None:
@@ -424,8 +439,8 @@ INVALID_OVERRIDES: list[dict[str, Any]] = [
     {"max_block_bytes": 262_144},  # not larger than the PGN cap
     {"max_supply": 21_000_000},  # supply cap without a halving interval
     {"halving_interval": 210_000},  # halving without a supply cap
-    {"drand_period_seconds": 3},  # drand timing without a chain
-    {"drand_chain": "quicknet", "drand_period_seconds": 3},  # missing round offset
+    {"drand_period_seconds": None},  # drand chain without its period
+    {"drand_chain": "unchained"},  # no pinned verifier for that chain
     {"min_fee": 0},
     {"lag_grace_ms": 1_001},
     {"timeout_dispute_window": 0},

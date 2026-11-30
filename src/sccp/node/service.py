@@ -57,6 +57,7 @@ from sccp.errors import (
     SccpError,
 )
 from sccp.node.abuse import MAX_REQUEST_BYTES, WriteGuard
+from sccp.node.drand import DrandFeed
 from sccp.node.faucet import Faucet
 from sccp.node.models import (
     AccountView,
@@ -68,6 +69,7 @@ from sccp.node.models import (
     BridgeView,
     DifficultyPoint,
     DifficultyView,
+    DrandRound,
     EpochView,
     FaucetView,
     GameList,
@@ -351,6 +353,13 @@ class NodeService:
     faucet: Faucet | None = None
     bridge: EthEnvironment | None = None
     """The Ethereum environment this node advertises; resolved from the process env."""
+    drand: DrandFeed | None = None
+    """The verified drand round cache behind ``/v1/drand/{round}``.
+
+    Injected by the process that runs the node (``--drand-url``): a node that
+    neither mines nor is asked for rounds needs no outbound HTTPS at all, and
+    unit tests must not acquire one implicitly.
+    """
     orders: OrderBook = field(default_factory=OrderBook)
     """The off-consensus ETH/ZQWX order book and pending takes."""
     write_lock: threading.RLock = field(default_factory=threading.RLock, repr=False, compare=False)
@@ -465,6 +474,8 @@ class NodeService:
         """Release the storage handle on shutdown."""
         if self.storage is not None:
             self.storage.close()
+        if self.drand is not None:
+            self.drand.close()
 
     # -- reads --------------------------------------------------------------
 
@@ -838,7 +849,6 @@ class NodeService:
             halving_interval=variant.halving_interval,
             max_supply=variant.max_supply,
             min_plies=variant.min_plies,
-            max_games_per_block=variant.max_games_per_block,
             opening_book=variant.opening_book,
             time_control_initial_ms=variant.time_control_initial_ms,
             time_control_increment_ms=variant.time_control_increment_ms,
@@ -1048,6 +1058,20 @@ class NodeService:
         if view.beacon is None:
             raise NotFoundError(f"epoch {epoch} has no beacon")
         return view.beacon
+
+    def drand_round(self, round_number: int) -> DrandRound:
+        """A verified quicknet round, from cache when this node has fetched it.
+
+        Serving it at all is the point: a miner that cannot reach drand still
+        needs the round to build the block that opens an epoch, and trusting a
+        peer for it is safe precisely because the node verified the signature
+        before it cached the answer.
+        """
+        if self.drand is None:
+            raise NotFoundError(
+                f"this node has no drand feed configured, so round {round_number} is unavailable"
+            )
+        return self.drand.round(round_number)
 
     def difficulty(self) -> DifficultyView:
         """The tip's target plus the retarget boundary history."""

@@ -270,6 +270,28 @@
             "pattern": "^[0-9a-f]{64}$",
             "type": "string"
           },
+          "drand_round": {
+            "anyOf": [
+              {
+                "minimum": 1.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "drand_signature": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{96}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "epoch": {
             "minimum": 0.0,
             "type": "integer"
@@ -728,6 +750,34 @@
           "seal_bits",
           "retarget_interval",
           "retarget_enabled"
+        ],
+        "type": "object"
+      },
+      "DrandRound": {
+        "additionalProperties": false,
+        "properties": {
+          "network": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "randomness": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "round": {
+            "minimum": 1.0,
+            "type": "integer"
+          },
+          "signature": {
+            "pattern": "^[0-9a-f]{96}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "network",
+          "round",
+          "signature",
+          "randomness"
         ],
         "type": "object"
       },
@@ -3147,10 +3197,6 @@
             "minimum": 0.0,
             "type": "integer"
           },
-          "max_games_per_block": {
-            "minimum": 1.0,
-            "type": "integer"
-          },
           "max_supply": {
             "anyOf": [
               {
@@ -3292,7 +3338,6 @@
           "subsidy",
           "initial_supply",
           "min_plies",
-          "max_games_per_block",
           "opening_book",
           "time_control_initial_ms",
           "time_control_increment_ms",
@@ -3892,6 +3937,40 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/DifficultyView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/drand/{round_number}": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "round_number",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DrandRound"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }

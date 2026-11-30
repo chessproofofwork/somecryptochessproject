@@ -70,6 +70,11 @@ export function BlockDetail({ reference }: { reference: string }): ReactNode {
         <KeyValue label="Beacon">
           <Mono copy>{header.beacon_hash}</Mono>
         </KeyValue>
+        {header.drand_round ? (
+          <KeyValue label="drand round" mono>
+            {formatInteger(header.drand_round)}
+          </KeyValue>
+        ) : null}
         <KeyValue label="Miner">
           <Link href={`#/accounts/${header.miner}`} mono>
             {header.miner}

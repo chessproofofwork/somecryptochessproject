@@ -5,6 +5,7 @@ from __future__ import annotations
 from fastapi import FastAPI, Query, Request
 
 from sccp.errors import (
+    NotFoundError,
     OrphanBlockError,
 )
 from sccp.node.abuse import client_identity
@@ -13,6 +14,7 @@ from sccp.node.models import (
     BlockList,
     BlockView,
     DifficultyView,
+    DrandRound,
     EpochView,
     TransactionRecord,
 )
@@ -91,6 +93,20 @@ def register(app: FastAPI, service: NodeService) -> None:
         freshly generated value; an epoch without a beacon is a ``404``.
         """
         return service.beacon(epoch)
+
+    @app.get("/v1/drand/{round_number}", response_model=DrandRound, tags=["chain"])
+    def drand(round_number: int) -> DrandRound:
+        """Return one quicknet round, signature already verified against the pin.
+
+        A miner needs this to build the block that opens an epoch: the beacon is
+        ``SHA256(digest || signature)``, so the round is a consensus input, not a
+        convenience. Answering from a verified cache is what lets a miner with no
+        egress still attest correctly, and a node with no feed answers ``404``
+        rather than pretending the round exists.
+        """
+        if round_number < 1:
+            raise NotFoundError(f"{round_number} is not a drand round number")
+        return service.drand_round(round_number)
 
     @app.get("/v1/difficulty", response_model=DifficultyView, tags=["chain"])
     def difficulty() -> DifficultyView:

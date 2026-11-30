@@ -1,15 +1,17 @@
 # Next steps and improvement areas
 
-> Status: protocol v1 through release 0.48.0 is implemented -- the chain, the
+> Status: protocol v1 through release 0.49.0 is implemented -- the chain, the
 > relay, the engine miner, the hybrid wallet, the browser wallet and explorer,
 > variant assets, the native DEX and the HTLC bridge. This is a forward-looking
 > engineering document. It lists the work still needed, in priority order, and
 > the areas where the current implementation should be improved. Wire formats
 > and consensus rules are normative in [`PROTOCOL.md`](PROTOCOL.md); the
-> adversary analysis is in [`THREAT_MODEL.md`](THREAT_MODEL.md); the design the
+> adversary analysis is in [`THREAT_MODEL.md`](THREAT_MODEL.md); every bond and
+> every slash is in [`BONDS.md`](BONDS.md); what a block costs is measured in
+> [`CAPACITY.md`](CAPACITY.md); the upgrade and rollback procedure is in
+> [`UPGRADE.md`](UPGRADE.md); the design the
 > release train followed is in [`BIG_PICTURE.md`](BIG_PICTURE.md); the bond and
 > reward analysis is in [`ECONOMICS.md`](ECONOMICS.md).
-
 
 ---
 
@@ -22,18 +24,21 @@ The reference implementation covers the full wallet-to-block path:
   keyfile ported to the browser, which imports the one `sccp wallet new` writes.
 - PGN validation, canonical game hashing, opening-book selection and UCI engine
   abstraction, with offline `sccp verify pgn`.
-- Commit/reveal beacons, deterministic pairing, signed match certificates,
-  timed relay sessions and offline `sccp verify proof`.
+- Commit/reveal beacons with the pinned drand quicknet verifier, deterministic
+  pairing, signed match certificates, timed relay sessions and offline
+  `sccp verify proof`.
 - Account ledger, transfers, fees, bonds, registration, availability, blocks,
   difficulty retargeting, fork choice, reorg handling and SQLite persistence
   with snapshot-checked replay.
+- Witness-quorum clock checkpoints, timeout claims, disputes and slash evidence,
+  with `sccp witness`.
 - Custom token assets: Chess960 proofs mint C960, an ordinary registered token
   with its own supply counter, cap and halving schedule beside native ZQWX.
 - The native DEX (`create_pool`, `add_liquidity`, `remove_liquidity`, `swap`
-  with `min_amount_out`) and the ETH↔SCCP HTLC bridge (`htlc_lock`,
-  `htlc_claim`, `htlc_refund`, `contracts/EthHtlc.sol`, a signed
-  off-consensus order book in `bridge/orders.py` and the `sccp bridge` command
-  group).
+  with `min_amount_out` and `deadline_height`, and the opt-in `swap_commit`
+  reveal) and the ETH↔SCCP HTLC bridge (`htlc_lock`, `htlc_claim`,
+  `htlc_refund`, `contracts/EthHtlc.sol`, a signed off-consensus order book in
+  `bridge/orders.py` and the `sccp bridge` command group).
 - FastAPI node, signed gossip, peer scoring, pull-sync and a node-side proof
   settler.
 - Unattended engine miner with `--variant`, block builder, in-process devnet and
@@ -44,18 +49,19 @@ The reference implementation covers the full wallet-to-block path:
   restores, opens, funds, sends and exports the CLI's keyfile, plus DEX and
   Bridge pages, served beside a landing page from the hosted origins. The
   legacy Play route is hidden and unsupported.
-- A funded six-miner testnet (four fixed seats plus two traffic-owned role seats)
-  with a public faucet, deterministic bootstrap, Docker Compose stack, automated
-  deploy workflow and operator runbooks. The stack still resets on every deploy.
+- A funded six-miner testnet (four fixed seats plus two traffic-owned role
+  seats) with a public faucet, deterministic bootstrap, Docker Compose stack,
+  automated deploy workflow and operator runbooks. The stack still resets on
+  every deploy.
 
-The remaining work is about operational confidence, closing the gap between the
-DEX design and the shipped transaction set, removing trusted edges and preparing
-a mainnet decision. It is not a continuation of the protocol build.
+The remaining work is operational confidence, audit and measurement, and the
+mainnet decision. It is not a continuation of the protocol build.
 
 ### 1.1 Delivered since this page was written
 
-These were listed here as next steps when the testnet was at 0.12.0. They have
-shipped, and are recorded so the lists below stay honest.
+Every row below was a next step on this page first (it was written at 0.12.0).
+Recording the release that shipped it is what lets section 2 list only what is
+still open.
 
 | Work | Shipped | Where |
 | --- | --- | --- |
@@ -66,8 +72,12 @@ shipped, and are recorded so the lists below stay honest.
 | ETH↔SCCP HTLC bridge and signed order book | 0.24.0 | `chain/tx.py` (HTLC appliers), `bridge/`, `contracts/EthHtlc.sol`, `src/web/src/views/bridge`, `sccp bridge` |
 | Genesis premine and testnet bootstrap | 0.25.0 | `genesis/`, `docs/setup/TESTNET_DEPLOYMENT.md` |
 | Hosted app, landing page and split origins | 0.26.0 | `.github/workflows/deploy-explorer.yml`, `docs/setup/EXPLORER_DEPLOYMENT.md` |
+| Automated timeout-claim submission | 0.34.0 | `miner/engine_miner.py` signs the claim, submits it to `--node` by default, retries it through the shared nonce sequence and queues the proof that finalises it (`--no-submit-timeout-claims` keeps the manual path); `tests/unit/test_chain_timeout.py` covers dispute and finalisation |
 | Priority 1 hardening (DEX clearing, engine pins, storage, peers, provenance, resilience) | 0.46.0 | `chain/dex.py: clear_pool`, `chain/tx.py: plan_swaps`, `chess/fetch.py: networks`, `chain/storage.py: prune_snapshots`, `node/p2p.py: peer_bucket`, `node/discovery.py`, `node/provenance.py`, `miner/engine_miner.py: RelayPool`, `docs/design/ECONOMICS.md` |
+| Decision: no automated market maker | 0.46.0 | Liquidity stays operator-supplied (`BIG_PICTURE.md` §7.6); a future quoter needs an inventory cap and a kill switch before it touches real funds |
 | Commit-reveal swaps and multi-publisher seed lists | 0.48.0 | `chain/dex.py: swap_commitment`, `chain/tx.py: _validate_swap_commit`, `chain/state.py: SwapCommitment`, `wallet/service.py: build_swap_commit`, `sccp dex swap --private`, `node/discovery.py: SeedList.publisher`, `docs/operations/PEER_DISCOVERY.md` |
+| Pinned drand quicknet verifier | 0.49.0 | `protocol/drand.py` pins the chain hash and the 96-byte G2 public key and is injected by `sccp verify proof`; four real quicknet rounds are pinned in `tests/unit/test_drand.py` |
+| drand as a network parameter | unreleased | `config.py: drand_chain` (mainnet and testnet `quicknet`, devnet off), `chain/block.py: _check_drand` enforces it in both directions and the opening block carries `drand_round`/`drand_signature`, `node/drand.py` verifies before caching, `GET /v1/drand/{round}` proxies a verified round, `sccp node run --drand-url`; `tests/unit/test_drand_consensus.py`, `tests/unit/test_node_drand.py` |
 
 ---
 
@@ -89,27 +99,25 @@ operator can trust without looking.
 
 ### 2.2 Priority 0 — remove trusted operational edges
 
+`sccp miner run` submits timeout claims itself (0.34.0) and the drand verifier
+is pinned (0.49.0); both are recorded in section 1.1. One in-memory limit is
+left:
+
 | Work | Why it matters | Done when |
 | --- | --- | --- |
-| **Automate timeout-claim submission** (done) | The ledger, clock evidence and local claim verification exist, and `sccp miner run` now signs the claim, submits it to `--node` by default, retries it through the shared nonce sequence, and queues the proof that finalises it. | A flagged timed game produces and submits a claim without operator intervention; the engine-miner test covers submission and proof construction, and `tests/unit/test_chain_timeout.py` covers dispute and finalisation. |
-| **Pin a drand quicknet verifier** | `drand_used = 1` can only be verified when a caller injects a verifier. Without the pinned BLS12-381 check, production beacons cannot rely on drand. | A bundled verifier checks quicknet signatures against the pinned chain key; offline `sccp verify proof` accepts drand beacons and rejects bad ones. |
 | **Persist faucet limits** | Faucet cooldowns and client quotas are in memory and reset with the node. | Limits survive restarts and are shared by all node workers; abuse tests cover concurrent requests and restart behaviour. |
 
 ### 2.3 Priority 1 — harden the system
 
+The 0.46.0 hardening rows this table carried -- DEX clearing, engine pins, the
+storage lifecycle, peer hardening, provenance and relay resilience -- are
+recorded in section 1.1. What is left needs work outside this tree: an external
+audit and the measurement a long testnet run provides.
+
 | Work | Why it matters | Done when |
 | --- | --- | --- |
-| **Close the DEX execution gaps** (done, 0.46.0) | The design (`BIG_PICTURE.md` §6.2) called for a `deadline_height`, a single clearing price per pool per block and an optional commit-reveal swap; the shipped `swap` applied in transaction order inside the block and carried only `min_amount_out`, so ordering moved a later swap's price and a delayed swap never expired. | `deadline_height` (bounded to 1,000 blocks) and per-pool clearing landed in 0.46.0 (`chain/dex.py: clear_pool`, `chain/tx.py: plan_swaps`, computed once per block before any transaction); an order below its `min_amount_out` is cancelled. `PROTOCOL.md` §10.7 is normative; `BIG_PICTURE.md` §6.2 and `THREAT_MODEL.md` §4 are updated; `tests/unit/test_dex.py` and `tests/property/test_swap_auction.py` pin ordering, pro-rata and reserve invariants. The privacy half landed in 0.48.0 as an opt-in `swap_commit`/`swap` pair (§10.8, `tests/unit/test_swap_commit.py`); it changes what a mempool reveals, not how a block clears. |
 | **Audit the Ethereum bridge contract** | `contracts/EthHtlc.sol` holds counterparty funds and has had no external review or published static-analysis run. | An external audit covers `EthHtlc.sol` (timelocks, preimage handling, ether rejection, absence of an owner/upgrade path), a Slither-class scan is published, and findings are closed before mainnet use. **Cannot be closed in-tree; still open.** |
-| **Decide on automated market making** (decided, 0.46.0) | `sccp mm` and `sccp miner --auto-sell` were in the original plan and are not built. | Decided: no quoter ships. `BIG_PICTURE.md` §7.6 and this plan say liquidity is operator-supplied, and the DEX/bridge docs describe the manual flows. A future quoter needs an inventory cap and a kill switch before it touches real funds. |
 | **Calibrate bonds and rewards** (analysis done, measurement open) | Bond sizes are policy choices, not measured security parameters. | `docs/design/ECONOMICS.md` relates bond size, quota, subsidy and `k` to attack cost, including the self-play return arithmetic and the parameter changes that would matter. The remaining half is measurement: the 30-day testnet run must confirm or refute that return before mainnet values are frozen. |
-| **Populate roster diversity fields** (done, off chain) | `funder`, `subnet` and `asn` existed but nothing filled them, so pairing diversity was a heuristic over empty data. | `node/provenance.py` derives `funder` from the first non-faucet transfer and `subnet`/`asn` from the registered endpoint (opt-in resolution, bundled ASN table); `NodeService.epoch` serves them without changing `roster_root`. `tests/unit/test_provenance.py` covers the derivation, and `tests/unit/test_pairing.py` shows same-funder accounts being separated. |
-| **Pin engine artefacts completely** (done, 0.46.0) | The binary SHA-256 was committed, but NNUE networks were not pinned. | `data/engines.json` declares `network_mode` and pins every external network file; the fetcher verifies and extracts them; the certificate fingerprint folds network digests in; `sccp miner run --require-pinned-engine` refuses an unpinned profile or a mismatched network. Embedded-net builds are covered by the archive digest; `PROTOCOL.md` §5 documents the policy. |
-| **Add storage lifecycle controls** (done, 0.46.0) | The node keeps the full chain and every stored PGN. | `sccp chain storage` reports database/body/snapshot sizes, `sccp chain prune --snapshots --keep N` bounds snapshots (the only cache), `sccp chain export-pgn` writes one file per proof, and `docs/operations/DATA_LOSS.md` carries the retention rule and a restore rehearsal. Block bodies and PGNs are archival and never pruned, by decision. |
-| **Harden peer networking** (done, 0.46.0) | HTTP gossip had no discovery and no encryption, and the pre-mainnet audit found the node could be stopped by an oversized body, an unverified `peer` envelope or a full table. | Resource exhaustion stayed closed; added peer-table diversity caps (per host and per /24 or /64), hardened private/mapped/zoned checks, a bounded orphan pool, paged pull-sync over `GET /v1/blocks/bodies` with a 16-request budget, `--peer-file`, a low-peer warning, TLS on the listener with a refusal of plaintext non-loopback binds, and opt-in `--discover` with a vetted, IP-pinned dialer. `PROTOCOL.md` §14.3-14.5, `THREAT_MODEL.md` §4 and `TLS_AND_DNS.md` are updated. |
-| **Improve miner and relay resilience** (done, 0.46.0) | A miner reconnected, retried and handled multiple relays only as far as tests covered. | `RelayPool` fails over to configured fallbacks only on transport/5xx failures (`--relay-fallback`), the miner re-bases a match after a relay restart instead of refusing it, and duplicate joins/moves are refused. `tests/unit/test_relay_resilience.py` covers restarts, stale sessions, clock steps, duplicates and multiple endpoints. |
-| **Expand adversarial and property tests** (done for this pass) | The suite was strong on protocol edges but light on multi-node timing and resource exhaustion. | `tests/property/test_swap_auction.py` pins the auction's invariants under random batches; `tests/adversarial/test_reorg_mempool.py` covers orphan rebroadcast and TTL expiry; `tests/adversarial/test_resource_bounds.py` pushes the peer table, orphan pool, gossip cache and mempool past their bounds. |
-
 
 ### 2.4 Priority 2 — mainnet readiness
 
@@ -127,20 +135,48 @@ operator can trust without looking.
 
 ### 3.1 Protocol and consensus
 
-- **Finality.** Cumulative work is the only fork-choice rule. Bonded finality,
-  checkpoints or a finality gadget would reduce deep-reorg risk.
-- **Upgrade signalling.** Header version plus activation height is minimal; a
-  documented upgrade and rollback process is still needed.
-- **Light clients.** `state_root` and `roster_root` are committed but there is no
-  SPV or light-client verifier.
-- **Block and fee policy.** Block capacity, fee market and proof-count limits
-  have not been stress-tested.
+- **Finality.** Cumulative work is still the only fork-choice rule. The design is
+  pinned down in [`BONDS.md`](BONDS.md) 3 -- an epoch-boundary checkpoint attested
+  by roster seats, 2/3 of bonded weight, a node refusing to reorg a finalised
+  block, and a proven double-signature burning the whole registration bond -- but
+  it is not wired into a block yet. Two pieces are missing and both are
+  prerequisites, not polish: the attestations must ride in a block *after* the
+  checkpoint, because a header cannot commit to signatures over itself, so
+  `connect_block` needs the checkpoint header passed in from the chain; and
+  something has to *produce* the signatures, which means a signing loop in the
+  engine miner and a node route to collect them. Shipping the header field before
+  either exists would repeat the `max_games_per_block` mistake: a consensus field
+  that nothing supplies.
+- **Upgrade signalling.** Header version plus activation height is still minimal,
+  but the procedure is written down in [`UPGRADE.md`](UPGRADE.md): what a version
+  bump means, the devnet → testnet → mainnet rehearsal, moving the pinned hashes
+  in the same commit, the field-removal pattern, and why rollback is only safe
+  before the activation height.
+- **Light clients.** `state_root` and `roster_root` are committed, but there is
+  no SPV or light-client verifier.
+- **Block and fee policy.** [`CAPACITY.md`](CAPACITY.md) records what has been
+  measured: `state_root` costs ~10 µs per ledger leaf and is rebuilt every block
+  (0.5 s at 50,000 accounts), a real bootstrap block connects in well under a
+  millisecond, and the block-size cap has 23× headroom. That measurement is why
+  `MAINNET.k_max` is *not* capped in this pass: the binding limit is
+  `max_pgn_bytes`, and capping `k` would remove the retarget's only lever.
+  `max_games_per_block` is gone -- declared, validated, served, and read by
+  nothing -- so the payload now rejects it (`PROTOCOL.md` 10.2). The next piece
+  of work is an incremental `state_root`, which the account-growth table makes
+  the first thing that will hurt.
+- **Drand-attested beacons.** Done: `drand_chain` is a network parameter, so a
+  drand network's opening block carries the round its own median time past
+  derives and the signature is checked against the pinned quicknet key before it
+  is mixed into `B_e` (`PROTOCOL.md` 6). The rule is closed in both directions,
+  the miner fetches with retry and never falls back, and a node proxies a
+  verified round for miners with no egress. Testnet runs it to rehearse the path
+  before mainnet; at `seal_bits = 0` it rehearses the mechanism, not the
+  anti-grinding property.
 - **Removed quality layer.** There is no `challenge`, `panel_vote` or quality
   summary any more, so there is no appeal rule or ballot penalty to design: the
   layer was built, exercised on a testnet and removed (`PROTOCOL.md` 9.2,
   `WHITEPAPER.md` 16.7). Any quality opinion belongs off chain, against a
   published recipe, with no consensus weight.
-
 
 ### 3.2 Quality and game integrity
 
@@ -153,8 +189,10 @@ operator can trust without looking.
   draw needs both seats, because those attest intent rather than a position
   (`protocol/transcript.py`). Nothing separates a fabricated resignation from a
   real one: that is self-play, priced by the bond and by pairing diversity.
-- **Engine provenance.** Binary hashes help, but a repacked cheating engine and
-  unpinned networks remain outside the current guarantee.
+- **Engine provenance.** The certificate records the binary and the network
+  digests the miner loaded, and `--require-pinned-engine` refuses to start on a
+  mismatch with `data/engines.json`; but a miner reports its own check, so
+  nothing proves the process that produced the moves is the one it declared.
 
 ### 3.3 Economics
 
@@ -174,10 +212,12 @@ operator can trust without looking.
 
 - **Peer discovery.** Static peers are the default and the documented process
   (`--peer`, `--peer-file`); opt-in seed discovery (`--discover`) resolves a
-  small seed list through a vetted, IP-pinned dialer. What is still missing is a
-  seed list operated by more than one party, peer-exchange into the dial set,
-  and any outbound gossip pusher: a node still propagates only what clients send
-  it and what its peers pull.
+  small seed list through a vetted, IP-pinned dialer. A list may name its
+  publisher, but that is metadata an operator reads and the node does not
+  authenticate, and the bundled `data/seeds.json` is curated by one party. What
+  is still missing is a dial set assembled from independent publishers,
+  peer-exchange and any outbound gossip pusher: a node still propagates only
+  what clients send it and what its peers pull.
 - **Transport security.** The API has no transport authentication. The node now
   serves TLS directly (`--tls-cert`/`--tls-key`) and refuses a plaintext bind on
   a non-loopback interface unless `--i-terminate-tls-elsewhere` says a proxy is
@@ -198,20 +238,28 @@ operator can trust without looking.
 - **Multi-relay operation.** Proofs are portable, but running and switching
   relays is not yet a first-class workflow.
 
-
 ### 3.5 Developer experience and assurance
 
 - **Specification drift.** `PROTOCOL.md`, the OpenAPI fixture and the code must
   change together. `tests/unit/test_whitepaper_coverage.py` pins the transaction
   and API tables, and `test_docs_addresses.py` and `test_docs_block_pacing.py`
   pin selected prose, but no test walks the guides end to end.
+- **Shared transaction vectors.** `scripts/make_web_vectors.py` regenerates the
+  register and transfer bodies, the keyfile vector and the match fixtures, but
+  the pool, swap and HTLC builders are asserted only by vitest expectations
+  written by hand, so a txid-moving change in `chain/tx.py` for those bodies
+  would not fail `make check` (`BIG_PICTURE.md` §4.5).
+- **Variant tooling.** `scripts/play_miner.py` and
+  `scripts/export_block_games.py` take no `--variant`, so a game played or
+  exported locally is standard chess only (`BIG_PICTURE.md` §5.5).
 - **Load and soak testing.** The default suite is fast and deterministic but
   does not measure throughput, latency or long-run memory use.
-- **Browser UI assurance.** `src/web` is covered by vitest (26 files, 244 tests
-  at 0.46.0) with a stub DOM, which catches builder and rendering regressions but
-  never opens a real file dialog or talks to a live node. There is no Playwright
-  or devnet end-to-end run, so "create a wallet, fund it, send, export the
-  keyfile, open it with the CLI" is exercised by hand (see `BIG_PICTURE.md` §4.5).
+- **Browser UI assurance.** `src/web` is covered by vitest (26 files, 245 tests
+  at 0.49.0) with a stub DOM, which catches builder and rendering regressions
+  but never opens a real file dialog or talks to a live node. There is no
+  Playwright or devnet end-to-end run, so "create a wallet, fund it, send,
+  export the keyfile, open it with the CLI" is exercised by hand (see
+  `BIG_PICTURE.md` §4.5).
 - **Fuzzing.** Expand fuzzing beyond PGNs to transactions, blocks, gossip
   envelopes, pool swaps and HTLC payloads.
 - **Release automation.** Version checks exist; reproducible builds, signed
@@ -226,7 +274,8 @@ operator can trust without looking.
 Every change should still meet the following bar:
 
 - Tests at the right layer; `make check` green.
-- Wire-format or consensus changes update `docs/design/PROTOCOL.md` in the same change.
+- Wire-format or consensus changes update `docs/design/PROTOCOL.md` in the same
+  change.
 - Consensus changes include a golden-chain update and a migration note.
 - New dependencies are justified in the change description.
 - README and operator instructions remain accurate; broken instructions are a
@@ -243,4 +292,3 @@ Before any mainnet launch:
 - Incident, upgrade and key-rotation runbooks rehearsed.
 - Legal and licensing review completed, or an explicit decision made to remain
   testnet-only.
-

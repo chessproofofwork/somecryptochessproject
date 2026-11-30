@@ -20,6 +20,7 @@ from sccp.chain.block import (
     apply_block_body,
     block_hash,
     epoch_beacon,
+    expected_drand_round,
     merkle_root_of,
     minted_subsidy,
     minted_variant_rewards,
@@ -29,7 +30,12 @@ from sccp.chain.block import (
 from sccp.chain.chain import Chain, Reorg
 from sccp.chain.difficulty import Difficulty, next_difficulty, seal_valid
 from sccp.chain.mempool import Mempool
-from sccp.chain.state import MAX_RECENT_TIMESTAMPS, ZERO_HASH, EpochRecord
+from sccp.chain.state import (
+    MAX_RECENT_TIMESTAMPS,
+    ZERO_HASH,
+    EpochRecord,
+    first_matchable_epoch,
+)
 from sccp.chain.tx import make_coinbase
 from sccp.config import NetworkParams
 from sccp.crypto.address import encode_address
@@ -39,6 +45,19 @@ from sccp.protocol.models import Block, BlockHeader
 
 MAX_SEAL_ATTEMPTS: int = 1 << 24
 """Upper bound on seal nonces before giving up; ``seal_bits = 0`` needs one."""
+
+
+@dataclass(frozen=True, slots=True)
+class DrandAttestation:
+    """A drand round the caller has already fetched for an epoch boundary.
+
+    The builder does no network I/O and no consensus work: it mixes the round
+    into ``B_e`` exactly as :func:`sccp.chain.block.epoch_beacon` will, and is
+    the block that will be rejected if the round or signature is wrong.
+    """
+
+    round: int
+    signature: str
 
 
 @dataclass(slots=True)
@@ -86,15 +105,51 @@ class BlockBuilder:
             last_k_change_height=state.last_k_change_height,
         )
 
-    def _epoch_view(self, epoch: int, height: int, prev_hash: str) -> tuple[str, str]:
+    def _epoch_view(
+        self,
+        epoch: int,
+        height: int,
+        prev_hash: str,
+        drand: DrandAttestation | None = None,
+    ) -> tuple[str, str]:
         """The beacon hash and roster root a block at ``height`` must declare."""
         params = self.params
         probe = self.chain.state.copy()
         record: EpochRecord | None
         if height % params.epoch_length == 0:
-            beacon = epoch_beacon(params, probe, epoch, prev_hash)
+            if epoch < first_matchable_epoch(params):
+                if drand is not None:
+                    raise ChainError(
+                        f"epoch {epoch} has no beacon, so an attestation cannot be mixed in"
+                    )
+                beacon = None
+            else:
+                expected = expected_drand_round(params, probe)
+                if params.drand_required:
+                    if drand is None:
+                        raise ChainError(
+                            f"epoch {epoch} opens on a drand network: "
+                            f"round {expected} must be fetched before the boundary block"
+                        )
+                    if drand.round != expected:
+                        raise ChainError(
+                            f"attestation is for drand round {drand.round}, "
+                            f"this history derives round {expected}"
+                        )
+                elif drand is not None:
+                    raise ChainError(f"{params.network_id} does not use drand")
+                beacon = epoch_beacon(
+                    params,
+                    probe,
+                    epoch,
+                    prev_hash,
+                    drand_round=drand.round if drand is not None else None,
+                    drand_signature=drand.signature if drand is not None else None,
+                )
             record = probe.open_epoch(epoch, beacon=beacon, height=height)
         else:
+            if drand is not None:
+                raise ChainError("a drand attestation belongs to the block that opens an epoch")
             record = probe.epochs.get(epoch)
             if record is None:
                 raise ChainError(f"epoch {epoch} was never opened")
@@ -135,7 +190,13 @@ class BlockBuilder:
             return pending
         return max(0, pending - blocks_left)
 
-    def build(self, *, timestamp: int, now: int | None = None) -> Block | None:
+    def build(
+        self,
+        *,
+        timestamp: int,
+        now: int | None = None,
+        drand: DrandAttestation | None = None,
+    ) -> Block | None:
         """Build the next block, or ``None`` when this miner cannot claim one.
 
         A miner without an eligible proof builds a heartbeat block instead: one
@@ -144,7 +205,9 @@ class BlockBuilder:
 
         ``now`` is accepted for symmetry with
         :meth:`sccp.chain.chain.Chain.add_block` and is not used to choose the
-        timestamp; the caller owns that.
+        timestamp; the caller owns that. ``drand`` is the attestation the block
+        carries when it opens an epoch on a drand network; on such a network a
+        boundary block cannot be built without it.
         """
         del now
         params = self.params
@@ -179,7 +242,7 @@ class BlockBuilder:
 
         epoch = height // params.epoch_length
         prev_hash = self.chain.tip_hash
-        beacon_hash, roster_root = self._epoch_view(epoch, height, prev_hash)
+        beacon_hash, roster_root = self._epoch_view(epoch, height, prev_hash, drand)
         provisional = BlockHeader(
             version=HEADER_VERSION,
             network=params.network_id,
@@ -191,6 +254,8 @@ class BlockBuilder:
             timestamp=timestamp,
             epoch=epoch,
             beacon_hash=beacon_hash,
+            drand_round=drand.round if drand is not None else None,
+            drand_signature=drand.signature if drand is not None else None,
             wins_required=difficulty.wins_required,
             seal_bits=difficulty.seal_bits,
             seal_nonce=0,
@@ -246,4 +311,4 @@ class BlockBuilder:
         return block, self.chain.add_block(block)
 
 
-__all__ = ["MAX_SEAL_ATTEMPTS", "BlockBuilder"]
+__all__ = ["MAX_SEAL_ATTEMPTS", "BlockBuilder", "DrandAttestation"]

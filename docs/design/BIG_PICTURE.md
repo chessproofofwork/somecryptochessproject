@@ -1,6 +1,6 @@
 # The big picture: a wallet, a bridge and a DEX
 
-> **Status (tree at 0.48.0).** Implemented except for the optional `wETH`
+> **Status (tree at 0.49.0).** Implemented except for the optional `wETH`
 > federation and the items marked **not built**. The browser wallet (section 4),
 > variant assets (section 5), the native DEX (section 6) and the trustless
 > ETH<->SCCP HTLC bridge (section 7) are in the tree; the bridge contract is
@@ -42,7 +42,7 @@ That gives four deliverables, in dependency order:
 | Native DEX | pools, LP positions and swaps between on-chain assets | new transaction types, `pools` in state | 0.24.0, shipped |
 | ETH<->ZQWX bridge | HTLC atomic swaps; no custodian, no wrapped peg | new transaction types, `htlcs` in state, one Ethereum contract | 0.24.0, shipped |
 
-All four shipped between 0.22.0 and 0.24.0, and the tree is at 0.48.0. The
+All four shipped between 0.22.0 and 0.24.0, and the tree is at 0.49.0. The
 `sccp/v2` fork this document assumed did not happen: `PROTOCOL_VERSION` is still
 1, the domains stayed `sccp/v1/...`, and `PROTOCOL.md` documents the new
 transaction types as part of v1 (section 5.1).
@@ -384,7 +384,7 @@ as zero; a fresh replay from genesis counts every historical slash.
 | `htlc_claim` | new | `{htlc_id, preimage, public_key}` |
 | `htlc_refund` | new | `{htlc_id, public_key}` |
 | `register` | extended | `{public_key, endpoint, engine, bond, variant?}`; `variant` defaults to `standard` and is fixed until the account unregisters |
-| `register_token` | new | `{ticket, display_name, symbol, ruleset, openings?, subsidy, decimals?, initial_supply?, halving_interval?, max_supply?, min_plies?, max_games_per_block?, opening_book?, time_control_initial_ms?, time_control_increment_ms?, time_control_delay_ms?, time_control_first_moves?, time_control_periods?, public_key}`; adds an immutable variant token and a derived asset id |
+| `register_token` | new | `{ticket, display_name, symbol, ruleset, openings?, subsidy, decimals?, initial_supply?, halving_interval?, max_supply?, min_plies?, opening_book?, time_control_initial_ms?, time_control_increment_ms?, time_control_delay_ms?, time_control_first_moves?, time_control_periods?, public_key}`; adds an immutable variant token and a derived asset id |
 | `availability` | unchanged | `{epoch, max_games, commitment, public_key}`; the variant comes from the account, so a registration plays one discipline |
 
 Workstream B shipped with **no `create_asset` transaction**: the asset set was
@@ -426,7 +426,6 @@ class VariantParams:
     halving_interval: int | None
     max_supply: int | None    # set together with halving_interval
     min_plies: int
-    max_games_per_block: int  # declared and served, not consulted by consensus
     opening_book: str         # book id, or "none"; token lines default to token-<ticket>
     openings: tuple[tuple[str, ...], ...]  # token SAN lines; empty uses the book when it fits
 ```
@@ -453,13 +452,13 @@ Rules that follow from it:
   coinbase payload's `variant_rewards` map, paid to the block miner exactly as
   the native subsidy is; a block that settles only variant games mints that asset
   and no ZQWX. Standard's output is unchanged from v1.
-- **Block capacity is `wins_required`, not per variant.** A block must carry
+- **Block capacity is `wins_required`.** A block must carry
   exactly the scheduled number of proofs (or be an allowed proofless block that
   carries exactly one transaction), so how much of a variant reaches the chain is
-  decided by k and by the roster, not by `max_games_per_block`. That field is
-  declared, validated and published in `/v1/params`, and no consensus check reads
-  it -- a live knob that does nothing yet, flagged in
-  [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md).
+  decided by k and by the roster. There is no per-token cap: a
+  `max_games_per_block` field was declared, validated and published while no
+  consensus check read it, and it was removed rather than left as a knob that
+  reads like a promise (`PROTOCOL.md` 10.2).
 - **Endowments were not built.** No variant parameter pays a founding account
   over `endowment_drain_epochs`; issuance is the subsidy schedule alone.
 - **Fees stay in ZQWX.** A variant asset is a reward and a store of the corpus,
@@ -910,7 +909,7 @@ mainnet rather than testnet. Page-reload recovery is manual, not Playwright.
 ## 8. Release train
 
 The train below is history through 0.30.0, plus the milestones still open.
-`CHANGELOG.md` carries the itemised history from 0.31.0 to 0.48.0, where the
+`CHANGELOG.md` carries the itemised history from 0.31.0 to 0.49.0, where the
 patch cadence outgrew this table; the rows here remain the plan's original
 checkpoints.
 

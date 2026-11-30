@@ -101,12 +101,13 @@ competing honestly. It is not "cheating is impossible".
 | --- | --- | --- |
 | Fabricated game without a certificate | `verify_win_proof` requires both seat signatures over the certificate, the beacon-selected opening, a legal PGN, and matching `game_hash`/`plies` (`protocol/verification.py`, `tests/unit/test_verification.py`) | A fabricated game that is *legal and co-signed* is out of scope (that is self-play, below) |
 | Sybil pairing | Pairing prefers identity-diverse opponents; bond and funding heuristics live at the operator layer (`protocol/pairing.py`) | Distinct infrastructure and independent funding defeat the heuristic |
-| Opponent shopping | Commit-reveal beacon selects opening and pairing; every node recomputes it (`protocol/beacon.py`, `protocol/pairing.py`) | Last-revealer bias when `drand_used = 0`; no slashing evidence for one bit |
+| Opponent shopping | Commit-reveal beacon selects opening and pairing; every node recomputes it, and on mainnet and testnet it is mixed with a pinned drand round (`protocol/beacon.py`, `protocol/pairing.py`, `chain/block.py: _check_drand`) | A colluding roster still controls the reveal nonces; drand removes the *free bit* but not the smaller bias that needs seal work to exploit, and testnet (`seal_bits = 0`) rehearses the path without that property. On a drand network an outage is a liveness dependency: boundaries wait for the round |
 | Matchmaker censorship | Any node recomputes matchups from the beacon; miners may submit proofs earned elsewhere | Liveness still needs *some* relay |
 | Loser stalls to deny a win | Clocks auto-flag, receipts are signed, a bonded `timeout_claim` has a dispute window, and finalising charges the staller 10% of the miner bond split claimant/quorum/burn (`protocol/clocks.py`, `chain/timeout.py: apply_stall_slash`) | Needs available witnesses (the relay refuses to pair below quorum); see forged timeout |
 | Forged timeout | Receipt signatures, monotonic plies, later-move dispute, claimant bond (`chain/timeout.py`) | A colluding witness quorum can still fabricate a flag; the bond plus the 10% stall slash make a false claim expensive but not impossible |
 | Replayed game | `game_hash`/`match_id` registries, proof-id uniqueness, registries rebuilt on reorg (`chain/state.py`, `chain/tx.py`) | A game can be reused on a competing fork inside the finality window |
 | Self-assigned or inflated Elo | Ratings are not consensus state: no block field, transaction or route accepts a rating, and the node replays settled proofs with Glicko-2 (`ratings.py`, `node/service.py: ratings`, `tests/unit/test_ratings.py`) | Two colluding seats can trade wins and inflate each other; a rating measures results, not intent, and is provisional until 10 games |
+| drand endpoint unavailable, stale or lying | A boundary block requires the round its own history derives, and the pinned verifier checks the signature before it is mixed in; the node caches verified rounds and serves them at `/v1/drand/{round}`, and the miner never falls back to a drand-less beacon (`node/drand.py`, `chain/block.py`) | Liveness: while no round can be fetched the boundary stalls (safe, visible, recoverable once quicknet publishes). A wrong or forged round is rejected, not adopted |
 | Invalid block | Full validation on receipt and on replay, headers-first sync (`chain/block.py`, `chain/chain.py`, `node/service.py: sync_from`, `node/p2p.py: plan_sync`) | A bug in validation code; tested, not proven absent |
 | Quantum forgery of a spend | Every address is a version-1 program over the full 32-byte digest, every transaction signature must have both Ed25519 and ML-DSA-65 halves verify over the same scheme-tagged txid, and there is no classical path to fall back to (`crypto/pq.py`, `crypto/address.py`, `chain/tx.py`, `tests/unit/test_pq.py`) | Breaking ML-DSA-65 (or its implementation) is the only way in; the curve is young and its implementation surface is larger than Ed25519's |
 | Quantum forgery of a game result or clock | Certificates and results are hybrid-signed, and the result payload carries `move_commitment`; refused-checkmate and flag evidence carry a witness-quorum hybrid checkpoint over the folded stream (`protocol/commitments.py`, `protocol/clocks.py`, `chain/timeout.py`, `tests/unit/test_commitments.py`, `tests/unit/test_clocks.py`) | A colluding witness quorum can still fabricate a flag; per-ply signatures stay Ed25519 and are only as good as the checkpoint that anchors them |
@@ -258,6 +259,7 @@ Goal: appear stronger than the games support
 | A miner cannot set its own displayed rating | Implemented: the rating is a pure function of settled proofs, with no wire field and no submit route; the node recomputes it from the adopted chain | `ratings.build_ledger`, `node/service.py: ratings` |
 | ML-DSA-65 is available wherever a signature is verified | Backend-gated by `cryptography`: verification returns `False` and key generation raises `PQUnavailableError` when the OpenSSL build has no ML-DSA provider, and `node run`, `miner run`, the relay and `devnet up` call `require_pq()` and refuse to start | `crypto/pq.py`, `errors.PQUnavailableError` |
 | The browser's ML-DSA-65 agrees with the reference implementation | Pinned by vectors: the public key derived from the master seed is byte-identical to Python's, vitest verifies Python-produced hybrid signatures, and the node accepts browser-signed transactions. The residual risk is supply chain, not cryptography: the bundle trusts `@noble/post-quantum` | `web/src/lib/keys.ts`, `keys.test.ts`, `tx.test.ts` |
+| The pinned drand key is quicknet's, and a signature counts only for its round | Implemented: the chain hash and 96-byte G2 public key are constants -- no key is fetched -- and verification requires `e(sig, G2) = e(H(SHA256(u64(round))), pk)`, so a signature from another key or round fails. Four published rounds are pinned in the tests, each checked against `randomness = SHA256(signature)` first. `py_ecc` is the one added crypto dependency; a bug there rejects a valid beacon rather than accepting a forged one | `protocol/drand.py`, `tests/unit/test_drand.py` |
 | A DEX swap cannot pay out more than the curve allows | Implemented: reserves are consensus state under the state root, every operation recomputes them with integer maths that rounds in the pool's favour, and the clearing auction never pays a direction more than its reserve plus the opposite direction's input | `chain/dex.py`, `tests/unit/test_dex.py` |
 | A swap price is what the user asked for | Implemented: one clearing price per pool per block makes a swap's fill independent of block order, `min_amount_out` cancels an order below its floor, and `deadline_height` refuses a stale one | `chain/tx.py: plan_swaps`, `_validate_swap`; BIG_PICTURE 6.2 |
 | An HTLC cannot be claimed by the wrong party or after the timelock | Implemented: claim requires the beneficiary's hybrid signature plus the exact preimage and is void at `timelock_height`; refund requires the payer's signature and the height | `chain/tx.py: _validate_htlc_claim`, `::_validate_htlc_refund`, `tests/unit/test_bridge.py` |
@@ -265,23 +267,37 @@ Goal: appear stronger than the games support
 
 Open items that affect this model:
 
-1. A `drand` BLS verifier, so `drand_used = 1` is verifiable offline.
-2. Bonded finality, so a reorg cannot un-slash a miner.
-3. Benchmarks for games/minute with mock engines (see the implementation plan);
+1. Bonded finality, so a reorg cannot un-slash a miner.
+2. Benchmarks for games/minute with mock engines (see the implementation plan);
    published figures are still estimates, not measurements.
-4. Populated `funder`/`subnet` roster fields, so the pairing-diversity heuristic
+3. Populated `funder`/`subnet` roster fields, so the pairing-diversity heuristic
    has real data instead of the empty strings it tolerates today. The node now
    derives them off chain (`node/provenance.py`, served on `/v1/epochs/{e}`);
    they are not consensus state, so a verifier that needs them must repeat the
    derivation.
-5. An off-chain quality indexer, if anyone wants a published signal about how
+4. An off-chain quality indexer, if anyone wants a published signal about how
    strong a miner's chess is. It must stay out of consensus (`PROTOCOL.md` 9.2).
-6. A commit-reveal swap shipped in 0.48.0 (`swap_commit`, `PROTOCOL.md` 10.8) as
+5. A commit-reveal swap shipped in 0.48.0 (`swap_commit`, `PROTOCOL.md` 10.8) as
    the opt-in privacy path beside single-price clearing; what remains is a
    private mempool or a threshold encryption of the reveal, if the leak of *who*
    is trading turns out to matter as much as *what*.
-7. An external audit of `contracts/EthHtlc.sol` plus a published static-analysis
+6. An external audit of `contracts/EthHtlc.sol` plus a published static-analysis
    run (Slither or equivalent). This gates the bridge's mainnet use.
+
+The drand verifier is pinned and now *supplied*: `protocol/drand.py` holds
+quicknet's chain key, and on every network with `drand_chain` set, the block that
+opens an epoch must carry the round its own median time past derives, which
+`connect_block` checks (`_check_drand`) before the signature is mixed into
+`B_e`. The residual is the dependency, not the verifier: quicknet is a public
+service, so a genuine outage delays an epoch boundary until the round is
+published. That is a stall, not a fork -- every node computes the same round
+from the same history, so nobody can substitute one -- and the mitigations are
+operational: the node's verified round cache and `/v1/drand/{round}` proxy, the
+`--drand-url` template for a deployment with no egress, and an alert on the
+distance between the tip's required round and the last verified one. Testnet
+runs the same path at `seal_bits = 0` to rehearse fetch, carry and check; it
+does not rehearse the anti-grinding property, because without seal work a miner
+loses nothing by picking the beacon it prefers.
 
 ## 7. Explicit non-goals
 

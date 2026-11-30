@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "sccp"
-version = "0.48.0"
+version = "0.49.0"
 description = "Some Crypto Chess Project: a cryptocurrency whose proof of work is winning chess games"
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -41,6 +41,11 @@ dependencies = [
   "httpx>=0.28,<1",
   "typer>=0.29,<1",
   "rich>=15,<16",
+  # BLS12-381 pairing for the pinned drand quicknet verifier
+  # (sccp/protocol/drand.py). `cryptography` has no BLS12-381, and a drand
+  # beacon is unverifiable without a pairing check, so this is the one extra
+  # crypto dependency. It is imported lazily: `drand_used = 0` never pays for it.
+  "py_ecc>=8,<9",
 ]
 
 [project.optional-dependencies]

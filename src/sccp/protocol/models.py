@@ -499,6 +499,12 @@ class BlockHeader(ProtocolModel):
     timestamp: int = Field(ge=0)
     epoch: int = Field(ge=0)
     beacon_hash: DigestHex
+    #: The pinned drand round and signature the epoch beacon was mixed with.
+    #: Both are set on the opening block of an epoch on a drand network, both
+    #: are absent everywhere else, and the pair is covered by ``prev_hash``
+    #: through the beacon itself: ``B_e = H(digest || signature)``.
+    drand_round: int | None = Field(default=None, ge=1)
+    drand_signature: str | None = Field(default=None, pattern=r"^[0-9a-f]{96}$")
     wins_required: int = Field(ge=1)
     seal_bits: int = Field(ge=0, le=32)
     seal_nonce: int = Field(ge=0)
