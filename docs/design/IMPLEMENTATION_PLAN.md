@@ -6,7 +6,10 @@
 > engineering document. It lists the work still needed, in priority order, and
 > the areas where the current implementation should be improved. Wire formats
 > and consensus rules are normative in [`PROTOCOL.md`](PROTOCOL.md); the
-> adversary analysis is in [`THREAT_MODEL.md`](THREAT_MODEL.md); the design the
+> adversary analysis is in [`THREAT_MODEL.md`](THREAT_MODEL.md); every bond and
+> every slash is in [`BONDS.md`](BONDS.md); what a block costs is measured in
+> [`CAPACITY.md`](CAPACITY.md); the upgrade and rollback procedure is in
+> [`UPGRADE.md`](UPGRADE.md); the design the
 > release train followed is in [`BIG_PICTURE.md`](BIG_PICTURE.md); the bond and
 > reward analysis is in [`ECONOMICS.md`](ECONOMICS.md).
 
@@ -132,17 +135,35 @@ audit and the measurement a long testnet run provides.
 
 ### 3.1 Protocol and consensus
 
-- **Finality.** Cumulative work is the only fork-choice rule. Bonded finality,
-  checkpoints or a finality gadget would reduce deep-reorg risk.
-- **Upgrade signalling.** Header version plus activation height is minimal; a
-  documented upgrade and rollback process is still needed.
+- **Finality.** Cumulative work is still the only fork-choice rule. The design is
+  pinned down in [`BONDS.md`](BONDS.md) 3 -- an epoch-boundary checkpoint attested
+  by roster seats, 2/3 of bonded weight, a node refusing to reorg a finalised
+  block, and a proven double-signature burning the whole registration bond -- but
+  it is not wired into a block yet. Two pieces are missing and both are
+  prerequisites, not polish: the attestations must ride in a block *after* the
+  checkpoint, because a header cannot commit to signatures over itself, so
+  `connect_block` needs the checkpoint header passed in from the chain; and
+  something has to *produce* the signatures, which means a signing loop in the
+  engine miner and a node route to collect them. Shipping the header field before
+  either exists would repeat the `max_games_per_block` mistake: a consensus field
+  that nothing supplies.
+- **Upgrade signalling.** Header version plus activation height is still minimal,
+  but the procedure is written down in [`UPGRADE.md`](UPGRADE.md): what a version
+  bump means, the devnet → testnet → mainnet rehearsal, moving the pinned hashes
+  in the same commit, the field-removal pattern, and why rollback is only safe
+  before the activation height.
 - **Light clients.** `state_root` and `roster_root` are committed, but there is
   no SPV or light-client verifier.
-- **Block and fee policy.** Block capacity, fee market and proof-count limits
-  have not been stress-tested (`CAPACITY.md` records what has been measured).
-  `max_games_per_block` is gone: it was declared, validated and served in
-  `/v1/params` while no consensus check read it, so the payload now rejects it
-  (`PROTOCOL.md` 10.2).
+- **Block and fee policy.** [`CAPACITY.md`](CAPACITY.md) records what has been
+  measured: `state_root` costs ~10 µs per ledger leaf and is rebuilt every block
+  (0.5 s at 50,000 accounts), a real bootstrap block connects in well under a
+  millisecond, and the block-size cap has 23× headroom. That measurement is why
+  `MAINNET.k_max` is *not* capped in this pass: the binding limit is
+  `max_pgn_bytes`, and capping `k` would remove the retarget's only lever.
+  `max_games_per_block` is gone -- declared, validated, served, and read by
+  nothing -- so the payload now rejects it (`PROTOCOL.md` 10.2). The next piece
+  of work is an incremental `state_root`, which the account-growth table makes
+  the first thing that will hurt.
 - **Drand-attested beacons.** Done: `drand_chain` is a network parameter, so a
   drand network's opening block carries the round its own median time past
   derives and the signature is checked against the pinned quicknet key before it

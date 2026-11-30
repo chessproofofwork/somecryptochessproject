@@ -1015,10 +1015,11 @@ def connect_block(
     for asset, amount in rewards.items():
         work.credit_asset_coinbase(header.miner, asset, amount, header.height)
 
-    if header.state_root != work.state_root():
+    root = work.state_root()
+    if header.state_root != root:
         _fail(
             BlockFailure.STATE_ROOT,
-            f"header state root is {header.state_root}, the block applies to {work.state_root()}",
+            f"header state root is {header.state_root}, the block applies to {root}",
         )
 
     parent_difficulty = parent_state.difficulty

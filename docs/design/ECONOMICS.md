@@ -80,7 +80,7 @@ paired.
 | Engine compute | `nodes_per_move = 250,000` | about a second per move on one core for a modern engine; 5 games × ~120 plies per epoch is a few minutes of CPU |
 | Registration bond | 500 ZQWX, locked for `registration_epochs = 30` epochs, `unbond_delay = 1,000` blocks | returned on unbond, not spent; the cost is the opportunity cost of holding it |
 | Clock-witness bond | 50 ZQWX | for a witness seat, not a miner |
-| Timeout-claim bond | 10 ZQWX per claim | forfeited if the claim is disproved |
+| Timeout-claim bond | 10 ZQWX per claim | returned on dispute or finalisation; a false claim costs its fee, not its bond (`BONDS.md` §2) |
 | Fees | 0.00001 ZQWX per transaction | availability, reveal and registration transactions; negligible |
 
 A miner's real cost is therefore the bond (capital) plus a few minutes of CPU
@@ -183,8 +183,8 @@ Bitcoin does not exist here yet.
 | Bond | Value | Slashed when | Where |
 | --- | --- | --- | --- |
 | Registration | 500 ZQWX | not slashed; the bond is returned after `unbond_delay` | `chain/tx.py: _validate_register` |
-| Clock witness | 50 ZQWX | a witness that signs contradictory receipts is removed from the quorum; the bond is returned on unbond | `chain/timeout.py`, `state.active_witnesses` |
-| Timeout claim | 10 ZQWX per claim | the claim is disproved by the flagged seat's move, in which case the claimant forfeits it | `chain/timeout.py` |
+| Clock witness | 50 ZQWX | a witness that signs contradictory receipts has its whole bond burned and is de-registered, not merely removed from the quorum | `chain/timeout.py: apply_slash`, `state.active_witnesses` |
+| Timeout claim | 10 ZQWX per claim | never forfeited: a disproved claim is void and its bond is returned, so the cost of a false claim is the fee | `chain/timeout.py: apply_dispute` |
 | Stall (proven time forfeit) | 10% of the loser's bond | a proven stall, split between claimant, signing witnesses and burn | `chain/timeout.py: apply_stall_slash` |
 
 The claim bond is what stops a miner from spamming claims against an opponent
