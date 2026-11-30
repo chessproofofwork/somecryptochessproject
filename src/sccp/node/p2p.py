@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import ipaddress
 import random
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from enum import StrEnum
 from hashlib import sha256
@@ -65,8 +65,21 @@ BAN_SECONDS = 300
 MAX_SEEN_OBJECTS = 4096
 """Dedupe cache bound per gossip kind; the least recently seen entry goes first."""
 
+SYNC_PAGE = 200
+"""Blocks per page when a peer serves ``GET /v1/blocks`` (its own maximum)."""
+
+MAX_SYNC_REQUESTS = 16
+"""HTTP requests one pull-sync may spend, so a sync is bounded work per peer."""
+
+
 MAX_PEER_IDLE_SECONDS = 3_600
 """How long a gossiped peer may go unheard from before it is forgotten."""
+
+MAX_PEER_PER_HOST = 2
+"""Untrusted table slots one host name or literal address may hold."""
+
+MAX_PEER_PER_SUBNET = 4
+"""Untrusted table slots one IPv4 /24 or IPv6 /64 may hold."""
 
 PEER_URL_MAX_LENGTH = 256
 """Longest peer base URL this node will store."""
@@ -127,16 +140,54 @@ def validate_peer_url(url: str, *, allow_private: bool = False) -> str:
     return url.rstrip("/")
 
 
-def _private_host(host: str) -> bool:
-    """Whether ``host`` is a loopback, private, link-local or otherwise local name."""
+def is_private_host(host: str) -> bool:
+    """Whether ``host`` is a loopback, private, link-local or otherwise local name.
+
+    The checks cover the shapes that have historically slipped past a
+    ``is_private`` test: an unspecified address (``0.0.0.0``, ``::``) is not
+    global, an IPv6 zone id (``fe80::1%eth0``) is never a global unicast
+    address, and an IPv4-mapped IPv6 address (``::ffff:127.0.0.1``) is judged by
+    the IPv4 address it carries rather than by the IPv6 spelling.
+    """
     lowered = host.lower().rstrip(".")
     if lowered == "localhost" or lowered.endswith(".localhost"):
+        return True
+    if "%" in lowered:
+        # A scoped address or a zone id can only name a local interface, and
+        # ipaddress() does not parse it: refuse it rather than fall through to
+        # "it is a name".
         return True
     try:
         address = ipaddress.ip_address(lowered)
     except ValueError:
         return False
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        return not address.ipv4_mapped.is_global
     return not address.is_global
+
+
+_private_host = is_private_host
+"""Backwards-compatible private name for :func:`is_private_host`."""
+
+
+def peer_bucket(url: str) -> tuple[str, str]:
+    """A coarse diversity bucket for ``url``: a host limit or an IP subnet.
+
+    Peer diversity (PROTOCOL.md section 14) starts with the table: a single
+    operator should not be able to occupy it from one host name or one /24.
+    A literal IPv4 address is bucketed by its /24 and a literal IPv6 address by
+    its /64 block, because those are the units an operator hands out; a name is
+    bucketed by itself, since resolving it here is exactly what the dialer
+    refuses to do without vetting.
+    """
+    host = (urlsplit(url).hostname or "").lower().rstrip(".")
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return ("host", host)
+    if isinstance(address, ipaddress.IPv6Address):
+        return ("subnet", str(ipaddress.ip_network(f"{address}/64", strict=False)))
+    return ("subnet", str(ipaddress.ip_network(f"{address}/24", strict=False)))
 
 
 class GossipKind(StrEnum):
@@ -302,6 +353,10 @@ class PeerTable:
     max_peers: int = 64
     idle_seconds: int = MAX_PEER_IDLE_SECONDS
     """How long an untrusted peer survives without being heard from (0: forever)."""
+    max_per_host: int = MAX_PEER_PER_HOST
+    """How many untrusted slots one host name or literal address may hold."""
+    max_per_subnet: int = MAX_PEER_PER_SUBNET
+    """How many untrusted slots one IPv4 /24 or IPv6 /64 may hold."""
     records: dict[str, PeerRecord] = field(default_factory=dict)
 
     def __len__(self) -> int:
@@ -345,6 +400,8 @@ class PeerTable:
                 self.forget_idle(now=now)
             if len(self.records) >= self.max_peers:
                 raise GossipError(f"peer table is full ({self.max_peers} peers)")
+            if not trusted:
+                self._check_diversity(url)
             record = PeerRecord(url=url)
             self.records[url] = record
         record.trusted = record.trusted or trusted
@@ -353,6 +410,29 @@ class PeerTable:
         record.height = max(record.height, height)
         record.last_seen = max(record.last_seen, now)
         return record
+
+    def _check_diversity(self, url: str) -> None:
+        """Refuse an untrusted peer that would over-fill its host or subnet.
+
+        The table has a hard size bound; this is the *shape* bound beside it. A
+        single operator that can answer a hundred gossiped names from one host
+        would otherwise hold every slot, which is the eclipse this table
+        exists to make expensive. Trusted peers are the operator's own choice
+        and are exempt.
+        """
+        kind, bucket = peer_bucket(url)
+        limit = self.max_per_host if kind == "host" else self.max_per_subnet
+        held = sum(
+            1
+            for other in self.records.values()
+            if not other.trusted and peer_bucket(other.url) == (kind, bucket)
+        )
+        if held >= limit:
+            unit = "host" if kind == "host" else "subnet"
+            raise GossipError(
+                f"peer table already holds {held} untrusted peers from {bucket}; "
+                f"the {unit} limit is {limit}"
+            )
 
     def remove(self, url: str) -> None:
         """Forget one peer."""
@@ -554,23 +634,143 @@ def fetch_blocks(
     *,
     start_height: int,
     end_height: int,
+    max_requests: int = MAX_SYNC_REQUESTS,
+    page: int = SYNC_PAGE,
 ) -> list[Block]:
-    """Download blocks in ``[start_height, end_height]`` in order.
+    """Download blocks in ``[start_height, end_height]``, lowest height first.
 
-    A malformed response aborts the sync with :class:`GossipError`: a peer that
-    cannot answer a block query is not trusted with a partial chain.
+    A peer that serves ``GET /v1/blocks?limit=&before_height=`` is asked for
+    pages of up to ``page`` blocks, so catching up 5,000 blocks costs about 25
+    requests instead of 5,000. A peer that only serves one block at a time
+    (the older ``PeerClient`` shape) is walked height by height; the budget is
+    the same either way.
+
+    ``max_requests`` bounds one sync: the range is clipped to
+    ``max_requests * page`` blocks, so a budget that cannot cover the window
+    returns a shorter *contiguous* run from ``start_height`` (a node adopts
+    blocks in order; a gap would only become an orphan) and the next poll
+    continues from the new height. A malformed page, a page that does not move
+    the cursor or a height the peer never returned is a :class:`GossipError`: a
+    peer that cannot answer a block query is not trusted with a partial chain.
     """
+    if end_height < start_height:
+        return []
+    if max_requests < 1:
+        return []
+    paged = getattr(client, "blocks", None)
+    if callable(paged):
+        # Clip the range to what the budget can cover, so a partial answer is
+        # still a contiguous run from ``start_height`` (a node adopts blocks in
+        # order, and a gap would just become an orphan).
+        reachable = start_height + max_requests * max(page, 1) - 1
+        return _fetch_paged(
+            paged,
+            start_height=start_height,
+            end_height=min(end_height, reachable),
+            max_requests=max_requests,
+            page=max(page, 1),
+        )
+    return _fetch_one_by_one(
+        client,
+        start_height=start_height,
+        end_height=end_height,
+        max_requests=max_requests,
+    )
+
+
+def _block_from(document: object, height: int) -> Block:
+    """Validate one block document a peer returned for ``height``."""
+    if not isinstance(document, Mapping):
+        raise GossipError(f"peer returned a non-object for height {height}")
+    body = document.get("block", document)
+    try:
+        block = Block.model_validate(body)
+    except ValueError as exc:
+        raise GossipError(f"peer returned a malformed block at height {height}: {exc}") from exc
+    if block.header.height != height:
+        raise GossipError(f"peer returned height {block.header.height} for {height}")
+    return block
+
+
+def _fetch_one_by_one(
+    client: PeerClient, *, start_height: int, end_height: int, max_requests: int
+) -> list[Block]:
+    """The per-height fallback, bounded by the same request budget."""
     blocks: list[Block] = []
-    for height in range(start_height, end_height + 1):
-        document = client.block(str(height))
-        try:
-            block = Block.model_validate(document.get("block", document))
-        except ValueError as exc:
-            raise GossipError(f"peer returned a malformed block at height {height}: {exc}") from exc
-        if block.header.height != height:
-            raise GossipError(f"peer returned height {block.header.height} for {height}")
-        blocks.append(block)
+    last = min(end_height, start_height + max_requests - 1)
+    for height in range(start_height, last + 1):
+        blocks.append(_block_from(client.block(str(height)), height))
     return blocks
+
+
+def _fetch_paged(
+    paged: Callable[..., Mapping[str, object]],
+    *,
+    start_height: int,
+    end_height: int,
+    max_requests: int,
+    page: int,
+) -> list[Block]:
+    """Walk ``GET /v1/blocks`` backwards from the tip, then reorder."""
+    found: dict[int, Block] = {}
+    requests = 0
+    cursor = end_height + 1
+    while cursor > start_height and requests < max_requests:
+        limit = min(page, cursor - start_height)
+        document = paged(limit=limit, before_height=cursor)
+        requests += 1
+        rows = document.get("blocks")
+        if not isinstance(rows, list) or not rows:
+            if not found:
+                raise GossipError(f"peer returned no blocks below height {cursor}")
+            break
+        heights: list[int] = []
+        for row in rows:
+            if not isinstance(row, Mapping):
+                raise GossipError("peer returned a non-object block entry")
+            block = _page_block(row)
+            if not start_height <= block.header.height < cursor:
+                raise GossipError(
+                    f"peer returned height {block.header.height} outside [{start_height}, {cursor})"
+                )
+            found[block.header.height] = block
+            heights.append(block.header.height)
+        lowest = min(heights)
+        if lowest >= cursor:  # pragma: no cover - defensive: a page must advance
+            raise GossipError("peer returned a page that did not move the cursor")
+        cursor = lowest
+    if not found:
+        raise GossipError(f"peer returned no block at height {start_height}")
+    ordered: list[Block] = []
+    for height in range(start_height, end_height + 1):
+        candidate = found.get(height)
+        if candidate is None:
+            raise GossipError(f"peer returned no block at height {height}")
+        ordered.append(candidate)
+    return ordered
+
+
+def _page_block(row: Mapping[str, object]) -> Block:
+    """Parse one entry of a ``/v1/blocks/bodies`` page.
+
+    Accepts the raw ``Block`` the route returns and the wrapped
+    ``{height, block}`` shape an earlier peer or a fixture may use. A ``height``
+    the entry claims is checked against the block's own header, so a peer cannot
+    label one block as another.
+    """
+    body = row.get("block", row)
+    try:
+        block = Block.model_validate(body)
+    except ValueError as exc:
+        raise GossipError(f"peer returned a malformed block: {exc}") from exc
+    claimed = row.get("height")
+    if (
+        isinstance(claimed, int)
+        and not isinstance(claimed, bool)
+        and claimed != block.header.height
+    ):
+        raise GossipError(f"peer returned height {claimed} for a block at {block.header.height}")
+    return block
 
 
 __all__ = [
@@ -578,8 +778,12 @@ __all__ = [
     "MAX_FANOUT",
     "MAX_PEER_FAILURES",
     "MAX_PEER_IDLE_SECONDS",
+    "MAX_PEER_PER_HOST",
+    "MAX_PEER_PER_SUBNET",
     "MAX_SEEN_OBJECTS",
+    "MAX_SYNC_REQUESTS",
     "PEER_URL_MAX_LENGTH",
+    "SYNC_PAGE",
     "GossipCache",
     "GossipEnvelope",
     "GossipKind",
@@ -589,7 +793,9 @@ __all__ = [
     "choose_fanout",
     "envelope_payload",
     "fetch_blocks",
+    "is_private_host",
     "object_id_of",
+    "peer_bucket",
     "plan_sync",
     "sign_envelope",
     "validate_peer_url",

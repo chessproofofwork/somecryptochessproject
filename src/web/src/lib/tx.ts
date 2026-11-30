@@ -382,8 +382,13 @@ export interface SwapFields {
   assetIn: string | null;
   amountIn: number;
   minAmountOut: number;
+  /** Block height after which the order must not be included (its expiry). */
+  deadlineHeight: number;
   publicKeyHex: string;
 }
+
+/** How far ahead a wallet sets a swap's deadline: twenty blocks. */
+export const SWAP_DEADLINE_BLOCKS = 20;
 
 /** The `swap` transaction: one side in, the other out, both in one transition. */
 export function buildSwap(fields: SwapFields): Transaction {
@@ -391,10 +396,14 @@ export function buildSwap(fields: SwapFields): Transaction {
   if (!Number.isSafeInteger(fields.minAmountOut) || fields.minAmountOut < 0) {
     throw new TxError(`min_amount_out must be a non-negative integer`);
   }
+  if (!Number.isSafeInteger(fields.deadlineHeight) || fields.deadlineHeight < 0) {
+    throw new TxError(`deadline_height must be a non-negative integer`);
+  }
   const payload: Record<string, unknown> = {
     pool_id: fields.poolId,
     amount_in: fields.amountIn,
     min_amount_out: fields.minAmountOut,
+    deadline_height: fields.deadlineHeight,
     public_key: fields.publicKeyHex.toLowerCase(),
   };
   if (fields.assetIn !== null && fields.assetIn !== "") payload.asset_in = fields.assetIn;

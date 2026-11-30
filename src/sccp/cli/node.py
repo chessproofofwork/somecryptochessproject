@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -18,8 +19,9 @@ from sccp.errors import SccpError
 from sccp.node.abuse import forwarded_allow_ips, trust_proxy_enabled
 from sccp.node.app import create_app as create_node_app
 from sccp.node.app import web_dist_root
+from sccp.node.discovery import discover, load_seeds, system_resolver, vet_peer
 from sccp.node.miner import NodeMiner, proof_summary
-from sccp.node.service import NodeService, sync_peers
+from sccp.node.service import HttpPeerClient, NodeService, sync_peers
 from sccp.token_notes import (
     token_is_locally_approved,
 )
@@ -74,6 +76,62 @@ def _check_node_run_limits(
         _fail("--max-pending-per-sender cannot be negative", code=2)
     if limits.fee_per_byte is not None and limits.fee_per_byte < 0:
         _fail("--fee-per-byte cannot be negative", code=2)
+
+
+def _load_peer_file(path: Path) -> list[str]:
+    """Read peer URLs from a file: one per line, ``#`` starts a comment."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        _fail(f"--peer-file {path}: {exc}", code=2)
+    peers: list[str] = []
+    for line in text.splitlines():
+        entry = line.split("#", 1)[0].strip()
+        if entry:
+            peers.append(entry)
+    return peers
+
+
+def _host_is_loopback(host: str) -> bool:
+    """Whether ``host`` binds a loopback interface only."""
+    if host in ("", "localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _check_node_serving(
+    host: str,
+    *,
+    tls_cert: Path | None,
+    tls_key: Path | None,
+    i_terminate_tls_elsewhere: bool,
+) -> None:
+    """Refuse to serve plaintext on an interface other machines can reach.
+
+    The node API has no transport authentication: HTTP gossip signatures
+    protect the *objects*, but anyone on the path can read them and can answer
+    in the node's place. Binding a non-loopback interface without TLS is
+    therefore a silent downgrade, so it is an explicit decision - either pass a
+    certificate and key, or say that a reverse proxy terminates TLS in front of
+    this process.
+    """
+    if (tls_cert is None) != (tls_key is None):
+        _fail("--tls-cert and --tls-key must be given together", code=2)
+    for label, path in (("--tls-cert", tls_cert), ("--tls-key", tls_key)):
+        if path is not None and not path.is_file():
+            _fail(f"{label} {path} does not exist", code=2)
+    if _host_is_loopback(host):
+        return
+    if tls_cert is None and not i_terminate_tls_elsewhere:
+        _fail(
+            f"refusing to serve plaintext on {host}: pass --tls-cert/--tls-key, or "
+            "--i-terminate-tls-elsewhere when a reverse proxy in front of this node "
+            "terminates TLS",
+            code=2,
+        )
 
 
 def _check_node_mining(
@@ -132,15 +190,22 @@ def _report_node_startup(
     host: str,
     port: int,
     data_dir: Path,
-    peer: list[str] | None,
+    peers: list[str],
 ) -> None:
-    """Pull once from every --peer and print the height the node starts at."""
-    reports = sync_peers(service, tuple(peer or ()))
+    """Pull once from every peer and print the height the node starts at."""
+    reports = sync_peers(service, tuple(peers))
     status = service.status()
     synced = {report.peer for report in reports}
-    for url in peer or ():
+    for url in peers:
         if url not in synced:
             typer.echo(f"warning: peer {url} did not answer; continuing without it", err=True)
+    if len(peers) < 2 and not _options(ctx).json_output:
+        typer.echo(
+            "warning: fewer than two peers are configured; one peer is a single point "
+            "of failure and can eclipse this node. Name peers operated by different "
+            "people with --peer, or use --peer-file.",
+            err=True,
+        )
     if _options(ctx).json_output:
         _echo_json(
             {
@@ -187,6 +252,63 @@ def _start_peer_replication(
     return peer_stop, peer_thread
 
 
+def _pinned_peer_client(url: str) -> HttpPeerClient:
+    """A client for a discovered peer: re-vet, then pin the connection.
+
+    The name is resolved again for every sync, not once at startup: a seed that
+    moved is followed, and a seed that now answers with a private address is
+    refused instead of dialled. The request itself goes to a vetted address, so
+    a second answer cannot redirect an in-flight connection.
+    """
+    peer = vet_peer(url)
+    return HttpPeerClient(url, pinned_address=peer.address, trust_env=False)
+
+
+def _start_peer_discovery(
+    service: NodeService, seeds: tuple[str, ...], discover_seconds: float
+) -> tuple[Event, Thread]:
+    """Pull-sync from the seed list now, then every ``discover_seconds``."""
+    stop = Event()
+
+    def discover_once() -> None:
+        peers = discover(seeds)
+        if not peers:
+            typer.echo("discovery: no seed answered; keeping the static peers", err=True)
+            return
+        urls: list[str] = []
+        for peer in peers:
+            try:
+                service.add_peer(peer.url)
+            except SccpError as exc:
+                typer.echo(f"discovery: {peer.url}: {exc}", err=True)
+                continue
+            urls.append(peer.url)
+        if not urls:
+            return
+        for report in sync_peers(service, tuple(urls), client_factory=_pinned_peer_client):
+            if report.adopted:
+                typer.echo(
+                    f"discovered {report.peer}: +{report.adopted} blocks to height {report.height}",
+                    err=True,
+                )
+
+    def loop() -> None:  # pragma: no cover - runs in the node process
+        discover_once()
+        while not stop.wait(discover_seconds):
+            try:
+                discover_once()
+            except SccpError as exc:
+                typer.echo(f"discovery failed: {exc}", err=True)
+
+    thread = Thread(target=loop, name="sccp-discovery", daemon=True)
+    thread.start()
+    typer.echo(
+        f"discovering peers from {len(seeds)} seed(s) every {discover_seconds:g}s",
+        err=True,
+    )
+    return stop, thread
+
+
 def _start_node_miner(
     service: NodeService,
     miner_address: str,
@@ -226,6 +348,8 @@ def _serve_node(
     port: int,
     web_root: Path | None,
     trust_proxy: bool | None,
+    tls_cert: Path | None = None,
+    tls_key: Path | None = None,
 ) -> None:
     """Hand the service to uvicorn, which blocks until the process is stopped."""
     import uvicorn
@@ -242,6 +366,8 @@ def _serve_node(
         port=port,
         proxy_headers=believe_proxy,
         forwarded_allow_ips=",".join(forwarded_allow_ips()),
+        ssl_certfile=None if tls_cert is None else str(tls_cert),
+        ssl_keyfile=None if tls_key is None else str(tls_key),
     )
 
 
@@ -270,6 +396,63 @@ def node_run(
         list[str] | None,
         typer.Option("--peer", help="Peer base URL to pull-sync from at startup (repeatable)."),
     ] = None,
+    peer_file: Annotated[
+        Path | None,
+        typer.Option(
+            "--peer-file",
+            help="File of peer base URLs, one per line ('#' starts a comment).",
+        ),
+    ] = None,
+    discover: Annotated[
+        bool,
+        typer.Option(
+            "--discover",
+            help=(
+                "Opt in to seed-list discovery: vetted, IP-pinned pull-sync from the "
+                "seeds in --seed/--seed-file (or the bundled data/seeds.json)."
+            ),
+        ),
+    ] = False,
+    seed: Annotated[
+        list[str] | None,
+        typer.Option("--seed", help="Seed base URL for --discover (repeatable)."),
+    ] = None,
+    seed_file: Annotated[
+        Path | None,
+        typer.Option("--seed-file", help="JSON seed list for --discover."),
+    ] = None,
+    discover_seconds: Annotated[
+        float,
+        typer.Option("--discover-seconds", help="Seconds between discovery rounds."),
+    ] = 300.0,
+    resolve_endpoints: Annotated[
+        bool,
+        typer.Option(
+            "--resolve-endpoints",
+            help=(
+                "Resolve registered miner endpoints to fill the roster's subnet/ASN "
+                "diversity fields (off-chain projection; off by default)."
+            ),
+        ),
+    ] = False,
+    tls_cert: Annotated[
+        Path | None,
+        typer.Option("--tls-cert", help="PEM certificate to serve HTTPS with."),
+    ] = None,
+    tls_key: Annotated[
+        Path | None,
+        typer.Option("--tls-key", help="PEM private key for --tls-cert."),
+    ] = None,
+    i_terminate_tls_elsewhere: Annotated[
+        bool,
+        typer.Option(
+            "--i-terminate-tls-elsewhere",
+            help=(
+                "Allow a plaintext bind on a non-loopback interface because a reverse "
+                "proxy in front of this node terminates TLS."
+            ),
+        ),
+    ] = False,
     peer_poll_seconds: Annotated[
         float,
         typer.Option(
@@ -383,8 +566,36 @@ def node_run(
         max_pending_per_sender=max_pending_per_sender,
         fee_per_byte=fee_per_byte,
     )
-    _check_node_run_limits(limits, peer, peer_poll_seconds)
+    peers = list(peer or ())
+    if peer_file is not None:
+        peers.extend(_load_peer_file(peer_file))
+    seed_urls = list(seed or ())
+    if discover:
+        if discover_seconds <= 0:
+            _fail("--discover-seconds must be positive", code=2)
+        try:
+            seeds = load_seeds(seed_file)
+        except SccpError as exc:
+            _fail(f"seed list: {exc}", code=2)
+        if seeds.network not in ("*", params.network_id):
+            _fail(
+                f"seed list is for {seeds.network!r}, this node is {params.network_id!r}",
+                code=2,
+            )
+        seed_urls.extend(seeds.urls)
+        seed_urls = list(dict.fromkeys(seed_urls))
+        if not seed_urls:
+            _fail("--discover needs at least one seed (--seed or a seed file)", code=2)
+    elif seed_urls or seed_file is not None:
+        _fail("--seed/--seed-file only apply with --discover", code=2)
+    _check_node_run_limits(limits, peers, peer_poll_seconds)
     _check_node_mining(params, mine, miner_address, mine_poll_seconds, mine_interval_seconds)
+    _check_node_serving(
+        host,
+        tls_cert=tls_cert,
+        tls_key=tls_key,
+        i_terminate_tls_elsewhere=i_terminate_tls_elsewhere,
+    )
     data_dir = _options(ctx).data_dir
     data_dir.mkdir(parents=True, exist_ok=True)
     web_root = None
@@ -408,12 +619,20 @@ def node_run(
     thread: Thread | None = None
     peer_stop: Event | None = None
     peer_thread: Thread | None = None
+    discovery_stop: Event | None = None
+    discovery_thread: Thread | None = None
     try:
         _configure_node_service(service, limits, no_faucet)
-        _add_node_peers(service, peer)
-        _report_node_startup(ctx, service, host=host, port=port, data_dir=data_dir, peer=peer)
-        if peer and peer_poll_seconds > 0:
-            peer_stop, peer_thread = _start_peer_replication(service, peer, peer_poll_seconds)
+        if resolve_endpoints:
+            service.provenance_index(resolver=system_resolver)
+        _add_node_peers(service, peers)
+        _report_node_startup(ctx, service, host=host, port=port, data_dir=data_dir, peers=peers)
+        if peers and peer_poll_seconds > 0:
+            peer_stop, peer_thread = _start_peer_replication(service, peers, peer_poll_seconds)
+        if discover:
+            discovery_stop, discovery_thread = _start_peer_discovery(
+                service, tuple(seed_urls), discover_seconds
+            )
         if mine:
             assert miner_address is not None
             stop, thread = _start_node_miner(
@@ -423,10 +642,19 @@ def node_run(
                 mine_interval_seconds=mine_interval_seconds,
                 mine_poll_seconds=mine_poll_seconds,
             )
-        _serve_node(service, host=host, port=port, web_root=web_root, trust_proxy=trust_proxy)
+        _serve_node(
+            service,
+            host=host,
+            port=port,
+            web_root=web_root,
+            trust_proxy=trust_proxy,
+            tls_cert=tls_cert,
+            tls_key=tls_key,
+        )
     finally:
         _stop_worker(stop, thread)
         _stop_worker(peer_stop, peer_thread)
+        _stop_worker(discovery_stop, discovery_thread)
         service.close()
 
 

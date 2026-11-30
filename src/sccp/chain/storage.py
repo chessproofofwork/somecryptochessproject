@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path
 
 from sccp.chain.chain import Chain, StoredBlock
@@ -25,6 +26,39 @@ from sccp.protocol.models import Block
 
 SCHEMA_VERSION = 1
 """Bumped whenever the on-disk layout changes incompatibly."""
+
+
+@dataclass(frozen=True, slots=True)
+class StorageStats:
+    """What one database holds, and how much of the disk it takes.
+
+    ``block_bytes`` and ``snapshot_bytes`` are the canonical JSON payloads as
+    SQLite stores them, which is what grows with the chain; ``bytes`` is the
+    whole database file (plus its WAL), which is what an operator's disk sees.
+    """
+
+    path: str
+    bytes: int
+    blocks: int
+    block_bytes: int
+    snapshots: int
+    snapshot_bytes: int
+    oldest_snapshot: int | None
+    newest_snapshot: int | None
+
+
+def _database_bytes(path: str) -> int:
+    """Size of a SQLite database and its write-ahead log, in bytes."""
+    if path == ":memory:":
+        return 0
+    total = 0
+    for suffix in ("", "-wal", "-shm"):
+        try:
+            total += Path(path + suffix).stat().st_size
+        except OSError:
+            continue
+    return total
+
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (
@@ -156,6 +190,80 @@ class Storage:
             (stored.height, stored.block_hash, payload),
         )
 
+    def prune_snapshots(self, *, keep: int) -> int:
+        """Delete all but the newest ``keep`` state snapshots; return the count.
+
+        Only snapshots are pruned. Block bodies and the PGNs inside their
+        proofs are archival: a pruned block body cannot be re-served to a peer,
+        re-indexed by an explorer or replayed to verify the chain, and the node
+        has no way to fetch it back. A snapshot, by contrast, is a cache that
+        :func:`restore_chain` re-derives from the blocks and checks against the
+        replayed state root, so keeping a bounded number of them changes how
+        long a restart takes, never what the node believes.
+        """
+        if keep < 1:
+            raise StorageError(f"keep at least one snapshot, not {keep}")
+        rows = self._connection.execute(
+            "SELECT height FROM snapshots ORDER BY height DESC"
+        ).fetchall()
+        doomed = [int(height) for (height,) in rows[keep:]]
+        with self._connection:
+            for height in doomed:
+                self._connection.execute("DELETE FROM snapshots WHERE height = ?", (height,))
+        return len(doomed)
+
+    def snapshot_heights(self) -> list[int]:
+        """Every stored snapshot height, newest first."""
+        rows = self._connection.execute(
+            "SELECT height FROM snapshots ORDER BY height DESC"
+        ).fetchall()
+        return [int(height) for (height,) in rows]
+
+    def stats(self) -> StorageStats:
+        """Sizes and counts an operator needs to watch growth."""
+        block_rows = self._connection.execute(
+            "SELECT COUNT(*), COALESCE(SUM(LENGTH(block_json)), 0) FROM blocks"
+        ).fetchone()
+        snapshot_rows = self._connection.execute(
+            "SELECT COUNT(*), COALESCE(SUM(LENGTH(state_json)), 0), MIN(height), MAX(height) "
+            "FROM snapshots"
+        ).fetchone()
+        assert block_rows is not None and snapshot_rows is not None
+        return StorageStats(
+            path=self.path,
+            bytes=_database_bytes(self.path),
+            blocks=int(block_rows[0]),
+            block_bytes=int(block_rows[1]),
+            snapshots=int(snapshot_rows[0]),
+            snapshot_bytes=int(snapshot_rows[1]),
+            oldest_snapshot=None if snapshot_rows[2] is None else int(snapshot_rows[2]),
+            newest_snapshot=None if snapshot_rows[3] is None else int(snapshot_rows[3]),
+        )
+
+    def export_pgn(
+        self, directory: Path, *, start_height: int = 0, end_height: int | None = None
+    ) -> int:
+        """Write every stored proof's PGN to ``directory``; return the count.
+
+        One file per game, named ``<height>-<proof_id[:12]>.pgn``, so a
+        directory listing is also a height index. An existing file is not
+        rewritten, which makes a repeated export cheap and safe to schedule.
+        """
+        directory.mkdir(parents=True, exist_ok=True)
+        written = 0
+        for block in self.iter_blocks():
+            if block.header.height < start_height:
+                continue
+            if end_height is not None and block.header.height > end_height:
+                continue
+            for proof in block.proofs:
+                target = directory / f"{block.header.height:08d}-{proof.proof_id[:12]}.pgn"
+                if target.exists():
+                    continue
+                target.write_text(proof.pgn, encoding="utf-8")
+                written += 1
+        return written
+
     # -- reads --------------------------------------------------------------
 
     def block_count(self) -> int:
@@ -260,4 +368,4 @@ def restore_chain(
     return chain
 
 
-__all__ = ["SCHEMA_VERSION", "Storage", "persist_chain", "restore_chain"]
+__all__ = ["SCHEMA_VERSION", "Storage", "StorageStats", "persist_chain", "restore_chain"]

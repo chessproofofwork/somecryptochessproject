@@ -5,10 +5,69 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
-## [Unreleased]
+## [0.46.0] - 2026-11-29
+
+The Priority 1 hardening release. It closes the DEX execution gap that
+`BIG_PICTURE.md` §6.2 recorded (a swap had no expiry and block order moved the
+price a later swap paid), pins every engine artefact, gives the node a storage
+lifecycle, hardens the peer table and the listener, fills the roster's diversity
+fields off chain, and makes a miner survive a relay that restarts. Consensus
+changes: the `swap` payload gains `deadline_height` and a block now clears every
+swap for a pool at one price. A 0.45.0 node and a 0.46.0 node do **not** agree on
+a block containing a swap; there is no in-place upgrade path for a running
+network, and the testnet stack resets on deploy.
+
+### Added
+
+- **Per-block DEX clearing.** `chain/dex.py: clear_pool` and
+  `chain/tx.py: plan_swaps` price a pool's whole swap batch against the block's
+  start-of-block reserves and fill every order at that one price, pro-rata if
+  both directions would overdraw a reserve. An order whose share misses
+  `min_amount_out` is cancelled (fee and nonce spent, no value moved), so a block
+  can never be invalidated by the auction.
+- **`swap.deadline_height`.** The last height that may include an order, bounded
+  to `[height, height + 1,000]`. `sccp dex swap --deadline-blocks` (default 20),
+  the Python wallet (`SWAP_DEADLINE_BLOCKS`), the browser wallet and the synthetic
+  traffic generator all set it.
+- **Engine artefact pins for networks.** `data/engines.json` gains
+  `network_mode`/`networks`; `chess/fetch.py` verifies and installs external
+  network files; `chess/engines.py` folds their digests into the certificate
+  fingerprint and `sccp miner run --require-pinned-engine` refuses an unpinned or
+  mismatched bundle.
+- **Storage lifecycle commands.** `sccp chain storage` (database, bodies,
+  snapshots), `sccp chain prune --snapshots --keep N`, `sccp chain export-pgn
+  --out DIR`, plus a retention rule and restore rehearsal in
+  `docs/operations/DATA_LOSS.md`. Block bodies and PGNs are archival and are
+  never pruned.
+- **Roster provenance.** `node/provenance.py` derives `funder` (first non-faucet
+  transfer), `subnet` and `asn` (registered endpoint, opt-in resolution, bundled
+  `data/asn_table.json`); `NodeService.epoch` serves them without changing
+  `roster_root`.
+- **Peer hardening.** `node/p2p.py` gains per-host and per-subnet diversity caps,
+  hardened private/unspecified/mapped/zoned address checks, a bounded orphan pool
+  (`chain/chain.py: MAX_ORPHANS`) and paged pull-sync over
+  `GET /v1/blocks/bodies` with a per-sync request budget. `sccp node run` gains
+  `--peer-file`, a low-peer warning, `--tls-cert`/`--tls-key`,
+  `--i-terminate-tls-elsewhere` and `--resolve-endpoints`.
+- **Opt-in discovery.** `node/discovery.py` reads a seed list (bundled
+  `data/seeds.json`), vets every resolved address and pins each connection to a
+  vetted IP with `Host` and TLS SNI preserved; `--discover`, `--seed`,
+  `--seed-file`, `--discover-seconds`.
+- **Miner relay failover.** `RelayPool` (`miner/engine_miner.py`) tries configured
+  fallbacks only on transport/5xx failures (`--relay-fallback`), and a miner now
+  re-bases a match after a relay restart instead of refusing it.
+- **`docs/design/ECONOMICS.md`**: issuance, bond and reward arithmetic, the
+  self-play return, and what each attack costs.
 
 ### Changed
 
+- `POST`-free API addition: `GET /v1/blocks/bodies` (whole blocks, paged) for
+  pull-sync; `tests/fixtures/openapi.json` regenerated and `PROTOCOL.md` §14.1
+  updated.
+- `PROTOCOL.md` §10.7, §14.3-14.6; `BIG_PICTURE.md` §6.1-6.2, §7.6, §10;
+  `THREAT_MODEL.md` §4; `WHITEPAPER.md` §13.7, §15.4-15.5;
+  `IMPLEMENTATION_PLAN.md` §2.3; `docs/operations/TLS_AND_DNS.md` and
+  `docs/operations/DATA_LOSS.md`.
 - **Documentation is back in sync with the 0.45.0 tree.** The audits index now
   lists the 2026-11-29 delta review; the generated API description stops claiming
   every response body carries a network id (the raw transcript carries it in its

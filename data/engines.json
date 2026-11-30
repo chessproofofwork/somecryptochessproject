@@ -3,6 +3,7 @@
   "engines": {
     "stockfish-19": {
       "version": "Stockfish 19",
+      "network_mode": "embedded",
       "assets": {
         "macos": {
           "url": "https://github.com/official-stockfish/Stockfish/releases/download/sf_19/stockfish-macos-universal.tar.gz",
@@ -32,6 +33,7 @@
     },
     "stockfish-18": {
       "version": "Stockfish 18",
+      "network_mode": "embedded",
       "assets": {
         "macos": {
           "url": "https://github.com/official-stockfish/Stockfish/releases/download/sf_18/stockfish-macos-x86-64.tar",

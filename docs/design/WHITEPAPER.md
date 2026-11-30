@@ -2,7 +2,7 @@
 
 ## Chess as proof of work
 
-**Whitepaper for protocol v1 · reference implementation 0.45.0 · November 2026**
+**Whitepaper for protocol v1 · reference implementation 0.46.0 · November 2026**
 
 > **Scope.** This document explains how the current reference implementation
 > works end to end: identity, chess proofs, matchmaking, the ledger, consensus,
@@ -1418,11 +1418,14 @@ either side, and deletes the pool when the last share is burned.
 Two properties are deliberate and worth stating without euphemism. First,
 reserves and LP positions are committed in `state_root`, so a swap is as
 authenticated as a balance and a reader can check a price without trusting a
-server. Second, a swap carries `min_amount_out` and nothing else: there is no
-deadline and no per-block clearing price, transactions apply in block order
-against the reserves the earlier ones left, and a builder can move the price a
-later swap pays up to that swap's own bound. Both are open design items
-(`PROTOCOL.md` section 10.6, `BIG_PICTURE.md` section 6.2), not oversights.
+server. Second, a swap is a limit order with an expiry, and a block clears every
+order for a pool at one price: `deadline_height` bounds when it may execute,
+`min_amount_out` bounds what it may receive, and neither the order's position in
+the block nor the builder's transaction ordering can change its fill. An order
+whose clearing share misses its floor is cancelled rather than repriced. The one
+open privacy item is commit-reveal, which was not built: an order's size and floor
+are visible in the mempool before the block exists (`PROTOCOL.md` section 10.7,
+`BIG_PICTURE.md` section 6.2).
 
 Fees for pool transactions are paid in native ZQWX, so an account holding only a
 variant token needs a small ZQWX balance to trade it.
@@ -1692,6 +1695,7 @@ contract (snapshotted in `tests/fixtures/openapi.json`):
 | `GET /v1/status` | Network, height, tip, sync, mempool, minted and burned totals and the epoch's witness count |
 | `GET /v1/params` | Effective network parameters, including each variant and its asset |
 | `GET /v1/blocks` | Newest blocks first, paged, with proof counts per variant |
+| `GET /v1/blocks/bodies` | Whole blocks, newest first and paged, for pull-sync |
 | `GET /v1/blocks/{reference}` | A validated block |
 | `POST /v1/blocks` | Submit a block; 202 when the parent is unknown |
 | `GET /v1/difficulty` | Current and next difficulty, with retarget history |
@@ -1776,18 +1780,27 @@ counter and the ban. This is a coarse abuse score, not a reputation system. It
 protects the node from repeatedly timing out on a dead URL; it does not prove
 that a peer is honest.
 
-Peer discovery is manual: an operator supplies a URL with `--peer`, or a peer
-envelope advertises one. There is no DHT, no NAT traversal and no encrypted
-transport in v1. A peer is just an HTTP base URL.
+Peer discovery is manual by default: an operator supplies URLs with `--peer` or
+`--peer-file`, or a peer envelope advertises one. An operator may opt in to seed
+discovery with `--discover`, which resolves the seeds in a small seed list,
+checks every resolved address, and pins each connection to a vetted address
+(`Host` and TLS SNI preserved, redirects and proxy environment variables off);
+discovered peers are untrusted and only ever dialled for pull-sync. There is no
+DHT and no NAT traversal. The node binds loopback by default, serves HTTPS with
+`--tls-cert`/`--tls-key`, and refuses a plaintext bind on a non-loopback
+interface unless the operator states that a proxy terminates TLS in front of it.
+A peer is still just an HTTP(S) base URL.
 
 ### 15.5 Pull sync
 
 Sync is pull-based and height-oriented. The node asks a peer for
 `GET /v1/status`, checks the network id, and requests the next range of blocks,
-at most 512 per call by default. Each block is fetched by height, validated
-through the same `connect_block` path as gossip, and adopted if it makes the
-branch heavier. A malformed or out-of-order block aborts the sync; the peer gets
-a failure. A peer that is down at startup is skipped rather than fatal.
+at most 512 per call by default, in pages of up to 200 from
+`GET /v1/blocks/bodies`. Each block is validated through the same
+`connect_block` path as gossip, and adopted if it makes the branch heavier. A
+sync spends at most 16 requests, so catching up thousands of blocks is tens of
+requests; a malformed or out-of-order block aborts the sync and the peer gets a
+failure. A peer that is down at startup is skipped rather than fatal.
 
 Because blocks are validated, a malicious peer can waste bandwidth and time but
 cannot make an invalid chain valid. It can withhold blocks, serve an old tip or
@@ -1939,12 +1952,12 @@ claim otherwise.
 | Relay lies about a flag | Witness-signed receipts, quorum, bonds, slashing | A corrupted witness quorum can lie |
 | Miner withholds a proof | Claim window; proof remains valid until expiry | Lost opportunity, not a safety break |
 | Long-range fork | Cumulative work; no finality gadget | A heavier history wins, even if old |
-| Eclipse a node | Multiple peers, manual configuration | No DHT or automatic diversity in v1 |
+| Eclipse a node | A node names peers from several operators (`--peer`/`--peer-file`), warns when it has fewer than two, prefers a diversity heuristic for pairing, and caps untrusted table entries per host and subnet; seed discovery is opt-in and pinned to vetted addresses | Still no DHT and no automatic diversity enforcement in the table beyond the caps; an operator with one seed inherits that seed's liveness |
 | DoS the HTTP API | Validation before storage, size caps, peer bans | No auth, rate limiting or TLS |
 | Stolen wallet key | Passphrase-encrypted keyfile | Key compromise is identity compromise |
 | Quantum key recovery | One scheme: hybrid Ed25519 + ML-DSA-65 (6.5). Every account is a version-1 address over the full 32-byte digest, every spend carries both signatures, and certificates, results and evidence checkpoints are hybrid-signed | Breaking ML-DSA-65 is the only path; the scheme is younger than Ed25519 and its implementation surface is larger |
 | Weak engine / thrown game | Only a winner's proof is paid, so a bad engine loses and earns nothing | A colluding pair can trade legal wins; that is self-play, priced by the bond and pairing diversity |
-| Pool price manipulation (sandwich) | A swap carries `min_amount_out` and applies in block order, so the trader's own bound caps what a builder can extract | No deadline and no batch clearing: a builder can move the price a later swap pays, up to that swap's bound (section 13.7) |
+| Pool price manipulation (sandwich) | Every swap for a pool clears at one price per block, and `min_amount_out` cancels an order below its floor, so ordering inside the block buys nothing | A miner can still choose which orders to include and can trade around the block; the mempool is public (section 13.7) |
 | Fake bridge order or take | Both are hybrid-signed over canonical domain hashes and the book holds no funds; the counterparty verifies the ETH leg before moving its own coins | A maker must read `getLock` itself; the node never calls a third-party RPC |
 | Bridge leg griefing | Both legs are hash-locked under the same secret and the SCCP leg always expires first by `sccp_margin`, which exceeds `reorg_depth` | The ETH leg is only as safe as the deployed contract and the confirmation depth an operator configures; no protocol-owned deployment exists |
 

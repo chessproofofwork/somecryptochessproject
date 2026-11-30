@@ -59,3 +59,71 @@ def test_chain_commands_need_a_database(tmp_path: Path) -> None:
     output = " ".join(result.output.split())
     assert "no chain database" in output
     assert f"run `sccp --data-dir {tmp_path / 'empty'} node run --network testnet` first" in output
+
+
+def test_storage_reports_growth(data_dir: Path, env: dict[str, str]) -> None:
+    result = runner.invoke(
+        app, ["--json", "--data-dir", str(data_dir), "chain", "storage", "--network", "devnet"]
+    )
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.stdout)
+    assert payload["network"] == "devnet"
+    assert payload["blocks"] >= 1
+    assert payload["database_bytes"] > 0
+    assert payload["snapshots"] >= 1
+
+
+def test_prune_requires_the_snapshots_flag(data_dir: Path, env: dict[str, str]) -> None:
+    result = runner.invoke(
+        app, ["--data-dir", str(data_dir), "chain", "prune", "--network", "devnet"]
+    )
+    assert result.exit_code == 2
+    assert "only state snapshots can be pruned" in " ".join(result.output.split())
+
+
+def test_prune_keeps_the_newest_snapshots(data_dir: Path, env: dict[str, str]) -> None:
+    result = runner.invoke(
+        app,
+        [
+            "--json",
+            "--data-dir",
+            str(data_dir),
+            "chain",
+            "prune",
+            "--snapshots",
+            "--keep",
+            "1",
+            "--network",
+            "devnet",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.stdout)
+    assert payload["kept"] == 1
+    assert payload["snapshot_bytes_after"] <= payload["snapshot_bytes_before"]
+    # Block bodies are never pruned.
+    storage = runner.invoke(
+        app, ["--json", "--data-dir", str(data_dir), "chain", "storage", "--network", "devnet"]
+    )
+    assert json.loads(storage.stdout)["blocks"] >= 1
+
+
+def test_export_pgn_writes_a_directory(data_dir: Path, tmp_path: Path, env: dict[str, str]) -> None:
+    out = tmp_path / "pgn"
+    result = runner.invoke(
+        app,
+        [
+            "--json",
+            "--data-dir",
+            str(data_dir),
+            "chain",
+            "export-pgn",
+            "--out",
+            str(out),
+            "--network",
+            "devnet",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout)["written"] == 0  # a bootstrap chain holds no games
+    assert out.is_dir()

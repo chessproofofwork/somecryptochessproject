@@ -90,6 +90,7 @@ what to do now, what to do afterwards, and how to prove the fix.
 | [`WHITEPAPER.md`](design/WHITEPAPER.md) | the whole implementation in prose, from identity to operation |
 | [`BIG_PICTURE.md`](design/BIG_PICTURE.md) | wallet, variant assets, DEX and the ETH bridge, and what remains |
 | [`THREAT_MODEL.md`](design/THREAT_MODEL.md) | assets, adversaries, each mitigation and its residual risk |
+| [`ECONOMICS.md`](design/ECONOMICS.md) | issuance, bonds, reward variance and what each attack costs |
 | [`IMPLEMENTATION_PLAN.md`](design/IMPLEMENTATION_PLAN.md) | prioritized next steps, acceptance criteria, working agreements |
 
 ## Audits

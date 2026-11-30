@@ -24,6 +24,7 @@ from __future__ import annotations
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from typing import cast
 
 import chess
 import httpx
@@ -41,6 +42,7 @@ from sccp.errors import (
     EpochPipelineError,
     MinerError,
     RelayError,
+    RelayUnavailable,
     SccpError,
 )
 from sccp.miner.epoch_pipeline import EpochPipeline, PipelineAction, TimeoutClaimAction
@@ -107,6 +109,13 @@ class MinerConfig:
     params: NetworkParams
     keypair: HybridKeypair
     relay_url: str = "http://127.0.0.1:8646"
+    relay_fallbacks: tuple[str, ...] = ()
+    """Further relay endpoints to try when :attr:`relay_url` stops answering.
+
+    Order matters: the first endpoint is the operator's choice and is probed
+    first. A 4xx answer never moves to a fallback (the request itself was
+    rejected); only a dead or 5xx relay does.
+    """
     node_url: str | None = None
     nodes_per_move: int = 200_000
     depth: int | None = None
@@ -187,6 +196,7 @@ class MinerConfig:
         keypair: HybridKeypair,
         *,
         relay_url: str = "http://127.0.0.1:8646",
+        relay_fallbacks: Sequence[str] = (),
         node_url: str | None = None,
         nodes_per_move: int = 200_000,
         depth: int | None = None,
@@ -208,6 +218,7 @@ class MinerConfig:
             params=params,
             keypair=keypair,
             relay_url=relay_url,
+            relay_fallbacks=tuple(relay_fallbacks),
             node_url=node_url,
             nodes_per_move=nodes_per_move,
             depth=depth,
@@ -292,7 +303,7 @@ class _HttpClient:
             if response.status_code >= 400:
                 raise RelayError(f"{method} {path} -> {response.status_code}: {response.text}")
             return response.json()
-        raise RelayError(f"cannot reach {self.base_url}{path}: {last_error}")
+        raise RelayUnavailable(f"cannot reach {self.base_url}{path}: {last_error}")
 
     def close(self) -> None:
         """Close the underlying client when this object created it."""
@@ -406,6 +417,130 @@ class RelayClient:
     def close(self) -> None:
         """Close the transport."""
         self._http.close()
+
+
+class RelayPool:
+    """A miner's relay endpoints: the one the operator named, then fallbacks.
+
+    Every read or write the miner makes goes through this object, so one dead
+    relay does not stop a miner that also knows a live one. Failover is
+    deliberately narrow: only :class:`RelayUnavailable` (the transport failed or
+    every attempt answered 5xx) moves to the next endpoint. A 4xx answer means
+    the relay understood the request and rejected it -- a stale session after a
+    restart, a move out of turn -- and replaying that request against another
+    relay would not help, so it is raised and the poll loop records it.
+
+    The active endpoint sticks once a call succeeds there, so a long outage of
+    the first relay costs one probe per miner action rather than one per call.
+    """
+
+    def __init__(
+        self,
+        urls: Sequence[str],
+        *,
+        client_factory: Callable[[str], RelayClient] = RelayClient,
+    ) -> None:
+        cleaned = tuple(dict.fromkeys(url.rstrip("/") for url in urls if url))
+        if not cleaned:
+            raise RelayError("a miner needs at least one relay endpoint")
+        self._urls = cleaned
+        self._factory = client_factory
+        self._clients: dict[str, RelayClient] = {}
+        self._active = 0
+
+    @property
+    def base_url(self) -> str:
+        """The endpoint currently answering."""
+        return self._urls[self._active]
+
+    @property
+    def urls(self) -> tuple[str, ...]:
+        """Every configured endpoint, in preference order."""
+        return self._urls
+
+    def _client(self, url: str) -> RelayClient:
+        client = self._clients.get(url)
+        if client is None:
+            client = self._factory(url)
+            self._clients[url] = client
+        return client
+
+    def _call(self, method: str, *args: object, **kwargs: object) -> object:
+        failures: list[str] = []
+        for offset in range(len(self._urls)):
+            index = (self._active + offset) % len(self._urls)
+            url = self._urls[index]
+            try:
+                result = getattr(self._client(url), method)(*args, **kwargs)
+            except RelayUnavailable as exc:
+                failures.append(f"{url}: {exc}")
+                continue
+            self._active = index
+            return result
+        raise RelayUnavailable("no relay endpoint answered: " + "; ".join(failures))
+
+    def matches(self) -> list[MatchView]:
+        """Every session the active relay knows about."""
+        return cast("list[MatchView]", self._call("matches"))
+
+    def match(self, match_id: str) -> MatchView:
+        """One session by match id."""
+        return cast(MatchView, self._call("match", match_id))
+
+    def join(self, match_id: str, *, seat: str, public_key: str, signature: str) -> MatchView:
+        """Join a seat by presenting the signed certificate."""
+        return cast(
+            MatchView,
+            self._call("join", match_id, seat=seat, public_key=public_key, signature=signature),
+        )
+
+    def move(
+        self,
+        match_id: str,
+        *,
+        seat: str,
+        san: str,
+        network: str | None = None,
+        ply: int | None = None,
+        clock_ms: int | None = None,
+        signature: str | None = None,
+    ) -> MatchView:
+        """Submit one move."""
+        return cast(
+            MatchView,
+            self._call(
+                "move",
+                match_id,
+                seat=seat,
+                san=san,
+                network=network,
+                ply=ply,
+                clock_ms=clock_ms,
+                signature=signature,
+            ),
+        )
+
+    def resign(self, match_id: str, *, seat: str) -> MatchView:
+        """Resign the match on ``seat``'s turn."""
+        return cast(MatchView, self._call("resign", match_id, seat=seat))
+
+    def receipts(self, match_id: str) -> ClockBundle | None:
+        """The active relay's clock bundle for ``match_id``."""
+        return cast("ClockBundle | None", self._call("receipts", match_id))
+
+    def result(self, match_id: str, *, seat: str, signature: str) -> MatchView:
+        """Co-sign the result."""
+        return cast(MatchView, self._call("result", match_id, seat=seat, signature=signature))
+
+    def transcript(self, match_id: str) -> Transcript:
+        """Fetch the final transcript."""
+        return cast(Transcript, self._call("transcript", match_id))
+
+    def close(self) -> None:
+        """Close every endpoint's transport."""
+        for client in self._clients.values():
+            client.close()
+        self._clients.clear()
 
 
 class NodeClient:
@@ -565,7 +700,7 @@ class EngineMiner:
         config: MinerConfig,
         *,
         engine: Engine,
-        relay: RelayClient | None = None,
+        relay: RelayClient | RelayPool | None = None,
         node: NodeClient | None = None,
         clock_ms: Callable[[], int] = monotonic_ms,
         pipeline: EpochPipeline | None = None,
@@ -573,7 +708,9 @@ class EngineMiner:
         require_pq()
         self.config = config
         self.engine = engine
-        self.relay = relay if relay is not None else RelayClient(config.relay_url)
+        self.relay: RelayClient | RelayPool = (
+            relay if relay is not None else RelayPool((config.relay_url, *config.relay_fallbacks))
+        )
         if node is not None:
             self.node: NodeClient | None = node
         elif config.node_url is not None:
@@ -824,6 +961,18 @@ class EngineMiner:
             return variant
         return registered.ruleset or registered.name
 
+    def _certificate_board(self, certificate: MatchCertificate) -> chess.Board:
+        """A board at the certificate's start position, before the opening."""
+        registered = self.variants.get(certificate.variant)
+        try:
+            return board_for_variant(
+                self._ruleset_name(certificate.variant),
+                certificate.opening.start_fen,
+                token_start_fen=registered.start_fen if registered is not None else None,
+            )
+        except ConfigError as exc:
+            raise MinerError(f"certificate has an invalid start position: {exc}") from exc
+
     def _open_match(self, view: MatchView, seat: Color) -> MatchState:
         certificate = view.certificate
         if certificate.network != self.config.network:
@@ -847,15 +996,7 @@ class EngineMiner:
             )
         if certificate.opening.variant != certificate.variant:
             raise MinerError("certificate opening is for another variant")
-        registered = self.variants.get(certificate.variant)
-        try:
-            board = board_for_variant(
-                self._ruleset_name(certificate.variant),
-                certificate.opening.start_fen,
-                token_start_fen=registered.start_fen if registered is not None else None,
-            )
-        except ConfigError as exc:
-            raise MinerError(f"certificate has an invalid start position: {exc}") from exc
+        board = self._certificate_board(certificate)
         opening = list(certificate.opening.moves)
         for san in opening:
             try:
@@ -894,6 +1035,18 @@ class EngineMiner:
         moves = list(view.san_moves)
         if moves[: len(opening)] != opening:
             raise MinerError("relay changed the certified opening")
+        if len(moves) < len(state.san_moves):
+            if state.san_moves[: len(moves)] != moves:
+                raise MinerError("relay rewrote moves this miner already played")
+            # The relay's list is a strict prefix of ours: it forgot the tail,
+            # which is what a restart with a wiped store looks like. A restarted
+            # relay re-opens the deterministic schedule as a fresh session, and
+            # the relay is authoritative for both the SAN list and the clock, so
+            # re-base instead of refusing a match that can still be played. The
+            # replay starts from the certified opening; nothing already played
+            # is signed twice, because the relay no longer holds those plies.
+            self._rebase(state, moves)
+            return []
         if moves[: len(state.san_moves)] != state.san_moves:
             raise MinerError("relay rewrote moves this miner already played")
         actions: list[str] = []
@@ -901,6 +1054,27 @@ class EngineMiner:
             self._apply_remote(state, san)
             actions.append(f"{state.match_id}:{san}")
         return actions
+
+    def _rebase(self, state: MatchState, moves: list[str]) -> None:
+        """Replay ``moves`` from the certified opening after a relay reset.
+
+        The local clock mirror and the receipts belong to the session the relay
+        forgot, so they are dropped: the next :meth:`_play` starts a fresh clock
+        from the certificate exactly as it would for a newly opened match.
+        """
+        board = self._certificate_board(state.certificate)
+        for san in moves:
+            try:
+                board.push_san(san)
+            except ValueError as exc:
+                raise MinerError(f"relay move {san!r} is illegal: {exc}") from exc
+        state.board = board
+        state.san_moves = list(moves)
+        state.clock = None
+        state.signed_moves = []
+        state.receipts = []
+        state.relay_flag = None
+        self.books.pop(state.match_id, None)
 
     def _sync_receipts(self, state: MatchState) -> None:
         """Pull the relay's signed receipts into the local receipt book.
@@ -1454,5 +1628,6 @@ __all__ = [
     "NodeClient",
     "ReceiptBook",
     "RelayClient",
+    "RelayPool",
     "monotonic_ms",
 ]

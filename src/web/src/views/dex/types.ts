@@ -20,6 +20,8 @@ export interface DeskProps {
   pools: PoolView[];
   tokens: Token[];
   nonce: number;
+  /** The node's current height, which a transaction's expiry is measured from. */
+  height: number;
   reload: () => void;
   onReview: (review: Review) => void;
 }

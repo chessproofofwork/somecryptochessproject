@@ -70,6 +70,8 @@ function Desk({ view }: { view: DexTab }): ReactNode {
   const pools = useResource((signal) => fetchPools(signal), [], { pollMs: 5000 });
   const params = paramsResource.data;
   const accountView = account.data ?? null;
+  const status = useNode().status.data;
+  const height = status?.height ?? 0;
 
   const chainNonce = accountView?.nonce;
   useEffect(() => {
@@ -119,6 +121,7 @@ function Desk({ view }: { view: DexTab }): ReactNode {
     pools: pools.data.pools,
     tokens,
     nonce,
+    height,
     reload,
     onReview: (next) => {
       setError(null);

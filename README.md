@@ -295,7 +295,7 @@ Anvil (chain id `31337`), testnet to Sepolia (`11155111`) and mainnet to Ethereu
 
 ## 5. Repository layout
 
-Every module below ships in the 0.45.0 tree. Comments name the module's main
+Every module below ships in the 0.46.0 tree. Comments name the module's main
 responsibility rather than a construction phase.
 
 ```text
@@ -317,6 +317,7 @@ responsibility rather than a construction phase.
 │   │   ├── WHITEPAPER.md             # the implementation end to end, in prose
 │   │   ├── BIG_PICTURE.md            # wallet, bridge, DEX and variant-token design
 │   │   ├── THREAT_MODEL.md           # adversary model and residual risk
+│   │   ├── ECONOMICS.md              # issuance, bonds, reward variance, attack cost
 │   │   └── IMPLEMENTATION_PLAN.md    # next steps and improvement areas
 │   ├── guides/                       # use the CLI, the wallet and the web app
 │   │   ├── INSTALL.md                # install, node URL, network flag, keyfile rules

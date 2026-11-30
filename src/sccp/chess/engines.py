@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import contextlib
 import random
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from hashlib import sha256
 from pathlib import Path
@@ -25,7 +25,8 @@ from typing import Final, Literal, Protocol
 import chess
 import chess.engine
 
-from sccp.errors import EngineError
+from sccp.chess.fetch import detect_platform, load_manifest
+from sccp.errors import EngineError, EngineFetchError
 
 MOCK_VERSION: Final = "mock-v1"
 """Bumped when the mock mover's distribution changes."""
@@ -60,6 +61,63 @@ def engine_fingerprint(binary: Path) -> str:
     except OSError as exc:
         raise EngineError(f"cannot hash engine binary {binary}: {exc}") from None
     return digest.hexdigest()
+
+
+def bundle_fingerprint(binary_sha256: str, networks: Mapping[str, str]) -> str:
+    """The certificate fingerprint of a binary plus its evaluation networks.
+
+    A binary-only engine keeps the historical 64-hex form, so existing
+    certificates and their ``EngineFingerprint`` strings stay valid. An engine
+    that loads external network files adds ``:nets=<32 hex>``: a digest over the
+    sorted ``name=sha256`` pairs. Two engines with the same binary but different
+    networks therefore never look alike, which is the property that makes a
+    swapped network visible in a match certificate.
+    """
+    if not networks:
+        return binary_sha256
+    body = "|".join(f"{name}={networks[name]}" for name in sorted(networks))
+    return f"{binary_sha256}:nets={sha256(body.encode()).hexdigest()[:32]}"
+
+
+def network_digests(binary: Path, names: Iterable[str]) -> dict[str, str]:
+    """SHA-256 of every declared network file beside ``binary``.
+
+    A declared network that is missing is an error rather than an empty
+    fingerprint: an operator who asked for a pinned engine must not silently get
+    one without its evaluation weights.
+    """
+    digests: dict[str, str] = {}
+    for name in names:
+        path = binary.parent / name
+        if not path.is_file():
+            raise EngineError(f"engine {binary} declares network {name!r}, but {path} is missing")
+        digests[name] = engine_fingerprint(path)
+    return digests
+
+
+@dataclass(frozen=True, slots=True)
+class EngineIdentity:
+    """What the certificate records about the mover: binary and networks."""
+
+    profile: str
+    binary: Path
+    binary_sha256: str
+    networks: Mapping[str, str] = field(default_factory=dict)
+
+    @property
+    def fingerprint(self) -> str:
+        """The ``EngineFingerprint`` string for this configuration."""
+        return bundle_fingerprint(self.binary_sha256, self.networks)
+
+
+def engine_identity(binary: Path, profile: EngineProfile) -> EngineIdentity:
+    """Hash ``binary`` and the networks ``profile`` declares beside it."""
+    return EngineIdentity(
+        profile=profile.name,
+        binary=binary,
+        binary_sha256=engine_fingerprint(binary),
+        networks=network_digests(binary, profile.networks),
+    )
 
 
 @dataclass(slots=True)
@@ -126,54 +184,66 @@ class ScriptedEngine:
 class UciEngine:
     """Thin wrapper over :class:`chess.engine.SimpleEngine`."""
 
+    identity: EngineIdentity
+    verification: EngineVerification | None = None
+
     def __init__(
         self,
         engine: chess.engine.SimpleEngine,
         *,
-        name: str,
-        fingerprint: str,
+        identity: EngineIdentity | None = None,
+        name: str | None = None,
+        fingerprint: str | None = None,
         options: Mapping[str, chess.engine.ConfigValue] | None = None,
     ) -> None:
         self._engine = engine
         self._closed = False
-        self.name = name
-        self.fingerprint = fingerprint
+        # ``name``/``fingerprint`` remain for callers that already have an
+        # identity from elsewhere (a rebuilt bundle, a test double). A real
+        # engine is always opened through ``popen``, which hashes the binary and
+        # its declared networks instead of taking either on trust.
+        resolved = identity or EngineIdentity(
+            profile=name or "engine",
+            binary=Path(name or "engine"),
+            binary_sha256=fingerprint or "",
+        )
+        self.identity = resolved
+        self.name = resolved.profile
+        self.fingerprint = resolved.fingerprint
         if options:
             try:
                 engine.configure(dict(options))
             except chess.engine.EngineError as exc:
                 engine.quit()
-                raise EngineError(f"cannot configure {name}: {exc}") from None
+                raise EngineError(f"cannot configure {self.name}: {exc}") from None
 
     @classmethod
     def popen(
         cls,
         binary: Path,
         *,
-        name: str | None = None,
+        profile: str | EngineProfile | None = None,
         options: Mapping[str, chess.engine.ConfigValue] | None = None,
-        args: Sequence[str] = (),
     ) -> UciEngine:
-        """Start ``binary`` over UCI and record its fingerprint.
+        """Start ``binary`` over UCI and record its identity.
 
-        ``args`` are handed to the process after the binary path, which is how a
-        profile turns on a protocol the binary does not speak by default (GNU
-        Chess needs ``--uci``). The fingerprint stays the hash of the binary: two
-        profiles over one binary are the same mover, and the certificate should
-        say so.
+        The fingerprint covers the binary and every network file the profile
+        declares beside it, so a profile that turns on a protocol the binary
+        does not speak by default (GNU Chess needs ``--uci``) is still the same
+        mover as itself: the argv is part of the profile, not of the identity.
+
+        Without a ``profile`` the binary is its own identity (no declared
+        networks, name from the file), which is what a direct caller measuring
+        one build wants.
         """
-        fingerprint = engine_fingerprint(binary)
+        selected = get_profile(profile) if profile is not None else EngineProfile(name=binary.stem)
+        identity = engine_identity(binary, selected)
         try:
-            engine = chess.engine.SimpleEngine.popen_uci([str(binary), *args])
+            engine = chess.engine.SimpleEngine.popen_uci([str(binary), *selected.args])
         except (OSError, chess.engine.EngineError) as exc:
             raise EngineError(f"cannot start engine {binary}: {exc}") from None
         try:
-            return cls(
-                engine,
-                name=name or binary.stem,
-                fingerprint=fingerprint,
-                options=options,
-            )
+            return cls(engine, identity=identity, options=options)
         except EngineError:
             engine.quit()
             raise
@@ -266,6 +336,15 @@ class EngineProfile:
         default_factory=lambda: _DEFAULT_OPTIONS
     )
     args: tuple[str, ...] = ()
+    networks: tuple[str, ...] = ()
+    """Network files this profile loads from beside the binary, by file name.
+
+    Empty for an engine whose network is compiled in (every Stockfish build in
+    ``data/engines.json``): the archive digest is then the network pin. When a
+    profile names files, each one is hashed into the certificate fingerprint and
+    a missing file is an error, so an operator cannot run "the pinned engine"
+    without the weights it was pinned with.
+    """
 
 
 ENGINE_PROFILES: Final[Mapping[str, EngineProfile]] = MappingProxyType(
@@ -298,12 +377,118 @@ def get_profile(profile: str | EngineProfile) -> EngineProfile:
         raise EngineError(f"unknown engine profile {profile!r}; known profiles: {known}") from None
 
 
+@dataclass(frozen=True, slots=True)
+class EngineVerification:
+    """Whether one running engine matches the pins in ``data/engines.json``."""
+
+    profile: str
+    fingerprint: str
+    pinned: bool
+    """The manifest knows this profile."""
+    network_mode: str | None
+    problems: tuple[str, ...]
+
+    @property
+    def ok(self) -> bool:
+        """Whether every check passed."""
+        return not self.problems
+
+
+def verify_pinned_engine(
+    identity: EngineIdentity,
+    *,
+    manifest: Path | None = None,
+    platform_name: str | None = None,
+) -> EngineVerification:
+    """Compare ``identity`` with the manifest's pins for its profile.
+
+    ``network_mode: "embedded"`` releases are covered by the archive digest (a
+    different network changes the binary, so the download itself would fail the
+    pin), and an external network is checked file by file: every pinned file
+    must be present with the pinned digest and no unpinned network may be
+    loaded. A profile the manifest does not list is reported as unpinned rather
+    than as a mismatch; the decision to refuse it belongs to
+    ``open_engine(require_pinned=True)``, so the mock and GNU Chess profiles
+    stay usable on a testnet.
+
+    The binary is additionally checked against an optional ``binary_sha256`` pin
+    on the platform asset. The manifest's primary pin is the archive digest (it
+    is what :func:`sccp.chess.fetch.fetch_engine` verifies), so a release
+    without a per-binary pin is not an error; it is one more check when the pin
+    exists.
+    """
+    problems: list[str] = []
+    try:
+        releases = load_manifest(manifest)
+    except EngineFetchError as exc:
+        return EngineVerification(
+            profile=identity.profile,
+            fingerprint=identity.fingerprint,
+            pinned=False,
+            network_mode=None,
+            problems=(f"cannot read the engine manifest: {exc}",),
+        )
+    release = releases.get(identity.profile)
+    if release is None:
+        return EngineVerification(
+            profile=identity.profile,
+            fingerprint=identity.fingerprint,
+            pinned=False,
+            network_mode=None,
+            problems=(f"engine profile {identity.profile!r} is not pinned in data/engines.json",),
+        )
+    for name, digest in sorted(identity.networks.items()):
+        pin = release.networks.get(name)
+        if pin is None:
+            problems.append(
+                f"network {name!r} is loaded but not pinned for engine {release.name!r}"
+            )
+        elif pin.sha256 != digest:
+            problems.append(
+                f"network {name!r} has sha256 {digest}, but the manifest pins {pin.sha256}"
+            )
+    for name in sorted(release.networks):
+        if name not in identity.networks:
+            problems.append(
+                f"engine {release.name!r} pins network {name!r}, but the running engine "
+                "does not load it"
+            )
+    if identity.networks and release.network_mode != "external":
+        problems.append(
+            f"engine {release.name!r} declares an embedded network, so it cannot load "
+            f"{', '.join(sorted(identity.networks))}"
+        )
+    try:
+        selected_platform = platform_name or detect_platform()
+    except EngineFetchError:
+        selected_platform = None
+    asset = release.assets.get(selected_platform) if selected_platform is not None else None
+    if (
+        asset is not None
+        and asset.binary_sha256 is not None
+        and asset.binary_sha256 != identity.binary_sha256
+    ):
+        problems.append(
+            f"binary has sha256 {identity.binary_sha256}, but the manifest pins "
+            f"{asset.binary_sha256}"
+        )
+    return EngineVerification(
+        profile=identity.profile,
+        fingerprint=identity.fingerprint,
+        pinned=True,
+        network_mode=release.network_mode,
+        problems=tuple(problems),
+    )
+
+
 def open_engine(
     profile: str | EngineProfile,
     *,
     binary: Path | None = None,
     seed: int = 0,
     chess960: bool = False,
+    require_pinned: bool = False,
+    manifest: Path | None = None,
 ) -> Engine:
     """Build the engine described by ``profile``.
 
@@ -316,6 +501,11 @@ def open_engine(
     ``configure``: python-chess manages it from ``board.chess960`` before every
     position, and since 1.11 a managed option cannot be configured at all, so
     setting it here would fail at start-up instead of enabling anything.
+
+    ``require_pinned`` is the documented miner policy: the engine must match its
+    manifest pins (binary and every declared network) or the process refuses to
+    start. The verification result is attached to the engine as ``verification``
+    either way, so a certificate can say what was actually checked.
     """
     selected = get_profile(profile)
     if selected.kind == "mock":
@@ -327,10 +517,16 @@ def open_engine(
         )
     engine = UciEngine.popen(
         binary,
-        name=selected.name,
+        profile=selected,
         options=dict(selected.options),
-        args=selected.args,
     )
+    verification = verify_pinned_engine(engine.identity, manifest=manifest)
+    engine.verification = verification
+    if require_pinned and not verification.ok:
+        engine.close()
+        raise EngineError(
+            f"engine profile {selected.name!r} is not pinned: " + "; ".join(verification.problems)
+        )
     if chess960 and not engine.supports_chess960():
         engine.close()
         raise EngineError(

@@ -210,6 +210,15 @@ DEX_COINS: Final = 1
 """Target size of a DEX side. Pool-first deposits are capped at one coin per side."""
 
 DEX_SLIPPAGE_BPS: Final = 50
+"""Slippage a synthetic swap allows below its quote: 0.5%."""
+
+DEX_DEADLINE_BLOCKS: Final = 20
+"""Blocks ahead of the tip at which a synthetic swap expires.
+
+The chain refuses a swap whose deadline has passed, so a traffic generator that
+reuses a stale height would manufacture rejected transactions and blame the
+node. Twenty blocks matches what `sccp dex swap` sets by default.
+"""
 """The minimum-output haircut signed into a synthetic swap (50 bp)."""
 
 DEX_ACTIONS: Final = ("swap", "add", "remove")
@@ -468,17 +477,23 @@ def swap_transaction(
     amount_in: int,
     min_amount_out: int,
     nonce: int,
+    deadline_height: int,
     params: NetworkParams = TESTNET,
 ) -> Transaction:
     """Build and sign an exact-input swap against ``pool_id``.
 
     Native ZQWX is the empty asset id, and the node's schema distinguishes it by
     *omitting* ``asset_in``; an empty string is not an asset id.
+
+    ``deadline_height`` is the last height that may include the order; the caller
+    takes it from the node's tip (a swap older than its deadline is invalid, and
+    one more than 1,000 blocks ahead is refused).
     """
     payload: dict[str, object] = {
         "pool_id": pool_id,
         "amount_in": amount_in,
         "min_amount_out": min_amount_out,
+        "deadline_height": deadline_height,
         "public_key": sender.keypair.public_key_hex,
     }
     if asset_in:
@@ -1149,6 +1164,7 @@ def _swap_action(
                 amount_in=amount_in,
                 min_amount_out=minimum_out,
                 nonce=_integer(view.get("nonce"), "nonce", wallet.address),
+                deadline_height=tip_height(client) + DEX_DEADLINE_BLOCKS,
                 params=params,
             )
             digest = submit_transaction(client, tx)

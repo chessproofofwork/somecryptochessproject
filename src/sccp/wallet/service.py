@@ -51,6 +51,14 @@ from sccp.errors import ConfigError, StateError, WalletServiceError
 from sccp.protocol.models import TimeoutClaim, Transaction, TxType
 
 DEFAULT_SOURCE = "the local chain in --data-dir"
+
+SWAP_DEADLINE_BLOCKS = 20
+"""Blocks a wallet sets a swap's expiry ahead of the height it signs at.
+
+Twenty blocks is a few minutes on the testnet's block pacing: long enough for
+inclusion and a retry, short enough that an order that sat in a mempool through
+a stall is re-signed at a price the user saw rather than mined at a stale one.
+"""
 """Where a wallet's state came from, when the caller does not say."""
 
 
@@ -481,16 +489,31 @@ class WalletService:
         asset_in: str | None,
         amount_in: int,
         min_amount_out: int,
+        deadline_height: int | None = None,
         fee: int | None = None,
         nonce: int | None = None,
     ) -> Transaction:
-        """Build and sign a constant-product ``swap`` with a signed minimum out."""
+        """Build and sign a constant-product ``swap`` with a signed minimum out.
+
+        ``deadline_height`` is the order's expiry: the last block that may
+        include it. Omitting it sets ``SWAP_DEADLINE_BLOCKS`` blocks past the
+        wallet's view of the chain, which is long enough for a block or two of
+        confirmation latency and short enough that a delayed order cannot be
+        mined at a price its signer never saw.
+        """
         sender = self.address_for(keypair)
         self._require_pool_id(pool_id)
         if amount_in <= 0:
             raise WalletServiceError("a swap input must be positive")
         if min_amount_out < 0:
             raise WalletServiceError("a swap minimum output cannot be negative")
+        expiry = (
+            self.state.height + SWAP_DEADLINE_BLOCKS if deadline_height is None else deadline_height
+        )
+        if expiry < self.state.height:
+            raise WalletServiceError(
+                f"a swap deadline of {expiry} has already passed at height {self.state.height}"
+            )
         resolved_in = self._trade_asset(asset_in)
         pool = self.state.pools.get(pool_id)
         if pool is not None:
@@ -516,6 +539,7 @@ class WalletService:
             "pool_id": pool_id,
             "amount_in": amount_in,
             "min_amount_out": min_amount_out,
+            "deadline_height": expiry,
             "public_key": keypair.public_key_hex,
         }
         if resolved_in != dex.NATIVE_ASSET:

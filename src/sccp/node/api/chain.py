@@ -9,6 +9,7 @@ from sccp.errors import (
 )
 from sccp.node.abuse import client_identity
 from sccp.node.models import (
+    BlockBodyList,
     BlockList,
     BlockView,
     DifficultyView,
@@ -34,6 +35,19 @@ def register(app: FastAPI, service: NodeService) -> None:
         also reports the current tip height so a caller knows when it is done.
         """
         return service.blocks(limit=limit, before_height=before_height)
+
+    @app.get("/v1/blocks/bodies", response_model=BlockBodyList, tags=["chain"])
+    def block_bodies(
+        limit: int = Query(default=25, ge=1, le=200),
+        before_height: int | None = Query(default=None, ge=0),
+    ) -> BlockBodyList:
+        """Whole blocks newest first, for pull-sync.
+
+        Registered before ``/v1/blocks/{reference}`` so the literal path wins.
+        A syncing peer fetches this instead of one block per request; see
+        ``node/p2p.py: fetch_blocks``.
+        """
+        return service.block_bodies(limit=limit, before_height=before_height)
 
     @app.get("/v1/blocks/{reference}", response_model=BlockView, tags=["chain"])
     def block(reference: str) -> BlockView:

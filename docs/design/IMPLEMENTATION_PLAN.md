@@ -1,13 +1,15 @@
 # Next steps and improvement areas
 
-> Status: protocol v1 through release 0.45.0 is implemented -- the chain, the
+> Status: protocol v1 through release 0.46.0 is implemented -- the chain, the
 > relay, the engine miner, the hybrid wallet, the browser wallet and explorer,
 > variant assets, the native DEX and the HTLC bridge. This is a forward-looking
 > engineering document. It lists the work still needed, in priority order, and
 > the areas where the current implementation should be improved. Wire formats
 > and consensus rules are normative in [`PROTOCOL.md`](PROTOCOL.md); the
 > adversary analysis is in [`THREAT_MODEL.md`](THREAT_MODEL.md); the design the
-> release train followed is in [`BIG_PICTURE.md`](BIG_PICTURE.md).
+> release train followed is in [`BIG_PICTURE.md`](BIG_PICTURE.md); the bond and
+> reward analysis is in [`ECONOMICS.md`](ECONOMICS.md).
+
 
 ---
 
@@ -64,6 +66,7 @@ shipped, and are recorded so the lists below stay honest.
 | ETH↔SCCP HTLC bridge and signed order book | 0.24.0 | `chain/tx.py` (HTLC appliers), `bridge/`, `contracts/EthHtlc.sol`, `src/web/src/views/bridge`, `sccp bridge` |
 | Genesis premine and testnet bootstrap | 0.25.0 | `genesis/`, `docs/setup/TESTNET_DEPLOYMENT.md` |
 | Hosted app, landing page and split origins | 0.26.0 | `.github/workflows/deploy-explorer.yml`, `docs/setup/EXPLORER_DEPLOYMENT.md` |
+| Priority 1 hardening (DEX clearing, engine pins, storage, peers, provenance, resilience) | 0.46.0 | `chain/dex.py: clear_pool`, `chain/tx.py: plan_swaps`, `chess/fetch.py: networks`, `chain/storage.py: prune_snapshots`, `node/p2p.py: peer_bucket`, `node/discovery.py`, `node/provenance.py`, `miner/engine_miner.py: RelayPool`, `docs/design/ECONOMICS.md` |
 
 ---
 
@@ -95,16 +98,16 @@ operator can trust without looking.
 
 | Work | Why it matters | Done when |
 | --- | --- | --- |
-| **Close the DEX execution gaps** | The original design (`BIG_PICTURE.md` §6.2) called for a `deadline_height` on every pool transaction, a single clearing price per pool per block and an optional commit-reveal swap. The shipped `swap` applies in transaction order inside the block and carries only `min_amount_out` (`chain/tx.py: _apply_swap`), so block ordering moves the price a later swap pays, up to that signer's own bound, and a mempool-delayed swap has no expiry. `BIG_PICTURE.md` §6.1-6.2 and `THREAT_MODEL.md` §4 now record the gap as shipped behaviour. | Either `deadline_height` and deterministic per-pool clearing land (a `sccp/v2`-style bump with refreshed golden vectors), or a documented decision keeps sequential execution and every design document matches it; property tests cover the bound and, if clearing lands, the clearing order. |
-| **Audit the Ethereum bridge contract** | `contracts/EthHtlc.sol` holds counterparty funds and has had no external review or published static-analysis run. `tests/unit/test_bridge_orders.py` and `contracts/test/EthHtlc.t.sol` cover behaviour, not adversarial Solidity. | An external audit covers `EthHtlc.sol` (timelocks, preimage handling, ether rejection, absence of an owner/upgrade path), a Slither-class scan is published, and findings are closed or documented before mainnet use. |
-| **Decide on automated market making** | `sccp mm` (a quoting bot) and `sccp miner --auto-sell` were in the original plan and are not built, so bridge and DEX liquidity is manual. | Either a quoter ships behind the existing signed-order API with inventory limits and a kill switch, or the plan drops it and the docs say liquidity is operator-supplied. |
-| **Calibrate bonds and rewards** | Bond sizes are policy choices, not measured security parameters. | A written economic analysis relates bond size and reward value; testnet measurements support the chosen mainnet values. |
-| **Populate roster diversity fields** | `funder`, `subnet` and `asn` exist on the roster but nothing fills them, so pairing diversity is a heuristic over empty data. | Registration or the node's roster projection carries real provenance, and a pairing test shows two same-funder accounts are separated. |
-| **Pin engine artefacts completely** | The binary SHA-256 is committed, but NNUE networks are not pinned. | Engine profiles pin every network file; a mismatch is visible in the certificate and rejected by the documented policy. |
-| **Add storage lifecycle controls** | The node keeps the full chain and every stored PGN. Long-running networks need pruning, snapshots and restore procedures. | Operators can prune old block bodies/PGNs with a documented retention policy, verify state from a snapshot and restore within a rehearsed target. |
-| **Harden peer networking** | HTTP gossip has no discovery and no encryption, and the pre-mainnet audit (`docs/audits/DEEPSEEK_AUDIT_11_28_26.md`, F-01/F-02/F-03/F-05/F-06/F-07) found that a single oversized body, an unverified `peer` envelope or a full peer table could stop the node doing anything else. The resource-exhaustion half is now closed: per-route body caps, per-client write limits, two-at-a-time proof replay, bounded mempool, validated peer URLs, trusted-only fanout and an expiring peer table with eviction (`node/app.py`, `node/abuse.py`, `chain/mempool.py`, `node/p2p.py`). | Discovery or a documented static-peer process and TLS/proxy guidance (`deploy/explorer/nginx.conf` covers the proxy side, including the opt-in `--trust-proxy`); the DoS behaviour above is covered by `tests/unit/test_api.py`, `tests/unit/test_gossip.py` and `tests/unit/test_chain_mempool.py`. |
-| **Improve miner and relay resilience** | A miner reconnects, retries and handles multiple relays only as far as current tests cover. | Long-running tests cover relay restarts, stale sessions, clock corrections, duplicate results and multiple relay endpoints. |
-| **Expand adversarial and property tests** | The suite is strong on protocol edges but light on multi-node timing and resource exhaustion. | New property and stochastic tests cover reorg/mempool interactions, receipt replay and bounded resource use. |
+| **Close the DEX execution gaps** (done, 0.46.0) | The design (`BIG_PICTURE.md` §6.2) called for a `deadline_height`, a single clearing price per pool per block and an optional commit-reveal swap; the shipped `swap` applied in transaction order inside the block and carried only `min_amount_out`, so ordering moved a later swap's price and a delayed swap never expired. | `deadline_height` (bounded to 1,000 blocks) and per-pool clearing landed in 0.46.0 (`chain/dex.py: clear_pool`, `chain/tx.py: plan_swaps`, computed once per block before any transaction); an order below its `min_amount_out` is cancelled. `PROTOCOL.md` §10.7 is normative; `BIG_PICTURE.md` §6.2 and `THREAT_MODEL.md` §4 are updated; `tests/unit/test_dex.py` and `tests/property/test_swap_auction.py` pin ordering, pro-rata and reserve invariants. Commit-reveal was not built and is recorded as an open privacy item. |
+| **Audit the Ethereum bridge contract** | `contracts/EthHtlc.sol` holds counterparty funds and has had no external review or published static-analysis run. | An external audit covers `EthHtlc.sol` (timelocks, preimage handling, ether rejection, absence of an owner/upgrade path), a Slither-class scan is published, and findings are closed before mainnet use. **Cannot be closed in-tree; still open.** |
+| **Decide on automated market making** (decided, 0.46.0) | `sccp mm` and `sccp miner --auto-sell` were in the original plan and are not built. | Decided: no quoter ships. `BIG_PICTURE.md` §7.6 and this plan say liquidity is operator-supplied, and the DEX/bridge docs describe the manual flows. A future quoter needs an inventory cap and a kill switch before it touches real funds. |
+| **Calibrate bonds and rewards** (analysis done, measurement open) | Bond sizes are policy choices, not measured security parameters. | `docs/design/ECONOMICS.md` relates bond size, quota, subsidy and `k` to attack cost, including the self-play return arithmetic and the parameter changes that would matter. The remaining half is measurement: the 30-day testnet run must confirm or refute that return before mainnet values are frozen. |
+| **Populate roster diversity fields** (done, off chain) | `funder`, `subnet` and `asn` existed but nothing filled them, so pairing diversity was a heuristic over empty data. | `node/provenance.py` derives `funder` from the first non-faucet transfer and `subnet`/`asn` from the registered endpoint (opt-in resolution, bundled ASN table); `NodeService.epoch` serves them without changing `roster_root`. `tests/unit/test_provenance.py` covers the derivation, and `tests/unit/test_pairing.py` shows same-funder accounts being separated. |
+| **Pin engine artefacts completely** (done, 0.46.0) | The binary SHA-256 was committed, but NNUE networks were not pinned. | `data/engines.json` declares `network_mode` and pins every external network file; the fetcher verifies and extracts them; the certificate fingerprint folds network digests in; `sccp miner run --require-pinned-engine` refuses an unpinned profile or a mismatched network. Embedded-net builds are covered by the archive digest; `PROTOCOL.md` §5 documents the policy. |
+| **Add storage lifecycle controls** (done, 0.46.0) | The node keeps the full chain and every stored PGN. | `sccp chain storage` reports database/body/snapshot sizes, `sccp chain prune --snapshots --keep N` bounds snapshots (the only cache), `sccp chain export-pgn` writes one file per proof, and `docs/operations/DATA_LOSS.md` carries the retention rule and a restore rehearsal. Block bodies and PGNs are archival and never pruned, by decision. |
+| **Harden peer networking** (done, 0.46.0) | HTTP gossip had no discovery and no encryption, and the pre-mainnet audit found the node could be stopped by an oversized body, an unverified `peer` envelope or a full table. | Resource exhaustion stayed closed; added peer-table diversity caps (per host and per /24 or /64), hardened private/mapped/zoned checks, a bounded orphan pool, paged pull-sync over `GET /v1/blocks/bodies` with a 16-request budget, `--peer-file`, a low-peer warning, TLS on the listener with a refusal of plaintext non-loopback binds, and opt-in `--discover` with a vetted, IP-pinned dialer. `PROTOCOL.md` §14.3-14.5, `THREAT_MODEL.md` §4 and `TLS_AND_DNS.md` are updated. |
+| **Improve miner and relay resilience** (done, 0.46.0) | A miner reconnected, retried and handled multiple relays only as far as tests covered. | `RelayPool` fails over to configured fallbacks only on transport/5xx failures (`--relay-fallback`), the miner re-bases a match after a relay restart instead of refusing it, and duplicate joins/moves are refused. `tests/unit/test_relay_resilience.py` covers restarts, stale sessions, clock steps, duplicates and multiple endpoints. |
+| **Expand adversarial and property tests** (done for this pass) | The suite was strong on protocol edges but light on multi-node timing and resource exhaustion. | `tests/property/test_swap_auction.py` pins the auction's invariants under random batches; `tests/adversarial/test_reorg_mempool.py` covers orphan rebroadcast and TTL expiry; `tests/adversarial/test_resource_bounds.py` pushes the peer table, orphan pool, gossip cache and mempool past their bounds. |
 
 
 ### 2.4 Priority 2 — mainnet readiness
@@ -162,19 +165,32 @@ operator can trust without looking.
   also subsidise low-quality games.
 - **Faucet abuse.** Testnet limits are in memory and unauthenticated; a public
   faucet needs persistent quotas or a stronger gate.
-- **Supply and halving.** Mainnet subsidy, halving and the supply cap need a
-  reviewed issuance schedule.
+- **Supply and halving.** Mainnet subsidy, halving and the supply cap are
+  documented in [`ECONOMICS.md`](ECONOMICS.md), but the schedule has not been
+  calibrated against a long testnet run.
 
 ### 3.4 Networking and operations
 
-- **Peer discovery.** Static peers are workable for a testnet but not a public
-  network.
-- **Transport security.** The API has no TLS or authentication; deployments
-  must use a reverse proxy and firewall.
+- **Peer discovery.** Static peers are the default and the documented process
+  (`--peer`, `--peer-file`); opt-in seed discovery (`--discover`) resolves a
+  small seed list through a vetted, IP-pinned dialer. What is still missing is a
+  seed list operated by more than one party, peer-exchange into the dial set,
+  and any outbound gossip pusher: a node still propagates only what clients send
+  it and what its peers pull.
+- **Transport security.** The API has no transport authentication. The node now
+  serves TLS directly (`--tls-cert`/`--tls-key`) and refuses a plaintext bind on
+  a non-loopback interface unless `--i-terminate-tls-elsewhere` says a proxy is
+  in front. A deployment that exposes the node without either is still a
+  misconfiguration; `docs/operations/TLS_AND_DNS.md` covers the proxy side.
 - **Rate limiting.** Every write route, including `/v1/gossip`, has a per-client
   token bucket, a per-route body cap and bounded replay concurrency; reads and a
   caller that rotates addresses still need a deployment-level budget.
-- **Data growth.** Full PGNs and block bodies accumulate indefinitely.
+- **Data growth.** Full PGNs and block bodies accumulate indefinitely **by
+  design**: they are archival and the node serves them. State snapshots are the
+  only cache and `sccp chain prune --snapshots --keep N` bounds them;
+  `sccp chain storage` is the growth metric and `sccp chain export-pgn` keeps a
+  second copy outside the database. A node that wants to stop serving history
+  needs a distinct "pruned node" role, which does not exist.
 - **Observability.** Metrics, tracing and structured alerting are the largest
   operational gaps. The explorer polls the REST API; it is a read-only view, not
   a monitoring system, and it keeps no history of its own.
@@ -191,7 +207,7 @@ operator can trust without looking.
 - **Load and soak testing.** The default suite is fast and deterministic but
   does not measure throughput, latency or long-run memory use.
 - **Browser UI assurance.** `src/web` is covered by vitest (26 files, 244 tests
-  at 0.45.0) with a stub DOM, which catches builder and rendering regressions but
+  at 0.46.0) with a stub DOM, which catches builder and rendering regressions but
   never opens a real file dialog or talks to a live node. There is no Playwright
   or devnet end-to-end run, so "create a wallet, fund it, send, export the
   keyfile, open it with the CLI" is exercised by hand (see `BIG_PICTURE.md` §4.5).

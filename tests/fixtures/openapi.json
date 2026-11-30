@@ -238,6 +238,31 @@
         ],
         "type": "object"
       },
+      "BlockBodyList": {
+        "additionalProperties": false,
+        "properties": {
+          "blocks": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/Block"
+            },
+            "type": "array"
+          },
+          "network": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "tip_height": {
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "network",
+          "tip_height"
+        ],
+        "type": "object"
+      },
       "BlockHeader": {
         "additionalProperties": false,
         "properties": {
@@ -3740,6 +3765,59 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/BlockView"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/blocks/bodies": {
+      "get": {
+        "parameters": [
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 25,
+              "maximum": 200,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "before_height",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BlockBodyList"
                 }
               }
             }

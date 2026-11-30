@@ -644,14 +644,23 @@ def dex_swap(
         typer.Option("--slippage-bps", help="Slippage used when --min-out is omitted."),
     ] = 50,
     fee: Annotated[int | None, typer.Option("--fee", help="Fee in base units.")] = None,
+    deadline_blocks: Annotated[
+        int,
+        typer.Option(
+            "--deadline-blocks",
+            help="Blocks ahead of the chain head at which this swap expires.",
+        ),
+    ] = 20,
     node: Annotated[
         str | None, typer.Option("--node", help="Node that receives the transaction.")
     ] = None,
     network: Annotated[str | None, typer.Option("--network", help="Require this network.")] = None,
 ) -> None:
-    """Swap one pool side for the other, with a minimum output in the signature."""
+    """Swap one pool side for the other, with a minimum output and an expiry."""
     if min_out is not None and min_out < 0:
         _fail("--min-out cannot be negative", code=2)
+    if not 1 <= deadline_blocks <= 1_000:
+        _fail("--deadline-blocks must be between 1 and 1000", code=2)
     if not 0 <= slippage_bps < 10_000:
         _fail("--slippage-bps must be between 0 and 9999", code=2)
     params = _resolve_network(ctx, network)
@@ -673,7 +682,11 @@ def dex_swap(
         else quote * (10_000 - slippage_bps) // 10_000
     )
     wallet = _wallet_for(ctx, key, network)
+    head = _document_int(_node_document(node, "/v1/status"), "height") if node is not None else None
     with _account_source(ctx, params, wallet.address, node) as accounts:
+        deadline_height = (head if head is not None else accounts.service.state.height) + (
+            deadline_blocks
+        )
         tx = _run(
             lambda: accounts.service.build_swap(
                 wallet.signer,
@@ -681,6 +694,7 @@ def dex_swap(
                 asset_in=asset_in,
                 amount_in=coins_to_units(amount_in),
                 min_amount_out=minimum,
+                deadline_height=deadline_height,
                 fee=fee,
             )
         )
@@ -689,5 +703,6 @@ def dex_swap(
         ctx,
         tx,
         receipt,
-        f"swapped {_coins(coins_to_units(amount_in))} for at least {_coins(minimum)}",
+        f"swapped {_coins(coins_to_units(amount_in))} for at least {_coins(minimum)} "
+        f"(expires at height {deadline_height})",
     )
