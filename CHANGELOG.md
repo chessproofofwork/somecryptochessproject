@@ -5,7 +5,7 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
-## [0.47.0] - 2026-11-30
+## [0.48.0] - 2026-11-30
 
 The privacy release. Two gaps that were recorded deliberately are closed:
 commit-reveal swaps (pre-trade privacy beside the clearing auction) and seed
@@ -52,7 +52,7 @@ network would need an activation height.
 ### Changed
 
 - `PROTOCOL.md` gains §10.8, a `swap_commit` row in §10.2, the seed-document
-  fields in §14.4 and a 0.47.0 change-control note in §16. `BIG_PICTURE.md` §6.2,
+  fields in §14.4 and a 0.48.0 change-control note in §16. `BIG_PICTURE.md` §6.2,
   `THREAT_MODEL.md` §4/§6/§7, `WHITEPAPER.md` §13.7/§13.2 and
   `IMPLEMENTATION_PLAN.md` no longer record commit-reveal as unbuilt.
 - `tests/fixtures/openapi.json` regenerated for the new `TxType` member, and the

@@ -1914,8 +1914,8 @@ testnet of equal-strength engines from drawing every game in an epoch.
   to the same block, so a running network must upgrade every validating node at
   one height or reset. The testnet resets on deploy; a value-bearing network
   would need an activation height before this change, not after it.
-- **0.47.0 added `swap_commit` and an optional `swap.salt` without a `sccp/v2`
-  bump**, exactly as 0.46.0 added `deadline_height` (§10.8). The new type is
+- **0.48.0 added `swap_commit` and an optional `swap.salt` without a `sccp/v2`
+  bump**, exactly as 0.46.0 added `deadline_height` (§10.7). The new type is
   additive for readers -- a node that does not know it rejects the block -- so the
   migration rule is the 0.46.0 one: every validating node upgrades at one height
   or the network resets, and the testnet stack resets on deploy. A value-bearing

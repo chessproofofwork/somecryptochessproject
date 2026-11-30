@@ -276,7 +276,7 @@ Open items that affect this model:
    derivation.
 5. An off-chain quality indexer, if anyone wants a published signal about how
    strong a miner's chess is. It must stay out of consensus (`PROTOCOL.md` 9.2).
-6. A commit-reveal swap shipped in 0.47.0 (`swap_commit`, `PROTOCOL.md` 10.8) as
+6. A commit-reveal swap shipped in 0.48.0 (`swap_commit`, `PROTOCOL.md` 10.8) as
    the opt-in privacy path beside single-price clearing; what remains is a
    private mempool or a threshold encryption of the reveal, if the leak of *who*
    is trading turns out to matter as much as *what*.
