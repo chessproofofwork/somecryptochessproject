@@ -5,6 +5,56 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
+## [0.51.0] - 2026-11-30
+
+The settled-games fix for drand networks. 0.50.0 made every epoch boundary on
+mainnet and testnet attest a quicknet round and taught `connect_block` to check
+that attestation, but the proof checklist was left without the pinned verifier
+it needs to re-derive the epoch's beacon. `chain/block.py: _proof_context` built
+a `ProofContext` whose `drand_verifier` was `None`, so `verify_beacon` refused
+every drand-mixed beacon with "drand signature cannot be verified without a
+pinned verifier", and the node rejected every proof at admission:
+`POST /v1/proofs` answered `400 proof rejected: ... failed verification: drand
+signature cannot be verified without a pinned verifier`. With no proof
+admissible, no game could settle: the pool never held one, every block was a
+single-transaction heartbeat block, and `/v1/games` stayed empty -- the "this
+testnet settles no proofs" state 0.50.1 recorded, here traced to its cause. The
+miners were healthy throughout; the relay held finished, co-signed transcripts
+the whole time, and re-wrapping one into a proof reproduced the rejection on the
+live node.
+
+This is a consensus rule rather than a wire change: a drand network now verifies
+the beacon a proof names, exactly as its boundary block already did. That makes
+it a minor release -- a 0.50.x node refuses proofs this tree accepts, so a drand
+fleet upgrades together -- while no hash domain, header field or state-root
+member moves, and devnet is untouched because a beacon without a drand mix never
+calls the verifier.
+
+### Fixed
+
+- **A proof's epoch beacon is verified against the pinned quicknet key
+  (`chain/block.py: _proof_context`).** The context now carries
+  `QUICKNET_VERIFIER`, so `verify_win_proof` can rebuild `B_e` from the reveals
+  and the signature the boundary block attested to instead of raising before it
+  starts. The round needs no separate `expected_drand_round`: `_check_drand`
+  already derived it from the parent's median time past when the boundary was
+  accepted and the epoch record is that accepted state, so the verifier can only
+  confirm the attestation -- a well-formed signature published for a different
+  round still fails the key check.
+
+### Notes
+
+- `tests/unit/test_chain_block.py` pins both directions with real quicknet
+  vectors: `test_a_proof_settles_against_a_drand_mixed_beacon` (fails with the
+  deployed error before this fix) and
+  `test_a_foreign_drand_signature_on_the_beacon_is_refused`. The mixed beacon is
+  built by re-deriving the devnet test chain's own epoch record, so the fixtures
+  keep their hashes and devnet still runs with drand off.
+- Games played on the 0.50.x testnet do not come back: a proof settles only
+  inside its epoch's `claim_window`, and those windows closed while the node was
+  refusing proofs. Settlement resumes with the first epoch played after the
+  redeploy.
+
 ## [0.50.1] - 2026-11-30
 
 The deploy fix for 0.50.0. The first `deploy-testnet-miners` run after the drand
