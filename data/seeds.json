@@ -1,6 +1,8 @@
 {
   "format": 1,
   "network": "testnet",
+  "publisher": "SCCP testnet project",
+  "updated": 1796000000,
   "peers": [
     "https://app.proofofchess.com"
   ]

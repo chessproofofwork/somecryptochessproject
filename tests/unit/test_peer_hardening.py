@@ -14,6 +14,7 @@ from sccp.errors import GossipError
 from sccp.node.discovery import (
     SeedList,
     discover,
+    load_seed_lists,
     load_seeds,
     seeds_from_document,
     vet_peer,
@@ -310,7 +311,75 @@ def test_a_seed_document_is_validated() -> None:
         seeds_from_document("nope")
 
 
-def test_the_bundled_seed_list_loads() -> None:
+def test_a_seed_document_may_name_its_publisher() -> None:
+    seeds = seeds_from_document(
+        {
+            "format": 1,
+            "network": "testnet",
+            "publisher": "  a node operator  ",
+            "updated": 1_796_000_000,
+            "peers": ["https://a.example.org"],
+        }
+    )
+    assert seeds.publisher == "a node operator"
+    assert seeds.updated == 1_796_000_000
+    # The old shape still loads: both fields are optional.
+    assert seeds_from_document({"format": 1, "peers": ["https://a.example.org"]}).publisher is None
+    with pytest.raises(GossipError, match="publisher"):
+        seeds_from_document({"format": 1, "publisher": "", "peers": ["https://a.example.org"]})
+    with pytest.raises(GossipError, match="publisher"):
+        seeds_from_document({"format": 1, "publisher": 7, "peers": ["https://a.example.org"]})
+    with pytest.raises(GossipError, match="256"):
+        seeds_from_document(
+            {"format": 1, "publisher": "x" * 257, "peers": ["https://a.example.org"]}
+        )
+    with pytest.raises(GossipError, match="updated"):
+        seeds_from_document({"format": 1, "updated": -1, "peers": ["https://a.example.org"]})
+    with pytest.raises(GossipError, match="updated"):
+        seeds_from_document({"format": 1, "updated": True, "peers": ["https://a.example.org"]})
+
+
+def test_several_seed_lists_load_side_by_side(tmp_path: Path) -> None:
+    """Two publishers' files are two lists, in the order the operator gave them."""
+    first = tmp_path / "first.json"
+    first.write_text(
+        json.dumps(
+            {
+                "format": 1,
+                "network": "testnet",
+                "publisher": "alice",
+                "peers": ["https://a.example.org"],
+            }
+        ),
+        encoding="utf-8",
+    )
+    second = tmp_path / "second.json"
+    second.write_text(
+        json.dumps(
+            {
+                "format": 1,
+                "network": "testnet",
+                "publisher": "bob",
+                "peers": ["https://b.example.org"],
+            }
+        ),
+        encoding="utf-8",
+    )
+    lists = load_seed_lists((first, second))
+    assert [seeds.publisher for seeds in lists] == ["alice", "bob"]
+    assert [url for seeds in lists for url in seeds.urls] == [
+        "https://a.example.org",
+        "https://b.example.org",
+    ]
+    with pytest.raises(GossipError, match="cannot read seed list"):
+        load_seed_lists((first, tmp_path / "missing.json"))
+
+
+def test_the_bundled_seed_list_names_its_publisher() -> None:
+    seeds = load_seeds()
+    assert seeds.publisher, "a bundled list must be attributable to someone"
+    assert seeds.updated is not None
+
     seeds = load_seeds()
     assert seeds.network in {"*", "testnet"}
     assert seeds.urls

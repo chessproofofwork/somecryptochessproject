@@ -115,6 +115,9 @@ competing honestly. It is not "cheating is impossible".
 | Weak or deliberately losing engine | The subsidy is paid only to the winner of a valid proof, so a bad engine simply loses and earns nothing; no rule inspects move quality (`chain/block.py`, `chain/difficulty.py`) | A colluding pair can still trade legal wins; that is self-play, priced by the bond and by pairing diversity, not by a quality verdict |
 | Self-play collusion | Both seats need a bond and a funded entry; pairing prefers identity-diverse opponents (`protocol/pairing.py`) | Per bond the pair earns what a median honest miner earns, with no variance; v1 has no mechanism that separates "lost on purpose" from "lost badly" (PROTOCOL.md 9.2) |
 | Swap sandwich inside one block | Every swap for a pool in a block clears at one price, computed from the block's start-of-block reserves and the block's swap totals; `min_amount_out` still binds per order, and an order below its floor is cancelled (`chain/tx.py: plan_swaps`, `chain/dex.py: clear_pool`) | A miner can still choose *which* swaps to include, and can trade in a neighbouring block. The auction removes the intra-block ordering profit, not the value of seeing the mempool (BIG_PICTURE 6.2) |
+| Watching an order in the mempool before its block | An optional commit-reveal pair: `swap_commit` publishes `H("sccp/v1/swap-commit", order, salt)` and an expiry, and the later salted `swap` is the only reveal, matched by recomputing the digest from its payload (`chain/dex.py: swap_commitment`, `chain/tx.py: _validate_swap`, `State.swap_commits`) | The commitment still names its sender, and the reveal is an ordinary `swap` from that address, so the trade is public from its block on. A trader who commits and never reveals hides the terms permanently but pays a fee and trades nothing. Two transactions also make the timing window longer, so this hides what is traded, not that something is |
+| Replaying a reveal, or revealing a commitment twice | The reveal consumes its record (`_apply_swap` pops it) and the digest covers the sender, pool, side, size, floor and deadline, so the same order cannot execute twice and no other terms can be substituted (`chain/tx.py: _validate_swap`, `tests/unit/test_swap_commit.py`) | A node holding a reveal in its mempool learns the order before the block, exactly as for a public swap; the privacy is only about what reached a *miner* first |
+| Commitment spam or unbounded commitment state | A commit costs a fee and carries `expires_at_height` in `(height, height + 1,000]`; `State.expire_swap_commits` prunes records at the start of the first block past their expiry, so the mapping is bounded by the last 1,000 blocks of commits (`chain/block.py: apply_block_body`) | An attacker can still fill 1,000 blocks of capacity with digest-sized records at the fee price; the cost is the same as filling it with any other small transaction |
 | Stale swap executed after a mempool delay | `deadline_height` must lie within `[height, height + 1,000]`, so an order that sat too long is invalid rather than repriced; the price it does execute at is its block's single clearing price (`chain/tx.py: _validate_swap`, `MAX_SWAP_DEADLINE_BLOCKS`) | A client that never re-signs simply loses its fee and nonce when its order expires unfilled |
 | Pool rounding or an empty first deposit | `swap_output`, `added_shares` and `removed_amounts` round in the pool's favour, a zero-share deposit and a zero-output swap are rejected, and each operation recomputes reserves so `k` cannot decrease (`chain/dex.py`, `tests/unit/test_dex.py`) | No per-block `k` invariant is re-checked, so a future edit to those four functions is not caught by a sweep as well as by the unit tests |
 | LP position theft or a fake LP asset | Shares live in `Pool.shares` against `total_shares`; only the holder can burn them, they are not transferable, and no transaction type moves them (`chain/dex.py`, `chain/state.py`) | None identified: an LP position cannot leave the pool, so it also cannot be used as collateral |
@@ -273,9 +276,10 @@ Open items that affect this model:
    derivation.
 5. An off-chain quality indexer, if anyone wants a published signal about how
    strong a miner's chess is. It must stay out of consensus (`PROTOCOL.md` 9.2).
-6. A commit-reveal swap, if pre-trade privacy turns out to matter more than the
-   extra mempool path it costs. Single-price clearing and `deadline_height`
-   shipped in 0.46.0 (`BIG_PICTURE.md` 6.2, `PROTOCOL.md` 10.7).
+6. A commit-reveal swap shipped in 0.47.0 (`swap_commit`, `PROTOCOL.md` 10.8) as
+   the opt-in privacy path beside single-price clearing; what remains is a
+   private mempool or a threshold encryption of the reveal, if the leak of *who*
+   is trading turns out to matter as much as *what*.
 7. An external audit of `contracts/EthHtlc.sol` plus a published static-analysis
    run (Slither or equivalent). This gates the bridge's mainnet use.
 
@@ -283,11 +287,13 @@ Open items that affect this model:
 
 - **Privacy.** Addresses, PGNs, timestamps, pool reserves, HTLC preimages once
   claimed and open bridge orders are public. A DEX trade is visible before it
-  settles, and a symmetric HTLC reveals the secret to both chains.
-- **Order-flow protection.** No private mempool and no commit-reveal swap: an
-  order's size and floor are visible before its block exists. Ordering *inside* a
-  block buys nothing, because a block clears one price per pool
-  (BIG_PICTURE 6.2).
+  settles unless the trader pays for the opt-in commit-reveal pair
+  (`PROTOCOL.md` 10.8), which hides the terms until the reveal block and still
+  names the address; a symmetric HTLC reveals the secret to both chains.
+- **Order-flow protection.** No private mempool: an order's size and floor are
+  visible before its block exists unless it was committed first, and a
+  commitment identifies the sender and its block. Ordering *inside* a block buys
+  nothing, because a block clears one price per pool (BIG_PICTURE 6.2).
 - **Resistance to a well-funded attacker playing strong chess.** The goal is that
   cheating costs at least as much as competing; identical strong engines are
   indistinguishable from honest ones.

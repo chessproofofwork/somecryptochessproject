@@ -1,6 +1,6 @@
 # The big picture: a wallet, a bridge and a DEX
 
-> **Status (tree at 0.46.0).** Implemented except for the optional `wETH`
+> **Status (tree at 0.47.0).** Implemented except for the optional `wETH`
 > federation and the items marked **not built**. The browser wallet (section 4),
 > variant assets (section 5), the native DEX (section 6) and the trustless
 > ETH<->SCCP HTLC bridge (section 7) are in the tree; the bridge contract is
@@ -8,14 +8,14 @@
 > `htlc_refund` with `HtlcRecord` in state, and signed orders live in the
 > off-consensus `OrderBook`. Each section describes the shipped protocol and names
 > the difference where the code diverges from what was planned. The DEX now
-> carries `deadline_height` and clears every swap for a pool at one price per
-> block (section 6.2); the optional commit-reveal swap was not built, and the
-> automated `sccp mm` quoter was dropped by decision (section 7.6). Where an
+> carries `deadline_height`, clears every swap for a pool at one price per block
+> and offers an optional commit-reveal pair for pre-trade privacy (section 6.2);
+> the automated `sccp mm` quoter was dropped by decision (section 7.6). Where an
 > early draft said `sccp/v2`, the implementation kept the `sccp/v1` domain prefix:
 > the additional transaction types and state fields did not need the fork the
 > plan assumed (section 5.1). The Ethereum-side environment mapping is fixed per
-> SCCP network (`sccp.bridge.config`). Still future work: the commit-reveal swap
-> (section 6.2), per-asset corpus metrics (section 3.3), the optional federated
+> SCCP network (`sccp.bridge.config`). Still future work: per-asset corpus metrics
+> (section 3.3), the optional federated
 > `wETH` asset (section 7.7), more bridge chains and an external audit. The
 > prioritized work on the chain as it stands today stays in
 > [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md), and the
@@ -42,7 +42,7 @@ That gives four deliverables, in dependency order:
 | Native DEX | pools, LP positions and swaps between on-chain assets | new transaction types, `pools` in state | 0.24.0, shipped |
 | ETH<->ZQWX bridge | HTLC atomic swaps; no custodian, no wrapped peg | new transaction types, `htlcs` in state, one Ethereum contract | 0.24.0, shipped |
 
-All four shipped between 0.22.0 and 0.24.0, and the tree is at 0.46.0. The
+All four shipped between 0.22.0 and 0.24.0, and the tree is at 0.47.0. The
 `sccp/v2` fork this document assumed did not happen: `PROTOCOL_VERSION` is still
 1, the domains stayed `sccp/v1/...`, and `PROTOCOL.md` documents the new
 transaction types as part of v1 (section 5.1).
@@ -567,14 +567,30 @@ That gives the two properties the sequential model lacked:
   the price it executes at to the price its block computes -- the two fields work
   together, which is why both shipped in the same change.
 
-What was deliberately **not** built is the optional commit-reveal swap
-(`swap_commit` plus a later `swap` that reveals it). It hides intent before the
-block is built, but the auction already removes the ordering profit that a
-commit-reveal protects against, and it would add a second mempool path and a
-reveal-deadline rule to the consensus surface. Pre-trade visibility remains:
-anyone watching the mempool sees an order's size and floor before the block
-exists. That is a privacy property, not an execution one, and it is tracked
-separately.
+Single-price clearing removes the *ordering* profit, but it cannot remove
+pre-trade visibility: a mempool is public, so an order's pool, side, size and
+floor are known before its block exists. A trader who cares about that can pay
+for privacy with a commit-reveal pair (0.47.0, `PROTOCOL.md` 10.8): `swap_commit`
+publishes `H("sccp/v1/swap-commit", {sender, pool_id, asset_in, amount_in,
+min_amount_out, deadline_height, salt})` and an expiry, and the later `swap` that
+carries the salt is the only thing that can execute those terms. The chain holds
+the digest, the sender and the expiry -- never the order.
+
+Three rules keep that from being a new attack surface, and each is a test in
+`tests/unit/test_swap_commit.py`:
+
+- a reveal must be mined in a *later* block than its commitment, so a block that
+  lists both is invalid in either order and no new order dependency appears;
+- the reveal consumes the record, so the salt is single use;
+- the record is pruned at the start of the first block past its expiry, so an
+  unrevealed commitment costs its fee and leaves state within 1,000 blocks.
+
+What it does not do is hide that an address is trading: the reveal is an ordinary
+`swap` signed by the same sender, and the pair costs two fees. That is why the
+feature is opt-in (`sccp dex swap --private`) rather than the default, and why the
+browser wallet still signs public swaps. The auction stays the thing that makes
+execution independent of ordering; commit-reveal buys privacy, not a better
+price.
 
 The auction is ~150 lines of integer code (`chain/dex.py: clear_pool`,
 `chain/tx.py: plan_swaps`) with a property test that permutes a block's swap
@@ -894,7 +910,7 @@ mainnet rather than testnet. Page-reload recovery is manual, not Playwright.
 ## 8. Release train
 
 The train below is history through 0.30.0, plus the milestones still open.
-`CHANGELOG.md` carries the itemised history from 0.31.0 to 0.46.0, where the
+`CHANGELOG.md` carries the itemised history from 0.31.0 to 0.47.0, where the
 patch cadence outgrew this table; the rows here remain the plan's original
 checkpoints.
 
@@ -1002,7 +1018,7 @@ column says otherwise.
 | 3 | Chess960 | separate asset / a parameter on ZQWX | separate asset `C960`, Stockfish with `UCI_Chess960` | yes, shipped |
 | 4 | Endowment payout | linear per block / per epoch / manual | per epoch, `endowment_drain_epochs`, off by default | **no -- not built** |
 | 5 | LP positions | non-transferable shares / an LP token asset | non-transferable | yes, `Pool.shares` |
-| 6 | Swap privacy | batch only / batch plus commit-reveal | one clearing price per pool per block; commit-reveal not built | **partly: clearing shipped, commit-reveal open** |
+| 6 | Swap privacy | batch only / batch plus commit-reveal | one clearing price per pool per block, plus an optional commit-reveal pair | yes, both shipped (`swap_commit`, `PROTOCOL.md` 10.8) |
 | 7 | First bridge chains | Ethereum mainnet / an L2 | mainnet plus one L2 (Base), because claim gas dominates small trades | open; the mapping that exists is devnet→Anvil 31337, testnet→Sepolia 11155111, mainnet→Ethereum 1 |
 | 8 | Timelock margin | 10 / 20 blocks on mainnet | 20 blocks (~200 min), 24 on devnet/testnet | yes, `sccp_margin` per environment |
 | 9 | Order transport | node REST / gossip | REST first, gossip later, same signed body | yes, REST only |

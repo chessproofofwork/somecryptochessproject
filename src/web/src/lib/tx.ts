@@ -36,6 +36,7 @@ export type TxType =
   | "add_liquidity"
   | "remove_liquidity"
   | "swap"
+  | "swap_commit"
   | "htlc_lock"
   | "htlc_claim"
   | "htlc_refund";

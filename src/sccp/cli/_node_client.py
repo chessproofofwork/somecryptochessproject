@@ -284,9 +284,16 @@ def _report_transaction(
     tx: Transaction,
     receipt: Mapping[str, object],
     message: str,
+    *,
+    extra: Mapping[str, object] | None = None,
 ) -> None:
-    """Print one accepted transaction in JSON or human form."""
-    payload = _transaction_summary(tx, receipt)
+    """Print one accepted transaction in JSON or human form.
+
+    ``extra`` adds fields to the JSON object for a command whose work spans more
+    than one transaction -- ``dex swap --private`` reports the reveal it executed
+    and names the commitment that authorised it.
+    """
+    payload = {**_transaction_summary(tx, receipt), **(extra or {})}
     if _options(ctx).json_output:
         _echo_json(payload)
         return

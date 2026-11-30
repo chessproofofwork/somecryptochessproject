@@ -40,6 +40,7 @@ volumes has destroyed the fixed identities, not just data; see
 | the faucet is empty, a key is missing, a key may have leaked | [`FAUCET_AND_KEYS.md`](FAUCET_AND_KEYS.md) |
 | unexpected traffic, an open port, a compromised host or credential | [`SECURITY_INCIDENT.md`](SECURITY_INCIDENT.md) |
 | "how do I check the stack", restart, faucet and reorg mechanics | [`RUNBOOK.md`](RUNBOOK.md) |
+| a node has no peers, or `--discover` refuses a seed list | [`PEER_DISCOVERY.md`](PEER_DISCOVERY.md) |
 
 If the symptom is not in the table, start at [`RUNBOOK.md`](RUNBOOK.md#health-checks)
 and decide from there; the triage order below is the same for all of them.

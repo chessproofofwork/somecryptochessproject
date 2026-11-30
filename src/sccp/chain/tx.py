@@ -30,6 +30,7 @@ from sccp.chain.state import (
     HtlcStatus,
     Pool,
     State,
+    SwapCommitment,
     TokenRecord,
     epoch_of,
     first_matchable_epoch,
@@ -425,8 +426,17 @@ ALLOWED: dict[TxType, frozenset[str]] = {
     TxType.ADD_LIQUIDITY: frozenset({"pool_id", "amount_a", "amount_b", "public_key"}),
     TxType.REMOVE_LIQUIDITY: frozenset({"pool_id", "shares", "public_key"}),
     TxType.SWAP: frozenset(
-        {"pool_id", "asset_in", "amount_in", "min_amount_out", "deadline_height", "public_key"}
+        {
+            "pool_id",
+            "asset_in",
+            "amount_in",
+            "min_amount_out",
+            "deadline_height",
+            "salt",
+            "public_key",
+        }
     ),
+    TxType.SWAP_COMMIT: frozenset({"commitment", "expires_at_height", "public_key"}),
     TxType.HTLC_LOCK: frozenset(
         {"hashlock", "timelock_height", "beneficiary", "amount", "asset", "public_key"}
     ),
@@ -940,7 +950,7 @@ def _validate_swap(params: NetworkParams, state: State, tx: Transaction, height:
     if asset_in not in (pool.asset_a, pool.asset_b):
         _fail(TxFailure.TYPE, f"{asset_in or 'ZQWX'} is not a side of pool {pool_id}")
     amount_in = _field_int(tx.payload, "amount_in", minimum=1)
-    _field_int(tx.payload, "min_amount_out")
+    minimum_out = _field_int(tx.payload, "min_amount_out")
     deadline = _field_int(tx.payload, "deadline_height")
     if deadline < height:
         _fail(
@@ -959,6 +969,77 @@ def _validate_swap(params: NetworkParams, state: State, tx: Transaction, height:
     # its filled part never exceeds ``amount_in``, which is what the funds check
     # needs to hold.
     _require_trade_funds(state, tx.sender, asset_in, amount_in, tx.fee, "the swap input")
+    if "salt" not in tx.payload:
+        return
+    # A salted swap is the reveal half of a commit-reveal order (section 10.8).
+    # It must name a commitment the chain already holds, it must be mined in a
+    # *later* block than that commitment, and it must arrive before the record
+    # expires. The commitment covers the sender, pool, side, size, floor and
+    # deadline, so the terms cannot change between the commit and the reveal.
+    salt = _field_digest(tx.payload, "salt")
+    commitment = dex.swap_commitment(
+        sender=tx.sender,
+        pool_id=pool_id,
+        asset_in=asset_in,
+        amount_in=amount_in,
+        min_amount_out=minimum_out,
+        deadline_height=deadline,
+        salt=salt,
+    )
+    # The digest covers the sender, so a record found by this lookup is already
+    # this sender's: another account cannot reveal it, and cannot make the
+    # commitment name itself.
+    record = state.swap_commits.get(commitment)
+    if record is None:
+        _fail(
+            TxFailure.WINDOW,
+            f"no live swap commitment matches this reveal ({commitment}); commit the "
+            "same order first",
+        )
+    if height <= record.committed_at_height:
+        _fail(
+            TxFailure.WINDOW,
+            f"commitment {commitment} was made at height {record.committed_at_height}; a "
+            "reveal must be mined in a later block",
+        )
+    if height > record.expires_at_height:
+        _fail(
+            TxFailure.WINDOW,
+            f"commitment {commitment} expired at height {record.expires_at_height}",
+        )
+
+
+def _validate_swap_commit(
+    params: NetworkParams, state: State, tx: Transaction, height: int
+) -> None:
+    """Validate one ``swap_commit``: a digest, an expiry and a fee, nothing else.
+
+    Nothing of the order it hides is checked here, because nothing of the order
+    is present. What is checked is that the commitment names an expiry the chain
+    can bound and that it is not a duplicate of a live record -- a commitment
+    buys one reveal, and a second commit of the same digest would buy nothing.
+    """
+    _check_unknown_keys(tx.payload, ALLOWED[TxType.SWAP_COMMIT])
+    commitment = _field_digest(tx.payload, "commitment")
+    expires = _field_int(tx.payload, "expires_at_height")
+    if expires <= height:
+        _fail(
+            TxFailure.WINDOW,
+            f"a swap commitment that expires at {expires} is not after height {height}",
+        )
+    if expires > height + MAX_SWAP_DEADLINE_BLOCKS:
+        _fail(
+            TxFailure.WINDOW,
+            f"a swap commitment more than {MAX_SWAP_DEADLINE_BLOCKS} blocks past height "
+            f"{height} would outlive any order it could hide",
+        )
+    existing = state.swap_commits.get(commitment)
+    if existing is not None and existing.expires_at_height >= height:
+        _fail(
+            TxFailure.DUPLICATE,
+            f"commitment {commitment} is already live until height {existing.expires_at_height}",
+        )
+    _require_balance(state, tx.sender, tx.fee, "the fee")
 
 
 def _require_htlc_close_fee(state: State, address: str, record: HtlcRecord, fee: int) -> None:
@@ -1053,6 +1134,7 @@ VALIDATORS = {
     TxType.ADD_LIQUIDITY: _validate_add_liquidity,
     TxType.REMOVE_LIQUIDITY: _validate_remove_liquidity,
     TxType.SWAP: _validate_swap,
+    TxType.SWAP_COMMIT: _validate_swap_commit,
     TxType.HTLC_LOCK: _validate_htlc_lock,
     TxType.HTLC_CLAIM: _validate_htlc_claim,
     TxType.HTLC_REFUND: _validate_htlc_refund,
@@ -1275,6 +1357,20 @@ def _apply_swap(
     pool = state.pools[pool_id]
     asset_in = _field_trade_asset(tx.payload, "asset_in", state)
     amount_in = _field_int(tx.payload, "amount_in", minimum=1)
+    if "salt" in tx.payload:
+        # A reveal is single use. The salt is spent with the order, so a copy of
+        # the reveal that a peer re-broadcasts cannot execute the same order
+        # twice, and the record does not linger until its expiry.
+        revealed = dex.swap_commitment(
+            sender=tx.sender,
+            pool_id=pool_id,
+            asset_in=asset_in,
+            amount_in=amount_in,
+            min_amount_out=_field_int(tx.payload, "min_amount_out"),
+            deadline_height=_field_int(tx.payload, "deadline_height"),
+            salt=_field_digest(tx.payload, "salt"),
+        )
+        state.swap_commits.pop(revealed, None)
     if asset_in == pool.asset_a:
         reserve_in, reserve_out, asset_out = pool.reserve_a, pool.reserve_b, pool.asset_b
     else:
@@ -1299,6 +1395,23 @@ def _apply_swap(
         pool.reserve_b += fill.amount_in
         pool.reserve_a -= fill.amount_out
     _credit_trade_asset(state, tx.sender, asset_out, fill.amount_out)
+
+
+def _apply_swap_commit(state: State, tx: Transaction, height: int) -> None:
+    """Store the commitment record a ``swap_commit`` publishes.
+
+    The digest is the key and the record is only ``(sender, expiry, height)``,
+    which is what lets a later reveal be matched without the chain ever holding
+    the order it hides. Overwriting is deliberate: validation has already
+    refused a live duplicate, so the only record this can replace is one that
+    expired at or before this block, and replacing it is the same state a
+    start-of-block prune would have produced.
+    """
+    state.swap_commits[_field_digest(tx.payload, "commitment")] = SwapCommitment(
+        sender=tx.sender,
+        expires_at_height=_field_int(tx.payload, "expires_at_height"),
+        committed_at_height=height,
+    )
 
 
 def plan_swaps(
@@ -1413,6 +1526,7 @@ APPLIERS = {
     TxType.ADD_LIQUIDITY: _apply_add_liquidity,
     TxType.REMOVE_LIQUIDITY: _apply_remove_liquidity,
     TxType.SWAP: _apply_swap,
+    TxType.SWAP_COMMIT: _apply_swap_commit,
     TxType.HTLC_LOCK: _apply_htlc_lock,
     TxType.HTLC_CLAIM: _apply_htlc_claim,
     TxType.HTLC_REFUND: _apply_htlc_refund,

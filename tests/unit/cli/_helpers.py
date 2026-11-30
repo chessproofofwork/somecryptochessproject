@@ -172,6 +172,16 @@ class _RecordingNode:
         _RecordingNode.submitted.append(tx)
         return {"network": tx.network, "txid": txid_of(tx), "accepted": True}
 
+    def transaction(self, digest: str) -> dict[str, object]:
+        """Model ``GET /v1/transactions/{txid}``: everything submitted is mined.
+
+        ``dex swap --private`` polls this until the commitment is in a block, so a
+        stand-in that never answers would hang the test instead of failing it.
+        """
+        return {"txid": digest, "height": _RecordingNode.mined_at, "in_mempool": False}
+
+    mined_at: ClassVar[int] = 42
+
     def close(self) -> None:
         return None
 

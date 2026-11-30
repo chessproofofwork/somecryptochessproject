@@ -1,6 +1,6 @@
 # Next steps and improvement areas
 
-> Status: protocol v1 through release 0.46.0 is implemented -- the chain, the
+> Status: protocol v1 through release 0.47.0 is implemented -- the chain, the
 > relay, the engine miner, the hybrid wallet, the browser wallet and explorer,
 > variant assets, the native DEX and the HTLC bridge. This is a forward-looking
 > engineering document. It lists the work still needed, in priority order, and
@@ -67,6 +67,7 @@ shipped, and are recorded so the lists below stay honest.
 | Genesis premine and testnet bootstrap | 0.25.0 | `genesis/`, `docs/setup/TESTNET_DEPLOYMENT.md` |
 | Hosted app, landing page and split origins | 0.26.0 | `.github/workflows/deploy-explorer.yml`, `docs/setup/EXPLORER_DEPLOYMENT.md` |
 | Priority 1 hardening (DEX clearing, engine pins, storage, peers, provenance, resilience) | 0.46.0 | `chain/dex.py: clear_pool`, `chain/tx.py: plan_swaps`, `chess/fetch.py: networks`, `chain/storage.py: prune_snapshots`, `node/p2p.py: peer_bucket`, `node/discovery.py`, `node/provenance.py`, `miner/engine_miner.py: RelayPool`, `docs/design/ECONOMICS.md` |
+| Commit-reveal swaps and multi-publisher seed lists | 0.47.0 | `chain/dex.py: swap_commitment`, `chain/tx.py: _validate_swap_commit`, `chain/state.py: SwapCommitment`, `wallet/service.py: build_swap_commit`, `sccp dex swap --private`, `node/discovery.py: SeedList.publisher`, `docs/operations/PEER_DISCOVERY.md` |
 
 ---
 
@@ -98,7 +99,7 @@ operator can trust without looking.
 
 | Work | Why it matters | Done when |
 | --- | --- | --- |
-| **Close the DEX execution gaps** (done, 0.46.0) | The design (`BIG_PICTURE.md` §6.2) called for a `deadline_height`, a single clearing price per pool per block and an optional commit-reveal swap; the shipped `swap` applied in transaction order inside the block and carried only `min_amount_out`, so ordering moved a later swap's price and a delayed swap never expired. | `deadline_height` (bounded to 1,000 blocks) and per-pool clearing landed in 0.46.0 (`chain/dex.py: clear_pool`, `chain/tx.py: plan_swaps`, computed once per block before any transaction); an order below its `min_amount_out` is cancelled. `PROTOCOL.md` §10.7 is normative; `BIG_PICTURE.md` §6.2 and `THREAT_MODEL.md` §4 are updated; `tests/unit/test_dex.py` and `tests/property/test_swap_auction.py` pin ordering, pro-rata and reserve invariants. Commit-reveal was not built and is recorded as an open privacy item. |
+| **Close the DEX execution gaps** (done, 0.46.0) | The design (`BIG_PICTURE.md` §6.2) called for a `deadline_height`, a single clearing price per pool per block and an optional commit-reveal swap; the shipped `swap` applied in transaction order inside the block and carried only `min_amount_out`, so ordering moved a later swap's price and a delayed swap never expired. | `deadline_height` (bounded to 1,000 blocks) and per-pool clearing landed in 0.46.0 (`chain/dex.py: clear_pool`, `chain/tx.py: plan_swaps`, computed once per block before any transaction); an order below its `min_amount_out` is cancelled. `PROTOCOL.md` §10.7 is normative; `BIG_PICTURE.md` §6.2 and `THREAT_MODEL.md` §4 are updated; `tests/unit/test_dex.py` and `tests/property/test_swap_auction.py` pin ordering, pro-rata and reserve invariants. The privacy half landed in 0.47.0 as an opt-in `swap_commit`/`swap` pair (§10.8, `tests/unit/test_swap_commit.py`); it changes what a mempool reveals, not how a block clears. |
 | **Audit the Ethereum bridge contract** | `contracts/EthHtlc.sol` holds counterparty funds and has had no external review or published static-analysis run. | An external audit covers `EthHtlc.sol` (timelocks, preimage handling, ether rejection, absence of an owner/upgrade path), a Slither-class scan is published, and findings are closed before mainnet use. **Cannot be closed in-tree; still open.** |
 | **Decide on automated market making** (decided, 0.46.0) | `sccp mm` and `sccp miner --auto-sell` were in the original plan and are not built. | Decided: no quoter ships. `BIG_PICTURE.md` §7.6 and this plan say liquidity is operator-supplied, and the DEX/bridge docs describe the manual flows. A future quoter needs an inventory cap and a kill switch before it touches real funds. |
 | **Calibrate bonds and rewards** (analysis done, measurement open) | Bond sizes are policy choices, not measured security parameters. | `docs/design/ECONOMICS.md` relates bond size, quota, subsidy and `k` to attack cost, including the self-play return arithmetic and the parameter changes that would matter. The remaining half is measurement: the 30-day testnet run must confirm or refute that return before mainnet values are frozen. |

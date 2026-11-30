@@ -350,6 +350,89 @@ class Pool:
         )
 
 
+@dataclass(frozen=True, slots=True)
+class SwapCommitment:
+    """One ``swap_commit`` record (PROTOCOL.md section 10.8).
+
+    The record is the *only* thing the chain learns from a commit: who committed
+    and how long the salt stays usable. The pool, the side, the size, the floor
+    and the deadline live in the digest, so a block that carries a commitment
+    reveals none of them.
+
+    ``expires_at_height`` is the last height at which a matching reveal may be
+    mined; :meth:`State.expire_swap_commits` drops the record after it, which is
+    what keeps a stream of commitments from growing state without bound. There is
+    no refund and nothing escrowed: a commitment costs its fee and buys the right
+    to reveal one salt.
+    """
+
+    sender: str
+    expires_at_height: int
+    committed_at_height: int
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.sender, str) or not self.sender:
+            raise StateError("a swap commitment needs a sender address")
+        for label in ("expires_at_height", "committed_at_height"):
+            value = getattr(self, label)
+            if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+                raise StateError(f"a swap commitment {label} must be a non-negative integer")
+        if self.expires_at_height < self.committed_at_height:
+            raise StateError("a swap commitment cannot expire before it is committed")
+
+    def as_dict(self) -> dict[str, object]:
+        """Canonical mapping committed by ``state_root`` and written to snapshots."""
+        return {
+            "sender": self.sender,
+            "expires_at_height": self.expires_at_height,
+            "committed_at_height": self.committed_at_height,
+        }
+
+    @classmethod
+    def from_dict(cls, commitment: str, document: Mapping[str, object]) -> SwapCommitment:
+        """Rebuild a commitment record from :meth:`as_dict` output."""
+        if len(commitment) != 64 or commitment != commitment.lower():
+            raise StateError("a swap commitment id must be a 32-byte lowercase hex digest")
+        try:
+            bytes.fromhex(commitment)
+        except ValueError:
+            raise StateError("a swap commitment id must be hex") from None
+        sender = document.get("sender")
+        if not isinstance(sender, str) or not sender:
+            raise StateError("a swap commitment needs a sender address")
+
+        def _int(key: str) -> int:
+            value = document.get(key)
+            if not isinstance(value, int) or isinstance(value, bool):
+                raise StateError(f"swap commitment field {key!r} must be an integer")
+            return value
+
+        return cls(
+            sender=sender,
+            expires_at_height=_int("expires_at_height"),
+            committed_at_height=_int("committed_at_height"),
+        )
+
+
+def _check_swap_commitment(commitment: str, record: object) -> None:
+    """Require one well-formed ``swap_commits`` entry.
+
+    Kept beside :class:`SwapCommitment` rather than in ``State.__post_init__`` so
+    that constructor stays readable, and checked on restore as well as on
+    construction: a snapshot is data from disk, not a trusted object.
+    """
+    if not isinstance(commitment, str) or len(commitment) != 64:
+        raise StateError("swap commitments must be keyed by a 32-byte hex digest")
+    if commitment != commitment.lower():
+        raise StateError("swap commitments must be keyed by a 32-byte hex digest")
+    try:
+        bytes.fromhex(commitment)
+    except ValueError:
+        raise StateError("swap commitments must be keyed by a hex digest") from None
+    if not isinstance(record, SwapCommitment):
+        raise StateError("swap commitment values must be SwapCommitment records")
+
+
 class HtlcStatus(StrEnum):
     """The three states an HTLC can be in.
 
@@ -832,6 +915,15 @@ class State:
     """``pool_id -> Pool`` for every DEX pair the chain has created."""
     htlcs: dict[str, HtlcRecord] = field(default_factory=dict)
     """``htlc_id -> HtlcRecord`` for every hash lock, open or closed."""
+    swap_commits: dict[str, SwapCommitment] = field(default_factory=dict)
+    """``commitment -> SwapCommitment`` for every live commit-reveal order.
+
+    A commitment is keyed by its own digest, so the state names no order terms:
+    the pool, side, size, floor and deadline are only in the preimage the reveal
+    supplies. Entries leave the state when they are revealed or when
+    :meth:`expire_swap_commits` drops them, so the mapping is bounded by the
+    commitments made in the last ``MAX_SWAP_DEADLINE_BLOCKS`` blocks.
+    """
     tokens: dict[str, TokenRecord] = field(default_factory=dict)
     """``internal variant name -> TokenRecord`` for every registered token.
 
@@ -859,6 +951,8 @@ class State:
         for htlc_id, htlc in self.htlcs.items():
             if not isinstance(htlc_id, str) or htlc_id != htlc.htlc_id:
                 raise StateError("htlcs must be keyed by their htlc id")
+        for commitment, record in self.swap_commits.items():
+            _check_swap_commitment(commitment, record)
         for name, token in self.tokens.items():
             if not isinstance(name, str) or name != token.name:
                 raise StateError("tokens must be keyed by their variant name")
@@ -1035,12 +1129,13 @@ class State:
     # -- commitments --------------------------------------------------------
 
     def state_root(self) -> str:
-        """Merkle root over account, DEX-pool, HTLC and token leaves.
+        """Merkle root over account, DEX-pool, HTLC, swap-commitment and token leaves.
 
-        Account keys are bech32 addresses; pools, hash locks and registered
-        tokens are prefixed with ``pool:``, ``htlc:`` and ``token:`` so the
-        namespaces cannot collide. A chain with none of those produces the same
-        all-account root as before they existed.
+        Account keys are bech32 addresses; pools, hash locks, commit-reveal
+        records and registered tokens are prefixed with ``pool:``, ``htlc:``,
+        ``swap_commit:`` and ``token:`` so the namespaces cannot collide. A chain
+        with none of those produces the same all-account root as before they
+        existed.
         """
         leaves: dict[str, object] = {
             address: account.as_dict() for address, account in self.accounts.items()
@@ -1049,6 +1144,8 @@ class State:
             leaves[f"pool:{pool_id}"] = pool.as_dict()
         for htlc_id, htlc in self.htlcs.items():
             leaves[f"htlc:{htlc_id}"] = htlc.as_dict()
+        for commitment, record in self.swap_commits.items():
+            leaves[f"swap_commit:{commitment}"] = record.as_dict()
         for name, token in self.tokens.items():
             leaves[f"token:{name}"] = token.as_dict()
         return merkle_root_hex(leaves)
@@ -1094,6 +1191,25 @@ class State:
         account.immature_assets[asset] = account.immature_assets.get(asset, 0) + amount
         account.asset_coinbase_queue.append((height, amount, asset))
         self.minted_assets[asset] = self.minted_assets.get(asset, 0) + amount
+
+    def expire_swap_commits(self, height: int) -> int:
+        """Drop commitments whose salt can no longer be revealed; return how many.
+
+        A record is usable while ``height <= expires_at_height``, so a block
+        removes the ones that fell behind it. The test reads only the block's
+        height and the state, so every node removes the same keys and their
+        state roots agree; it runs before the block's transactions, so a
+        commitment that expires at ``h`` can still be revealed *at* ``h`` and not
+        at ``h + 1``.
+        """
+        stale = [
+            commitment
+            for commitment, record in self.swap_commits.items()
+            if record.expires_at_height < height
+        ]
+        for commitment in stale:
+            del self.swap_commits[commitment]
+        return len(stale)
 
     def release_matured(self, height: int) -> int:
         """Move matured coinbase value into spendable balances; return the native total."""
@@ -1297,6 +1413,16 @@ class State:
                 else {}
             ),
             **(
+                {
+                    "swap_commits": {
+                        commitment: record.as_dict()
+                        for commitment, record in sorted(self.swap_commits.items())
+                    }
+                }
+                if self.swap_commits
+                else {}
+            ),
+            **(
                 {"tokens": {name: token.as_dict() for name, token in sorted(self.tokens.items())}}
                 if self.tokens
                 else {}
@@ -1323,6 +1449,7 @@ class State:
         claims_raw = _as_mapping(document.get("timeout_claims"), "timeout_claims")
         pools_raw = _as_mapping(document.get("pools", {}), "pools")
         htlcs_raw = _as_mapping(document.get("htlcs", {}), "htlcs")
+        commits_raw = _as_mapping(document.get("swap_commits", {}), "swap_commits")
         tokens_raw = _as_mapping(document.get("tokens", {}), "tokens")
 
         accounts = {
@@ -1408,6 +1535,12 @@ class State:
             str(name): TokenRecord.from_dict(_as_mapping(entry, "token"))
             for name, entry in tokens_raw.items()
         }
+        swap_commits = {
+            str(commitment): SwapCommitment.from_dict(
+                str(commitment), _as_mapping(entry, "swap commitment")
+            )
+            for commitment, entry in commits_raw.items()
+        }
         difficulty = None
         if document.get("difficulty") is not None:
             item = _as_mapping(document.get("difficulty"), "difficulty")
@@ -1444,6 +1577,7 @@ class State:
             minted_assets=_asset_totals(document.get("minted_assets")),
             pools=pools,
             htlcs=htlcs,
+            swap_commits=swap_commits,
             tokens=tokens,
         )
 

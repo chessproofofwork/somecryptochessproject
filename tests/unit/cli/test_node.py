@@ -368,6 +368,39 @@ def test_discovery_options_are_validated(data_dir: Path, tmp_path: Path) -> None
     assert wrong_network.exit_code == 2
     assert "seed list is for" in wrong_network.output
 
+    # A publisher's name travels with the refusal, and one bad list of several is
+    # still refused: several files are unioned, not "first one wins".
+    named = tmp_path / "named.json"
+    named.write_text(
+        '{"format": 1, "network": "testnet", "publisher": "someone-else",'
+        ' "peers": ["https://b.example.org"]}',
+        encoding="utf-8",
+    )
+    local = tmp_path / "local.json"
+    local.write_text(
+        '{"format": 1, "network": "devnet", "publisher": "me", "peers": ["https://a.example.org"]}',
+        encoding="utf-8",
+    )
+    mixed = runner.invoke(
+        app,
+        [
+            "--data-dir",
+            str(data_dir),
+            "node",
+            "run",
+            "--network",
+            "devnet",
+            "--discover",
+            "--seed-file",
+            str(local),
+            "--seed-file",
+            str(named),
+        ],
+    )
+    assert mixed.exit_code == 2
+    assert "someone-else" in mixed.output
+    assert "seed list is for 'testnet'" in mixed.output
+
 
 def test_node_policy_prints_what_this_node_holds(
     env: dict[str, str], monkeypatch: pytest.MonkeyPatch

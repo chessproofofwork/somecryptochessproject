@@ -125,15 +125,37 @@ def vet_peer(url: str, *, resolver: Resolver = system_resolver) -> VettedPeer:
 
 @dataclass(frozen=True, slots=True)
 class SeedList:
-    """The peers one seed document names."""
+    """The peers one seed document names, and who published it.
+
+    ``publisher`` and ``updated`` are optional metadata: they let an operator see
+    *whose* list named a peer, which is the only way to reason about a bootstrap
+    list that this project did not write. They are advisory strings and integers,
+    never trusted for a decision -- a node vets every URL regardless of who
+    published the file.
+    """
 
     network: str
     urls: tuple[str, ...]
+    publisher: str | None = None
+    updated: int | None = None
+
+
+_SEED_MAX_PUBLISHER: Final = 256
+"""Longest publisher string a seed list may carry."""
 
 
 def seeds_from_document(document: object) -> SeedList:
-    """Validate a decoded seed list (a JSON object or a plain list of URLs)."""
+    """Validate a decoded seed list (a JSON object or a plain list of URLs).
+
+    The object form accepts optional ``publisher`` and ``updated`` fields beside
+    the required ``format``, ``network`` and ``peers``. They are optional so a
+    list written before they existed still loads, and unknown fields are ignored
+    rather than refused: a list is data an operator reads, not a signed payload
+    whose shape consensus depends on.
+    """
     raw_urls: object
+    publisher: object = None
+    updated: object = None
     if isinstance(document, list):
         network = "*"
         raw_urls = document
@@ -144,12 +166,26 @@ def seeds_from_document(document: object) -> SeedList:
             )
         network = document.get("network", "*")
         raw_urls = document.get("peers")
+        publisher = document.get("publisher")
+        updated = document.get("updated")
     else:
         raise GossipError("a seed list must be a JSON object or a list of URLs")
     if not isinstance(network, str) or not network:
         raise GossipError("a seed list network must be a non-empty string")
     if not isinstance(raw_urls, list):
         raise GossipError("a seed list needs a 'peers' list")
+    if publisher is not None:
+        if not isinstance(publisher, str) or not publisher.strip():
+            raise GossipError("a seed list publisher must be a non-empty string")
+        if len(publisher) > _SEED_MAX_PUBLISHER:
+            raise GossipError(
+                f"a seed list publisher may be at most {_SEED_MAX_PUBLISHER} characters"
+            )
+        publisher = publisher.strip()
+    if updated is not None and (
+        not isinstance(updated, int) or isinstance(updated, bool) or updated < 0
+    ):
+        raise GossipError("a seed list updated field must be a non-negative integer")
     urls: list[str] = []
     for raw in raw_urls:
         if not isinstance(raw, str):
@@ -159,7 +195,12 @@ def seeds_from_document(document: object) -> SeedList:
             urls.append(normalised)
     if len(urls) > SEED_MAX_ENTRIES:
         raise GossipError(f"a seed list may name at most {SEED_MAX_ENTRIES} peers")
-    return SeedList(network=network, urls=tuple(urls))
+    return SeedList(
+        network=network,
+        urls=tuple(urls),
+        publisher=publisher if isinstance(publisher, str) else None,
+        updated=updated if isinstance(updated, int) else None,
+    )
 
 
 def load_seeds(path: Path | None = None) -> SeedList:
@@ -176,6 +217,18 @@ def load_seeds(path: Path | None = None) -> SeedList:
     except json.JSONDecodeError as exc:
         raise GossipError(f"seed list {selected} is not valid JSON: {exc}") from None
     return seeds_from_document(document)
+
+
+def load_seed_lists(paths: Sequence[Path]) -> tuple[SeedList, ...]:
+    """Load several seed documents, one per path, failing on the first bad file.
+
+    More than one list is the point: an operator who trusts three publishers more
+    than one passes ``--seed-file`` three times, and a list that is wrong, stale
+    or self-interested cannot become the whole answer. A missing or malformed
+    file is an error, because it is the operator's own command line; a *peer*
+    inside a list that does not answer is skipped when the list is vetted.
+    """
+    return tuple(load_seeds(path) for path in paths)
 
 
 def default_seed_path() -> Path:
@@ -224,6 +277,7 @@ __all__ = [
     "VettedPeer",
     "default_seed_path",
     "discover",
+    "load_seed_lists",
     "load_seeds",
     "seeds_from_document",
     "system_resolver",
