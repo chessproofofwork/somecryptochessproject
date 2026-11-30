@@ -90,8 +90,22 @@ def test_a_rebroadcast_transaction_expires_on_the_pool_ttl(
     block = mine_block(chain, live_chain.accounts["carol"].keypair, txs=(tx,))
 
     fork = _replay(chain, _prefix_before(chain, block))
-    filler = WalletService(DEVNET, fork.state).build_transfer(alice.keypair, bob.address, 1)
-    service.ingest_block(mine_block(fork, live_chain.accounts["carol"].keypair, txs=(filler,)))
+    # The competing branch is one block *heavier*, so the reorg is decided by
+    # cumulative work and not by the equal-work hash tie-break, which depends on
+    # block content and would make this test flip whenever a header changes.
+    # Each replacement block is a heartbeat, so it carries exactly one
+    # transaction -- alice's, which leaves the orphan replayable.
+    for offset in (1, 2):
+        filler = WalletService(DEVNET, fork.state).build_transfer(alice.keypair, bob.address, 1)
+        service.ingest_block(
+            mine_block(
+                fork,
+                live_chain.accounts["carol"].keypair,
+                txs=(filler,),
+                timestamp=block.header.timestamp + offset,
+            )
+        )
+    assert service.tip_hash == fork.tip_hash
     assert txid(tx) in service.mempool.transactions
 
     # The pool does not keep an orphan forever: past the TTL it is dropped, so a
