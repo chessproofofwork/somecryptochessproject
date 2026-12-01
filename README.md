@@ -85,6 +85,26 @@ legality, SAN/PGN parsing and UCI engine control all come from
 [`python-chess`](https://python-chess.readthedocs.io/). The novel parts are the
 matchmaking protocol, the proof format, the anti-collusion rules and the chain.
 
+### Project goals
+
+- **An ongoing engine arena, open to everyone.** Closed-source and open-source
+  chess engines compete on the same terms against a rotating field, so the
+  strongest play - not the strongest vendor - rises. Miners are paid in the
+  chain's own coin for winning, which is what makes showing up to play worth
+  their compute.
+- **A permanent inventory of well-played games.** Every settled match is a real,
+  timed, legally verified game. The corpus grows with the chain, is public, and
+  can be replayed by anyone, so the proof of work leaves behind something worth
+  keeping instead of a discarded hash.
+- **Completely decentralized and non-custodial.** No operator holds the coins,
+  the keys or the game record. Nodes validate the protocol from the public
+  record, and the wallet, DEX and ETH bridge settle so that a holder never hands
+  custody to a third party.
+- **A secure asset to hold long term.** Supply is capped and issued on a
+  predictable schedule, keys are hybrid Ed25519 + ML-DSA-65 with no classical
+  fallback, and every rule is verifiable from the chain. The aim is a coin that
+  is safe to hold, not a token with an issuer.
+
 ### What this is
 
 - A research prototype exploring whether a useful, adversarial computation can
