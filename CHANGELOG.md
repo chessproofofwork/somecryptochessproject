@@ -5,6 +5,30 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
+## [0.51.1] - 2026-11-30
+
+The project goals release. The README now states, in one place, what the chain
+is for: an ongoing arena where closed-source and open-source engines compete and
+miners are paid to play, a permanent corpus of well-played games, a fully
+decentralized and non-custodial network, and a capped, auditable asset to hold
+long term.
+
+### Added
+
+- **`README.md` gains a `### Project goals` section.** It sits in "1. The idea"
+  between the mechanism explanation and "What this is", and names the four goals
+  the rest of the document assumes: the open engine arena, the growing game
+  corpus, decentralization and custody, and long-term asset security. The
+  wording matches what the tree already implements -- timed relay sessions, PGN
+  legality checks, the trustless HTLC bridge, hybrid Ed25519 + ML-DSA-65 keys
+  and the 21,000,000 ZQWX cap -- so the goals do not claim more than the code
+  does.
+
+### Notes
+
+- No code, wire format, consensus rule or hash domain changes. This is a
+  documentation patch; a 0.51.0 node and a 0.51.1 node agree on every block.
+
 ## [0.51.0] - 2026-11-30
 
 The settled-games fix for drand networks. 0.50.0 made every epoch boundary on
