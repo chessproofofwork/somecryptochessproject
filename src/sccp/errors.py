@@ -252,6 +252,10 @@ class TimeoutClaimError(LedgerError):
     """A bonded timeout claim or dispute is invalid in the current state."""
 
 
+class FinalityError(LedgerError):
+    """A finality checkpoint, attestation or equivocation proof is invalid."""
+
+
 class WalletServiceError(LedgerError):
     """A wallet-service request is malformed or not affordable."""
 

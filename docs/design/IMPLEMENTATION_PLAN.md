@@ -1,6 +1,6 @@
 # Next steps and improvement areas
 
-> Status: protocol v1 through release 0.51.1 is implemented -- the chain, the
+> Status: protocol v1 through release 0.52.0 is implemented -- the chain, the
 > relay, the engine miner, the hybrid wallet, the browser wallet and explorer,
 > variant assets, the native DEX and the HTLC bridge. This is a forward-looking
 > engineering document. It lists the work still needed, in priority order, and
@@ -70,7 +70,7 @@ still open.
 | Custom token assets and Chess960 settlement | 0.23.0, 0.25.0, 0.27.0 | `config.py: c960_token`, `chain/tx.py`, `chain/block.py`, `miner --variant token-<ticket>` |
 | Native DEX | 0.24.0 | `chain/dex.py`, `/v1/pools`, `src/web/src/views/dex`, `sccp dex` |
 | ETH↔SCCP HTLC bridge and signed order book | 0.24.0 | `chain/tx.py` (HTLC appliers), `bridge/`, `contracts/EthHtlc.sol`, `src/web/src/views/bridge`, `sccp bridge` |
-| Genesis premine and testnet bootstrap | 0.25.0 | `genesis/`, `docs/setup/TESTNET_DEPLOYMENT.md` |
+| Genesis premine and testnet bootstrap | 0.25.0 | `genesis/`, `docs/setup/TESTNET_DEPLOYMENT.md`; the 6-bps three-tranche template-key handoff, disbursement and faucet policy is in `docs/design/BOOTSTRAP.md` |
 | Hosted app, landing page and split origins | 0.26.0 | `.github/workflows/deploy-explorer.yml`, `docs/setup/EXPLORER_DEPLOYMENT.md` |
 | Automated timeout-claim submission | 0.34.0 | `miner/engine_miner.py` signs the claim, submits it to `--node` by default, retries it through the shared nonce sequence and queues the proof that finalises it (`--no-submit-timeout-claims` keeps the manual path); `tests/unit/test_chain_timeout.py` covers dispute and finalisation |
 | Priority 1 hardening (DEX clearing, engine pins, storage, peers, provenance, resilience) | 0.46.0 | `chain/dex.py: clear_pool`, `chain/tx.py: plan_swaps`, `chess/fetch.py: networks`, `chain/storage.py: prune_snapshots`, `node/p2p.py: peer_bucket`, `node/discovery.py`, `node/provenance.py`, `miner/engine_miner.py: RelayPool`, `docs/design/ECONOMICS.md` |
@@ -123,7 +123,7 @@ audit and the measurement a long testnet run provides.
 
 | Work | Why it matters | Done when |
 | --- | --- | --- |
-| **Freeze mainnet parameters** | `wins_required`, bonds, maturity and claim window are provisional. | A reviewed parameter set, genesis document and published genesis hash are tagged and reproduced from a clean checkout. |
+| **Freeze mainnet parameters** | `wins_required`, bonds, maturity and claim window are provisional, and the premine manifest currently holds template keys. | A reviewed parameter set, final three-custodian premine addresses/public keys, regenerated genesis document and published genesis hash are tagged and reproduced from a clean checkout. |
 | **Commission external review** | The protocol and code have not been independently audited. | Consensus, cryptography, wallet handling and the proof/clock lifecycle have an external review; findings are closed or documented. |
 | **Decide the economics** | Reward variance, pooling, draw incentives and bond sizing are unresolved. | A published economic model states the intended miner behaviour, attack costs and why the chosen parameters are acceptable. |
 | **Rehearse operations** | Mainnet operations need runbooks that have been exercised under failure. | Incident, upgrade, key-rotation, backup/restore and genesis-ceremony runbooks are rehearsed and timed. |
@@ -135,18 +135,14 @@ audit and the measurement a long testnet run provides.
 
 ### 3.1 Protocol and consensus
 
-- **Finality.** Cumulative work is still the only fork-choice rule. The design is
-  pinned down in [`BONDS.md`](BONDS.md) 3 -- an epoch-boundary checkpoint attested
-  by roster seats, 2/3 of bonded weight, a node refusing to reorg a finalised
-  block, and a proven double-signature burning the whole registration bond -- but
-  it is not wired into a block yet. Two pieces are missing and both are
-  prerequisites, not polish: the attestations must ride in a block *after* the
-  checkpoint, because a header cannot commit to signatures over itself, so
-  `connect_block` needs the checkpoint header passed in from the chain; and
-  something has to *produce* the signatures, which means a signing loop in the
-  engine miner and a node route to collect them. Shipping the header field before
-  either exists would repeat the `max_games_per_block` mistake: a consensus field
-  that nothing supplies.
+- **Finality.** Implemented in [`BONDS.md`](BONDS.md) 3: an epoch-boundary
+  checkpoint is attested by roster seats, 2/3 of bonded weight finalises it, a
+  node refuses to reorg below it, and a proven double-signature burns the whole
+  bonded balance (`chain/finality.py`, `BlockHeader.finality`,
+  `State.finalized_height`, `/v1/finality`, `/v1/status`). The build order was
+  the one required here: attestations and the collection route existed before
+  the header field. `reorg_depth` remains a separate confirmation-depth policy;
+  finality no longer depends on it.
 - **Upgrade signalling.** Header version plus activation height is still minimal,
   but the procedure is written down in [`UPGRADE.md`](UPGRADE.md): what a version
   bump means, the devnet → testnet → mainnet rehearsal, moving the pinned hashes
@@ -255,7 +251,7 @@ audit and the measurement a long testnet run provides.
 - **Load and soak testing.** The default suite is fast and deterministic but
   does not measure throughput, latency or long-run memory use.
 - **Browser UI assurance.** `src/web` is covered by vitest (26 files, 245 tests
-  at 0.51.1) with a stub DOM, which catches builder and rendering regressions
+  at 0.52.0) with a stub DOM, which catches builder and rendering regressions
   but never opens a real file dialog or talks to a live node. There is no
   Playwright or devnet end-to-end run, so "create a wallet, fund it, send,
   export the keyfile, open it with the CLI" is exercised by hand (see

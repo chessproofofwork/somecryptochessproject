@@ -16,10 +16,12 @@ from sccp.node.models import (
     DifficultyView,
     DrandRound,
     EpochView,
+    FinalityAttestationAccepted,
+    FinalityView,
     TransactionRecord,
 )
 from sccp.node.service import NodeService
-from sccp.protocol.models import Beacon, Block
+from sccp.protocol.models import Beacon, Block, FinalityAttestation
 
 
 def register(app: FastAPI, service: NodeService) -> None:
@@ -116,6 +118,35 @@ def register(app: FastAPI, service: NodeService) -> None:
         that its local target matches the node's before submitting a block.
         """
         return service.difficulty()
+
+    @app.get("/v1/finality", response_model=FinalityView, tags=["chain"])
+    def finality() -> FinalityView:
+        """Return the finalised checkpoint and the attestation set being collected.
+
+        ``finalized_height`` is advanced only by a block whose header carries
+        2/3 of the eligible bonded weight. ``checkpoint`` is the newest boundary
+        still short of that quorum; its ``attestations`` are signatures this node
+        has verified and will put in the next block it builds.
+        """
+        return service.finality_view()
+
+    @app.post(
+        "/v1/finality/attestations",
+        response_model=FinalityAttestationAccepted,
+        tags=["chain"],
+    )
+    def submit_finality_attestation(
+        attestation: FinalityAttestation, http_request: Request
+    ) -> FinalityAttestationAccepted:
+        """Collect one roster seat's checkpoint signature.
+
+        The signature is verified against the checkpoint's own eligible roster,
+        not against the current one. A duplicate is idempotent; a different
+        signature by the same seat for the same height is refused, because that
+        contradiction is what ``slash_equivocation`` exists to punish.
+        """
+        service.guard.take(client_identity(http_request), now=service.clock())
+        return service.submit_finality_attestation(attestation)
 
     @app.get("/v1/transactions/{txid}", response_model=TransactionRecord, tags=["chain"])
     def transaction(txid: str) -> TransactionRecord:

@@ -168,6 +168,12 @@ export interface NodeStatus {
   minted_subsidy?: number;
   /** Native ZQWX destroyed by timeout and witness slashes, when the node reports it. */
   burned?: number;
+  /** Highest epoch-boundary block finalised by 2/3 bonded-weight attestations. */
+  finalized_height?: number;
+  /** The signed checkpoint hash at `finalized_height`, without its finality set. */
+  finalized_hash?: string;
+  /** `height - finalized_height`: how far finality trails the tip. */
+  finality_lag?: number;
   /** Asset id -> minted base units for every non-native variant token. */
   minted_assets: Record<string, number>;
 }
@@ -233,6 +239,20 @@ export interface BlockList {
   blocks: BlockSummary[];
 }
 
+export interface FinalityAttestation {
+  network: string;
+  height: number;
+  block_hash: string;
+  signer: string;
+  signature: string;
+}
+
+export interface FinalitySet {
+  height: number;
+  block_hash: string;
+  attestations: FinalityAttestation[];
+}
+
 export interface BlockHeader {
   version: number;
   network: string;
@@ -247,6 +267,8 @@ export interface BlockHeader {
   /** Set only on the block that opens an epoch on a drand network (section 6). */
   drand_round?: number | null;
   drand_signature?: string | null;
+  /** Epoch-boundary attestations carried by a later block, when any. */
+  finality?: FinalitySet | null;
   wins_required: number;
   seal_bits: number;
   seal_nonce: number;
@@ -402,6 +424,8 @@ export interface GameList {
   total: number;
   /** The subset of `total` still waiting in the mempool. */
   pending: number;
+  /** The archive contract: only decisive wins become proofs. */
+  wins_only: boolean;
   games: GameSummary[];
 }
 

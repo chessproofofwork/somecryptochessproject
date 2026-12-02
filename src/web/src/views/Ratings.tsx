@@ -102,7 +102,7 @@ export function Ratings(): ReactNode {
                 </Text>
               )}
               <Text variant="labelSmall" style={[styles.colRecord, styles.muted]}>
-                W / D / L
+                W / L
               </Text>
               {wide && (
                 <Text variant="labelSmall" style={[styles.colGames, styles.muted]}>
@@ -114,7 +114,8 @@ export function Ratings(): ReactNode {
               <RatingRow key={miner.address} miner={miner} wide={wide} />
             ))}
             <Text variant="bodySmall" style={[styles.muted, styles.note]}>
-              RD is the rating deviation. A miner is provisional until ten settled games, and a
+              RD is the rating deviation. Only decisive wins settle, so the record is
+              wins / losses and draws never move it. A miner is provisional until ten settled games, and a
               quiet miner&apos;s deviation widens while its rating stays put.
             </Text>
           </View>
@@ -184,7 +185,7 @@ function RatingRow({ miner, wide }: { miner: MinerRating; wide: boolean }): Reac
         </Text>
       )}
       <Text variant="bodySmall" style={[styles.colRecord, styles.numeric]}>
-        {miner.wins} / {miner.draws} / {miner.losses}
+        {miner.wins} / {miner.losses}
       </Text>
       {wide && (
         <Text variant="bodySmall" style={[styles.colGames, styles.numeric, styles.muted]}>

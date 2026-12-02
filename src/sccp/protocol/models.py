@@ -101,6 +101,7 @@ class TxType(StrEnum):
     TIMEOUT_CLAIM = "timeout_claim"
     TIMEOUT_DISPUTE = "timeout_dispute"
     SLASH_EVIDENCE = "slash_evidence"
+    SLASH_EQUIVOCATION = "slash_equivocation"
     CREATE_POOL = "create_pool"
     ADD_LIQUIDITY = "add_liquidity"
     REMOVE_LIQUIDITY = "remove_liquidity"
@@ -486,6 +487,36 @@ class WinProof(ProtocolModel):
     timeout_claim_id: DigestHex | None = None
 
 
+class FinalityAttestation(ProtocolModel):
+    """One roster seat's signed statement about an epoch-boundary checkpoint.
+
+    The signature covers :func:`sccp.chain.finality.checkpoint_payload`: the
+    network, checkpoint height and the header hash **without** the header's
+    finality set. Excluding that set is what lets a later block carry signatures
+    over a header that already exists; ``signer`` is not in the payload because
+    the registered key that verifies it is read from the checkpoint state.
+    """
+
+    network: str = Field(min_length=1, max_length=32)
+    height: int = Field(ge=0)
+    block_hash: DigestHex
+    signer: AddressText
+    signature: LedgerSignatureHex
+
+
+class FinalitySet(ProtocolModel):
+    """The checkpoint attestations one block carries.
+
+    A set may be below the 2/3 threshold: that is how signatures accumulate
+    across blocks. Once the eligible bonded weight reaches the threshold, the
+    checkpoint is final and no later block may reorg it.
+    """
+
+    height: int = Field(ge=0)
+    block_hash: DigestHex
+    attestations: tuple[FinalityAttestation, ...] = Field(min_length=1)
+
+
 class BlockHeader(ProtocolModel):
     """The sealed header of PROTOCOL.md sections 12-13, in wire order."""
 
@@ -505,6 +536,10 @@ class BlockHeader(ProtocolModel):
     #: through the beacon itself: ``B_e = H(digest || signature)``.
     drand_round: int | None = Field(default=None, ge=1)
     drand_signature: str | None = Field(default=None, pattern=r"^[0-9a-f]{96}$")
+    #: Optional finality attestations for an earlier epoch-boundary checkpoint.
+    #: Present only when a miner has collected signatures; an empty header omits
+    #: the field from the hash preimage, so existing block hashes do not move.
+    finality: FinalitySet | None = None
     wins_required: int = Field(ge=1)
     seal_bits: int = Field(ge=0, le=32)
     seal_nonce: int = Field(ge=0)
@@ -564,6 +599,8 @@ __all__ = [
     "DigestHex",
     "Ed25519SignatureHex",
     "EngineFingerprint",
+    "FinalityAttestation",
+    "FinalitySet",
     "FlagReceipt",
     "GameResult",
     "HybridPublicKeyHex",

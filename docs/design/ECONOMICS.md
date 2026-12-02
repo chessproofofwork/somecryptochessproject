@@ -204,6 +204,12 @@ testnet-only edge. The faucet is excluded from funder derivation
 (`node/provenance.py`), because otherwise every testnet account would share one
 "funder" and the diversity heuristic would be meaningless.
 
+Mainnet has no faucet. Its 6-bps, three-tranche genesis allocation and the
+intended bootstrap-roster program, template-key handoff, final-custodian
+replacement and renunciation paths are in [`BOOTSTRAP.md`](BOOTSTRAP.md). The
+500 ZQWX bond remains provisional until the 30-day soak shows what a new miner
+must spend before its first win.
+
 ## 9. What is missing before these numbers are trustworthy
 
 1. **A continuous testnet run of at least 30 days** with two or more independent

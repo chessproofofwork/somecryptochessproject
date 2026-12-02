@@ -761,7 +761,7 @@ MAINNET: Final = NetworkParams(
     max_block_bytes=1_048_576,
     max_pgn_bytes=262_144,
     max_tx_bytes=131_072,
-    genesis_hash="c65006f644c8b9b4e7e38df39205643c37f33b55b1f774f6ba0dbbf970eab8bf",
+    genesis_hash="710a0c50b14dc4b0407b8859ea7451a7fff436f5dd1bcf1cd3b77bf124dd2dc3",
 )
 
 DEVNET: Final = NetworkParams.model_validate(

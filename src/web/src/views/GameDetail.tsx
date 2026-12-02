@@ -82,7 +82,7 @@ export function GameDetail({ gameHash }: { gameHash: string }): ReactNode {
     <>
       <View style={styles.titleRow}>
         <View style={styles.titleBlock}>
-          <Text variant="headlineSmall">Game</Text>
+          <Text variant="headlineSmall">Decisive game</Text>
           <Mono copy>{view.game_hash}</Mono>
         </View>
         <View style={styles.titleActions}>

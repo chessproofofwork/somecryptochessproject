@@ -12,6 +12,12 @@ opened a later, matchable epoch it hands the relay that epoch's beacon and
 roster (:meth:`~sccp.miner.matchmaker.Matchmaker.advance_epoch`). Everything the
 relay decides -- pairings, quotas, round numbers -- then follows from chain
 state rather than from the config file.
+
+:func:`relay_config_from_chain` also lets a relay *start* from chain state, with
+no ``relay.json`` roster at all: it reads ``/v1/status`` for the tip height and
+``/v1/epochs/{e}`` for that epoch's beacon and roster. A miner that registers,
+bonds and covers an epoch with availability is therefore admitted in the epoch
+its availability covers, without an operator editing a file.
 """
 
 from __future__ import annotations
@@ -29,6 +35,120 @@ from sccp.protocol.pairing import RosterEntry
 
 MINIMUM_MINERS = 2
 """A round needs two seats, so an epoch with fewer matchable miners is skipped."""
+
+
+def relay_config_from_chain(
+    node: EpochNode,
+    params: NetworkParams,
+    *,
+    policy: Mapping[str, object] | None = None,
+) -> dict[str, object]:
+    """Build a relay config from the chain's current epoch.
+
+    This is the bootstrap half of ``roster_source = "chain"``: a relay with no
+    ``relay.json`` roster asks the node for its tip height, derives the epoch
+    that height belongs to, and reads that epoch's ``/v1/epochs/{e}`` document.
+    ``policy`` may carry relay-only settings such as ``round_seconds``,
+    ``timeout_seconds``, ``open_round`` or ``require_witnesses``; its ``beacon``
+    and ``roster`` are ignored, because those must come from the chain.
+
+    Raises :class:`~sccp.errors.RelayError` when the node is unreachable, the
+    current epoch has not opened, or it is not matchable yet. The caller starts
+    the relay after the chain has registrations, bonds and availability for this
+    epoch; once started, :class:`EpochFollower` advances it on later epochs.
+    """
+    params = get_network(params)
+    status = node.status()
+    height = _int_field(status, "height", where="/v1/status")
+    epoch = epoch_of(height, params)
+    try:
+        view = node.epoch(epoch)
+    except RelayError as exc:
+        raise RelayError(
+            f"epoch {epoch} at height {height} has not opened; retry after the next block ({exc})"
+        ) from None
+    return relay_config_from_epoch(epoch, view, params=params, policy=policy)
+
+
+def relay_config_from_epoch(
+    epoch: int,
+    view: Mapping[str, object],
+    *,
+    params: NetworkParams,
+    policy: Mapping[str, object] | None = None,
+) -> dict[str, object]:
+    """Turn one ``/v1/epochs/{epoch}`` document into a relay config.
+
+    The returned document is the same shape ``Matchmaker.from_document`` accepts:
+    ``network``, ``beacon`` and a ``roster`` whose entries carry public keys,
+    engine fingerprints, quotas and pairing metadata. Only chain-visible members
+    are admitted: a miner with no engine fingerprint or a zero quota is skipped,
+    exactly as the follower skips it on a later epoch.
+    """
+    params = get_network(params)
+    reported = view.get("epoch")
+    if reported != epoch:
+        raise RelayError(f"node returned epoch {reported!r} for epoch {epoch}")
+    network = view.get("network")
+    if network is not None and network != params.network_id:
+        raise RelayError(f"epoch {epoch} is for {network!r}, relay is on {params.network_id!r}")
+    if view.get("matchable") is not True:
+        raise RelayError(
+            f"epoch {epoch} is not matchable yet; wait until its registrations, bonds "
+            "and availability have settled"
+        )
+    beacon_document = view.get("beacon")
+    if not isinstance(beacon_document, Mapping):
+        raise RelayError(f"epoch {epoch} has no beacon object")
+    try:
+        beacon = Beacon.model_validate(beacon_document)
+    except ValueError as exc:
+        raise RelayError(f"epoch {epoch} beacon is invalid: {exc}") from None
+    if beacon.epoch != epoch:
+        raise RelayError(f"epoch {epoch} carries a beacon for epoch {beacon.epoch}")
+
+    entries, public_keys, engines = _roster_entries(epoch, view)
+    if len(entries) < MINIMUM_MINERS:
+        raise RelayError(
+            f"epoch {epoch} has {len(entries)} matchable miner(s); "
+            f"a round needs at least {MINIMUM_MINERS}"
+        )
+    roster: dict[str, object] = {}
+    for address, entry in entries.items():
+        member: dict[str, object] = {
+            "public_key": public_keys[address],
+            "engine": engines[address],
+            "max_games": entry.max_games,
+            "variant": entry.variant,
+            "recent_opponents": list(entry.recent_opponents),
+        }
+        if entry.funder is not None:
+            member["funder"] = entry.funder
+        if entry.subnet is not None:
+            member["subnet"] = entry.subnet
+        if entry.asn is not None:
+            member["asn"] = entry.asn
+        roster[address] = member
+
+    document: dict[str, object] = {}
+    if policy is not None:
+        policy_network = policy.get("network")
+        if policy_network is not None and policy_network != params.network_id:
+            raise RelayError(
+                f"config is for {policy_network!r}, but the relay is on {params.network_id!r}"
+            )
+        document.update(
+            {key: value for key, value in policy.items() if key not in ("beacon", "roster")}
+        )
+    document.update(
+        {
+            "network": params.network_id,
+            "beacon": beacon.model_dump(mode="json"),
+            "roster": roster,
+            "roster_source": "chain",
+        }
+    )
+    return document
 
 
 class EpochNode(Protocol):
@@ -206,4 +326,11 @@ def _int_field(document: Mapping[str, object], key: str, *, where: str) -> int:
     return value
 
 
-__all__ = ["MINIMUM_MINERS", "EpochAdvance", "EpochFollower", "EpochNode"]
+__all__ = [
+    "MINIMUM_MINERS",
+    "EpochAdvance",
+    "EpochFollower",
+    "EpochNode",
+    "relay_config_from_chain",
+    "relay_config_from_epoch",
+]

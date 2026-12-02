@@ -9,12 +9,13 @@ from typing import Annotated
 
 import typer
 
+from sccp.config import NetworkParams
 from sccp.crypto.wallet import (
     load_wallet,
 )
 from sccp.errors import SccpError
 from sccp.miner.engine_miner import NodeClient
-from sccp.miner.epoch_follower import EpochFollower
+from sccp.miner.epoch_follower import EpochFollower, relay_config_from_chain
 from sccp.miner.matchmaker import Matchmaker
 from sccp.miner.matchmaker import create_app as create_matchmaker_app
 
@@ -23,13 +24,67 @@ from ._node_client import _node_variants
 from ._support import _check_network, _fail, _passphrase, _read_json, _resolve_network, _run
 
 
+def _relay_document(
+    config: Path | None,
+    roster_source: str | None,
+    node: str | None,
+    params: NetworkParams,
+    *,
+    round_number: int | None,
+    round_seconds: float | None,
+    allow_unwitnessed_rounds: bool,
+) -> tuple[dict[str, object], NodeClient | None]:
+    """Read the relay policy and, in chain mode, replace its roster from a node."""
+    raw_document = _read_json(config) if config is not None else {}
+    if not isinstance(raw_document, Mapping):
+        _fail(f"{config} must contain a JSON object")
+    document = dict(raw_document)
+    configured_source = document.get("roster_source", "config")
+    if not isinstance(configured_source, str) or configured_source not in ("config", "chain"):
+        _fail("roster_source must be 'config' or 'chain'", code=2)
+    source = roster_source or configured_source
+    if source not in ("config", "chain"):
+        _fail("--roster-source must be 'config' or 'chain'", code=2)
+    if source == "config" and config is None:
+        _fail("--config is required unless --roster-source chain is selected", code=2)
+    if source == "chain" and node is None:
+        _fail("--roster-source chain requires --node", code=2)
+    if round_number is not None:
+        document["open_round"] = round_number
+    if round_seconds is not None:
+        document["round_seconds"] = round_seconds
+    if allow_unwitnessed_rounds:
+        document["require_witnesses"] = False
+    node_client = NodeClient(node) if node is not None else None
+    if source == "chain":
+        assert node_client is not None
+        document = _run(lambda: relay_config_from_chain(node_client, params, policy=document))
+    return document, node_client
+
+
 @matchmaker_app.command("run")
 def matchmaker_run(
     ctx: typer.Context,
     config: Annotated[
-        Path,
-        typer.Option("--config", help="Relay config JSON: network, beacon, roster, engines."),
-    ],
+        Path | None,
+        typer.Option(
+            "--config",
+            help=(
+                "Relay policy JSON: network, beacon, roster and engines. Optional with "
+                "--roster-source chain, where the beacon and roster come from the node."
+            ),
+        ),
+    ] = None,
+    roster_source: Annotated[
+        str | None,
+        typer.Option(
+            "--roster-source",
+            help=(
+                "Where the epoch roster comes from: config (default) or chain. chain "
+                "requires --node and polls /v1/epochs/{e}; no relay.json roster is read."
+            ),
+        ),
+    ] = None,
     host: Annotated[str, typer.Option("--host", help="Interface to bind.")] = "127.0.0.1",
     port: Annotated[int, typer.Option("--port", help="Port to bind.")] = 8646,
     network: Annotated[
@@ -106,28 +161,32 @@ def matchmaker_run(
     charges moves against the mover, signs a receipt for every accepted move and
     flags a clock that reaches zero. ``--round-seconds`` adds the round schedule
     on top: round 0 opens at startup and the next round opens on the interval.
-    With ``--node`` the relay also follows the chain: the config's epoch is only
-    the starting point, and each later epoch the chain opens replaces the
+    With ``--node`` the relay also follows the chain: the configured epoch is
+    only the starting point, and each later epoch the chain opens replaces the
     beacon and roster, so matches always reference the epoch whose proofs the
-    chain accepts. It also counts that epoch's clock witnesses and refuses to
-    pair while the count is under ``clock_witness_quorum``, because a flag played
-    there could never be settled on chain; ``--allow-unwitnessed-rounds`` turns
-    the check off for a devnet that has no witness fleet.
+    chain accepts. ``--roster-source chain`` removes ``relay.json`` from the
+    admission path entirely: the relay bootstraps from the node's current
+    ``/v1/epochs/{e}`` and keeps following it, so a miner that registers and
+    covers an epoch with availability is admitted without an operator edit. The
+    relay also counts that epoch's clock witnesses and refuses to pair while the
+    count is under ``clock_witness_quorum``, because a flag played there could
+    never be settled on chain; ``--allow-unwitnessed-rounds`` turns the check off
+    for a devnet that has no witness fleet.
     """
     if sweep_seconds <= 0:
         _fail("--sweep-seconds must be positive", code=2)
     if node_poll_seconds <= 0:
         _fail("--node-poll-seconds must be positive", code=2)
     params = _resolve_network(ctx, network)
-    document = _read_json(config)
-    if not isinstance(document, Mapping):
-        _fail(f"{config} must contain a JSON object")
-    if round_number is not None:
-        document = {**document, "open_round": round_number}
-    if round_seconds is not None:
-        document = {**document, "round_seconds": round_seconds}
-    if allow_unwitnessed_rounds:
-        document = {**document, "require_witnesses": False}
+    document, node_client = _relay_document(
+        config,
+        roster_source,
+        node,
+        params,
+        round_number=round_number,
+        round_seconds=round_seconds,
+        allow_unwitnessed_rounds=allow_unwitnessed_rounds,
+    )
     witness = None
     if witness_key is not None:
         passphrase = _passphrase(ctx, confirm=False)
@@ -166,10 +225,8 @@ def matchmaker_run(
     thread.start()
     follower: EpochFollower | None = None
     follower_thread: Thread | None = None
-    if node is not None:
-        follower = _run(
-            lambda: EpochFollower(params=params, matchmaker=state, node=NodeClient(node))
-        )
+    if node_client is not None:
+        follower = _run(lambda: EpochFollower(params=params, matchmaker=state, node=node_client))
 
         def follow() -> None:  # pragma: no cover - runs in the relay process
             assert follower is not None
@@ -197,3 +254,5 @@ def matchmaker_run(
         thread.join(timeout=5)
         if follower_thread is not None:
             follower_thread.join(timeout=5)
+        if node_client is not None:
+            node_client.close()

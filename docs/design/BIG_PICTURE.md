@@ -1,6 +1,6 @@
 # The big picture: a wallet, a bridge and a DEX
 
-> **Status (tree at 0.51.1).** Implemented except for the optional `wETH`
+> **Status (tree at 0.52.0).** Implemented except for the optional `wETH`
 > federation and the items marked **not built**. The browser wallet (section 4),
 > variant assets (section 5), the native DEX (section 6) and the trustless
 > ETH<->SCCP HTLC bridge (section 7) are in the tree; the bridge contract is
@@ -42,7 +42,7 @@ That gives four deliverables, in dependency order:
 | Native DEX | pools, LP positions and swaps between on-chain assets | new transaction types, `pools` in state | 0.24.0, shipped |
 | ETH<->ZQWX bridge | HTLC atomic swaps; no custodian, no wrapped peg | new transaction types, `htlcs` in state, one Ethereum contract | 0.24.0, shipped |
 
-All four shipped between 0.22.0 and 0.24.0, and the tree is at 0.51.1. The
+All four shipped between 0.22.0 and 0.24.0, and the tree is at 0.52.0. The
 `sccp/v2` fork this document assumed did not happen: `PROTOCOL_VERSION` is still
 1, the domains stayed `sccp/v1/...`, and `PROTOCOL.md` documents the new
 transaction types as part of v1 (section 5.1).
@@ -135,13 +135,19 @@ genesis-registered custom token, not a `NetworkParams` entry: its record is the
 same `TokenRecord` a `register_token` transaction creates, and its internal
 variant is `token-0960`.
 
-Mainnet genesis pre-allocates 2 basis points of the ZQWX cap (4,200 ZQWX) as a
-bootstrap grant and no token supply: C960 is mined, and only testnet seeds demo
-liquidity. The launch plan is standard-chess mining first; the grant funds the
-initial k=3 miner and clock-witness bonds (2,150 ZQWX) and leaves 2,050 for fees,
-top-ups and additional miners. C960 mining follows once bootstrap blocks produce
-spendable ZQWX, and C960 operators still need ZQWX for fees and timeout bonds.
-The grant is public in `genesis/mainnet-premine.json`; see
+Mainnet genesis pre-allocates 6 basis points of the ZQWX cap (12,600 ZQWX) as
+three 2-basis-point (4,200 ZQWX) bootstrap tranches and no token supply: C960 is
+mined, and only testnet seeds demo liquidity. The launch plan is standard-chess
+mining first; each tranche funds one initial k=3 miner and clock-witness roster
+(2,150 ZQWX) and leaves 2,050 for fees, top-ups and additional miners. The split
+is intended for three people: the operator and two prospective custodians, so no
+one key holds the whole grant. The manifest entries are currently templates; each
+custodian will create a wallet and supply only public data before the addresses,
+genesis document and pinned hash are replaced. C960 mining follows once bootstrap
+blocks produce spendable ZQWX, and C960 operators still need ZQWX for fees and
+timeout bonds. The addresses are public in `genesis/mainnet-premine.json`; the
+handoff, disbursement policy and faucet plan are in
+[`BOOTSTRAP.md`](BOOTSTRAP.md), and the wire format is in
 [`PROTOCOL.md` §13](PROTOCOL.md#13-genesis-documents).
 
 ### 3.3 The token is the games
@@ -909,7 +915,7 @@ mainnet rather than testnet. Page-reload recovery is manual, not Playwright.
 ## 8. Release train
 
 The train below is history through 0.30.0, plus the milestones still open.
-`CHANGELOG.md` carries the itemised history from 0.31.0 to 0.51.1, where the
+`CHANGELOG.md` carries the itemised history from 0.31.0 to 0.52.0, where the
 patch cadence outgrew this table; the rows here remain the plan's original
 checkpoints.
 

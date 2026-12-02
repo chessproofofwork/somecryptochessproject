@@ -16,7 +16,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from sccp.chain.block import ConnectedBlock, block_hash, connect_block
+from sccp.chain.block import ConnectedBlock, block_hash, checkpoint_hash, connect_block
+from sccp.chain.finality import FinalityCheckpoint
 from sccp.chain.genesis import load_genesis
 from sccp.chain.state import State
 from sccp.chess.openings import OpeningBook
@@ -170,6 +171,57 @@ class Chain:
             return False
         return any(stored.block_hash == block_hash_hex for stored in self.ancestors(self._tip))
 
+    def finality_checkpoint_at(self, height: int, block_hash_hex: str) -> FinalityCheckpoint | None:
+        """The stored checkpoint a finality set names, if it is on this tip's branch.
+
+        ``block_hash_hex`` is a :func:`sccp.chain.block.checkpoint_hash`, which
+        excludes the checkpoint header's own finality set. A caller cannot use
+        this to point at a side branch: only the adopted tip's ancestors are
+        searched.
+        """
+        for stored in self.ancestors(self._tip):
+            if stored.height != height:
+                continue
+            if checkpoint_hash(stored.header) == block_hash_hex:
+                return FinalityCheckpoint(
+                    height=stored.height,
+                    block_hash=block_hash_hex,
+                    state=stored.state,
+                )
+        return None
+
+    def _checkpoint_for(self, block: Block) -> FinalityCheckpoint | None:
+        """Resolve the checkpoint named by ``block``'s finality set, if any."""
+        requested = block.header.finality
+        if requested is None:
+            return None
+        parent = self.blocks.get(block.header.prev_hash)
+        if parent is None:
+            return None
+        for stored in self.ancestors(parent.block_hash):
+            if stored.height != requested.height:
+                continue
+            if checkpoint_hash(stored.header) == requested.block_hash:
+                return FinalityCheckpoint(
+                    height=stored.height,
+                    block_hash=requested.block_hash,
+                    state=stored.state,
+                )
+        return None
+
+    def _crosses_finality(self, candidate: StoredBlock) -> bool:
+        """Whether adopting ``candidate`` would replace the finalised checkpoint."""
+        current = self.blocks[self._tip]
+        finalized_height = current.state.finalized_height
+        if finalized_height <= 0:
+            return False
+        finalized_hash = current.state.finalized_hash
+        for stored in self.ancestors(candidate.block_hash):
+            if stored.height != finalized_height:
+                continue
+            return checkpoint_hash(stored.header) != finalized_hash
+        return True
+
     # -- append and fork choice ---------------------------------------------
 
     def add_block(self, block: Block, *, now: int | None = None) -> Reorg | None:
@@ -194,6 +246,7 @@ class Chain:
             parent_hash=parent.block_hash,
             now=now,
             book=self.book,
+            checkpoint=self._checkpoint_for(block),
         )
         stored = StoredBlock(
             block=block,
@@ -253,6 +306,10 @@ class Chain:
     def _adopt_if_better(self, candidate: StoredBlock) -> Reorg | None:
         current = self.blocks[self._tip]
         if not self._better(candidate, current):
+            return None
+        if self._crosses_finality(candidate):
+            # The block is valid on its own branch, but this node has already
+            # finalised a different block at that height and will not reorg it.
             return None
         old_tip = self._tip
         fork = self._fork_point(candidate, current)

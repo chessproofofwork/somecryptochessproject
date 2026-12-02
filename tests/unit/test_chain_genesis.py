@@ -440,11 +440,17 @@ def test_a_genesis_token_cannot_premint_supply() -> None:
         parse_genesis_document(UNPINNED, document)
 
 
-def test_the_committed_mainnet_premine_is_two_basis_points() -> None:
+def test_the_committed_mainnet_premine_is_six_basis_points_in_three_tranches() -> None:
+    manifest = json.loads((GENESIS_DIR / "mainnet-premine.json").read_text(encoding="utf-8"))
+    tranches = manifest["tranches"]
+    assert len(tranches) == 3
+    assert {tranche["basis_points"] for tranche in tranches} == {2}
+    assert len({tranche["address"] for tranche in tranches}) == 3
+
     _block, state = load_genesis(GENESIS_DIR / "mainnet.json", MAINNET)
     assert MAINNET.max_money is not None
-    assert state.minted == MAINNET.max_money * 2 // 10_000
-    assert state.minted == 4_200 * COINS
+    assert state.minted == MAINNET.max_money * 6 // 10_000
+    assert state.minted == 12_600 * COINS
     assert state.minted_assets == {}
 
 

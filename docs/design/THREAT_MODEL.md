@@ -25,7 +25,7 @@ an external system with its own threat model.
    snapshots (`chain/chain.py`, `chain/storage.py`).
 3. **Uniqueness of games.** A `game_hash` or `match_id` may be credited once
    (`chain/state.py` registries), so a win cannot be replayed or reused across
-   forks inside the finality window.
+   forks before its checkpoint is final.
 4. **Fairness of matchmaking.** No opponent shopping, no self-pairing by choice,
    no matchmaker discretion over who plays whom (`protocol/pairing.py`).
 5. **Wallet keys and miner identity.** Keys are the only authority to move funds
@@ -105,14 +105,14 @@ competing honestly. It is not "cheating is impossible".
 | Matchmaker censorship | Any node recomputes matchups from the beacon; miners may submit proofs earned elsewhere | Liveness still needs *some* relay |
 | Loser stalls to deny a win | Clocks auto-flag, receipts are signed, a bonded `timeout_claim` has a dispute window, and finalising charges the staller 10% of the miner bond split claimant/quorum/burn (`protocol/clocks.py`, `chain/timeout.py: apply_stall_slash`) | Needs available witnesses (the relay refuses to pair below quorum); see forged timeout |
 | Forged timeout | Receipt signatures, monotonic plies, later-move dispute, claimant bond (`chain/timeout.py`) | A colluding witness quorum can still fabricate a flag; the bond plus the 10% stall slash make a false claim expensive but not impossible |
-| Replayed game | `game_hash`/`match_id` registries, proof-id uniqueness, registries rebuilt on reorg (`chain/state.py`, `chain/tx.py`) | A game can be reused on a competing fork inside the finality window |
+| Replayed game | `game_hash`/`match_id` registries, proof-id uniqueness, registries rebuilt on reorg (`chain/state.py`, `chain/tx.py`) | A game can be reused on a competing fork before its checkpoint is final |
 | Self-assigned or inflated Elo | Ratings are not consensus state: no block field, transaction or route accepts a rating, and the node replays settled proofs with Glicko-2 (`ratings.py`, `node/service.py: ratings`, `tests/unit/test_ratings.py`) | Two colluding seats can trade wins and inflate each other; a rating measures results, not intent, and is provisional until 10 games |
 | drand endpoint unavailable, stale or lying | A boundary block requires the round its own history derives, and the pinned verifier checks the signature before it is mixed in; the node caches verified rounds and serves them at `/v1/drand/{round}`, and the miner never falls back to a drand-less beacon (`node/drand.py`, `chain/block.py`) | Liveness: while no round can be fetched the boundary stalls (safe, visible, recoverable once quicknet publishes). A wrong or forged round is rejected, not adopted |
 | Invalid block | Full validation on receipt and on replay, headers-first sync (`chain/block.py`, `chain/chain.py`, `node/service.py: sync_from`, `node/p2p.py: plan_sync`) | A bug in validation code; tested, not proven absent |
 | Quantum forgery of a spend | Every address is a version-1 program over the full 32-byte digest, every transaction signature must have both Ed25519 and ML-DSA-65 halves verify over the same scheme-tagged txid, and there is no classical path to fall back to (`crypto/pq.py`, `crypto/address.py`, `chain/tx.py`, `tests/unit/test_pq.py`) | Breaking ML-DSA-65 (or its implementation) is the only way in; the curve is young and its implementation surface is larger than Ed25519's |
 | Quantum forgery of a game result or clock | Certificates and results are hybrid-signed, and the result payload carries `move_commitment`; refused-checkmate and flag evidence carry a witness-quorum hybrid checkpoint over the folded stream (`protocol/commitments.py`, `protocol/clocks.py`, `chain/timeout.py`, `tests/unit/test_commitments.py`, `tests/unit/test_clocks.py`) | A colluding witness quorum can still fabricate a flag; per-ply signatures stay Ed25519 and are only as good as the checkpoint that anchors them |
-| Cheap proofless fork (heartbeat abuse) | A block earns the `k * WIN_UNIT` chess term only when it carries its `k` proofs, so a heartbeat earns seal work alone; a proofless block must carry exactly one transaction (`chain/difficulty.py: earned_block_work`, `chain/block.py: _check_proof_count`) | Seal work is the only barrier: the required transaction can be one the miner pays to itself, so it adds no real cost (16 bits per block on mainnet, 0 on devnet/testnet, where history is valueless). There is no finality gadget and `reorg_depth` is reserved and unenforced (whitepaper 16.5) |
-| Long-range reorg | Coinbase maturity today; bonded finality and checkpoints are planned | Not solved in v1 |
+| Cheap proofless fork (heartbeat abuse) | A block earns the `k * WIN_UNIT` chess term only when it carries its `k` proofs, so a heartbeat earns seal work alone; a proofless block must carry exactly one transaction (`chain/difficulty.py: earned_block_work`, `chain/block.py: _check_proof_count`) | Seal work is the only barrier below the finality checkpoint: the required transaction can be one the miner pays to itself, so it adds no real cost (16 bits per block on mainnet, 0 on devnet/testnet, where history is valueless). A finalised checkpoint refuses a conflicting branch, but until 2/3 of bonded weight attests the tip can still reorg (`chain/finality.py`, whitepaper 16.5) |
+| Long-range reorg | A 2/3 bonded-weight epoch-boundary checkpoint is final and `Chain` refuses a conflicting heavier branch below it; `slash_equivocation` burns a signer that attested two hashes | A checkpoint needs enough bonded roster seats online to reach quorum; below it the chain reports a finality lag and remains cumulative-work only |
 | Weak or deliberately losing engine | The subsidy is paid only to the winner of a valid proof, so a bad engine simply loses and earns nothing; no rule inspects move quality (`chain/block.py`, `chain/difficulty.py`) | A colluding pair can still trade legal wins; that is self-play, priced by the bond and by pairing diversity, not by a quality verdict |
 | Self-play collusion | Both seats need a bond and a funded entry; pairing prefers identity-diverse opponents (`protocol/pairing.py`) | Per bond the pair earns what a median honest miner earns, with no variance; v1 has no mechanism that separates "lost on purpose" from "lost badly" (PROTOCOL.md 9.2) |
 | Swap sandwich inside one block | Every swap for a pool in a block clears at one price, computed from the block's start-of-block reserves and the block's swap totals; `min_amount_out` still binds per order, and an order below its floor is cancelled (`chain/tx.py: plan_swaps`, `chain/dex.py: clear_pool`) | A miner can still choose *which* swaps to include, and can trade in a neighbouring block. The auction removes the intra-block ordering profit, not the value of seeing the mempool (BIG_PICTURE 6.2) |
@@ -223,8 +223,9 @@ Goal: replace history without playing chess
 ├── Let the hash tie-break favour the proofless branch
 │   └── no longer applies: at equal height a branch carrying proofs is heavier
 └── Grind a long cheap branch anyway
-    └── residual: it still costs seal work per block (16 bits on mainnet);
-        there is no finality gadget and reorg_depth is not enforced (16.5)
+    └── residual: it still costs seal work per block (16 bits on mainnet), and
+        it cannot cross a finalised checkpoint; below that checkpoint the tip
+        remains cumulative-work only (16.5)
 ```
 
 ### 5.4 Inflate a rating
@@ -323,10 +324,14 @@ loses nothing by picking the beacon it prefers.
   see: it simply loses and earns nothing.
 - **Guaranteed liveness under total relay failure.** Proofs are portable, but
   games need some relay to happen.
-- **A mainnet launch.** Mainnet parameters, the genesis hash and the premine exist
-  and are pinned in `config.py`, but nothing has been deployed on mainnet. The
-  go/no-go list (testnet soak, bridge audit, published benchmarks) lives in
-  `IMPLEMENTATION_PLAN.md`.
+- **A mainnet launch.** Mainnet parameters, the genesis hash and the 6-bps
+  three-tranche premine exist and are pinned in `config.py`, but nothing has been
+  deployed on mainnet. The manifest currently carries template keys; three
+  custodians must replace them with their own public wallet data and a new hash
+  must be published before launch. The handoff and disbursement policy are in
+  [`BOOTSTRAP.md`](BOOTSTRAP.md); separate custody is planned, not yet
+  demonstrated. The go/no-go list (testnet soak, bridge audit, published
+  benchmarks) lives in `IMPLEMENTATION_PLAN.md`.
 - **A trustless Ethereum light client.** The bridge observes the Ethereum leg
   through an operator-configured JSON-RPC endpoint and relies on the HTLC
   timelock and preimage rather than on verifying Ethereum headers.

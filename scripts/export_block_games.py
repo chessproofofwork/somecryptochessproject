@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Export the chess games recorded in a block as PGN files.
+"""Export the decisive chess games recorded in a block as PGN files.
 
 A block carries the ``WinProof`` objects that paid for it, and every proof
-carries the full co-signed PGN. This script asks a running node for its tip
+carries the full co-signed PGN. Only wins settle: a drawn game is a valid
+transcript but never becomes a proof, so this exporter writes decisive games
+only. It asks a running node for its tip
 (``GET /v1/status``), fetches that block (``GET /v1/blocks/{height}``) -- or the
 block named by ``--block`` -- and writes one ``.pgn`` per game plus a
 ``manifest.json`` describing the block and the games. The manifest records the

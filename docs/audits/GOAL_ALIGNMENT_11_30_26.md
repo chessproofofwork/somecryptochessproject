@@ -25,10 +25,14 @@ not exploit severity:
 The short version: the design documents (`WHITEPAPER.md`, `THREAT_MODEL.md`,
 `ECONOMICS.md`) are candid about the limits. The new goals are written in the
 present tense and are stronger than those documents. Most gaps are policy and
-documentation, not hidden consensus bugs. Two are structural: **draws are never
-committed to the chain**, so the "permanent inventory" omits most well-played
-games; and **there is no finality gadget**, so "permanent" and "secure to hold
-long term" are economic claims rather than protocol guarantees.
+documentation, not hidden consensus bugs. One is structural and is resolved by
+narrowing the goal: **draws are never committed to the chain**, so the
+"permanent inventory" omits most well-played games; the recorded decision is to
+call it a decisive-game archive. The other was structural at audit time: **there
+was no finality gadget**, so "permanent" and "secure to hold long term" were
+economic claims rather than protocol guarantees. P3 added bonded checkpoints;
+the remaining limits are that it is unaudited, has not run on mainnet, and needs
+a live bonded quorum to finalise.
 
 ---
 
@@ -36,10 +40,10 @@ long term" are economic claims rather than protocol guarantees.
 
 | Goal | Verdict | One-line reason |
 | --- | --- | --- |
-| 1. An ongoing engine arena, open to everyone, with miner incentives | **Partially met** | Any UCI binary can run and winners are paid, but the stated mainnet policy is "pinned Stockfish builds", the shipped relay admits only addresses in `relay.json`, engine fingerprints and search limits are self-declared, and the derived rating ignores draws. |
-| 2. A permanent inventory of well-played games | **Partially met** | Decisive PGNs are archived in block bodies and never pruned, but draws never become proofs, quality is not a consensus property, reorgs and testnet resets can drop games, and mainnet has never run. |
-| 3. Completely decentralized and non-custodial | **Partially met** | User keys, the DEX and the HTLC bridge are genuinely non-custodial. "Completely decentralized" is not the current deployment: the relay roster, seed list, explorer, clock-witness quorum and drand all have operator or external trust edges. |
-| 4. A secure asset to hold long term | **Not yet met** | The 21,000,000 cap and hybrid post-quantum keys are solid foundations, but the project is unaudited, has no finality gadget, has never run mainnet, and its bond/self-play economics are uncalibrated. |
+| 1. An ongoing engine arena, open to everyone, with miner incentives | **Partially met** | Any UCI binary can run, winners are paid, P0 changed the mainnet policy to "any UCI engine; Stockfish is the default reference engine", and P1 added `--roster-source chain` so the relay admits chain-registered miners without a `relay.json` edit. Engine fingerprints and search limits remain self-declared, the arena has not run on mainnet, the derived rating is decisive-only, and a new miner still needs bond capital. |
+| 2. A permanent inventory of well-played games | **Partially met** | Decisive PGNs are archived in block bodies and never pruned, but the goal does not say the archive is decisive-only, quality is not a consensus property, unfinalised tips and testnet resets can still drop games, and mainnet has never run. |
+| 3. Completely decentralized and non-custodial | **Partially met** | User keys, the DEX and the HTLC bridge are genuinely non-custodial. "Completely decentralized" is not the current deployment: the seed list, explorer, clock-witness quorum and drand all have operator or external trust edges. P1 split the genesis grant into three tranches and published the policy; the manifest entries are template keys, not final custody, and must be replaced with three custodians' public wallet data before genesis freeze. |
+| 4. A secure asset to hold long term | **Not yet met** | The 21,000,000 cap and hybrid post-quantum keys are solid foundations, and P3 added 2/3 bonded-weight checkpoints; the project is still unaudited, has never run mainnet, and its bond/self-play economics are uncalibrated. |
 
 ---
 
@@ -94,13 +98,10 @@ A closed-source engine has no profile unless an operator adds one.
 mainnet policy (nothing in consensus checks it) or is excluded by it. The goal
 and the network table cannot both be true.
 
-**Recommendation.** Choose one policy and state it once:
-
-- if the arena is open, delete "pinned Stockfish builds" from the mainnet row
-  and say "any UCI engine; the fingerprint is a self-declared label";
-- if the arena is curated, change the goal to "open-source engines" and enforce
-  the pin at the relay (and ideally in the certificate), rather than leaving it
-  as an optional CLI flag.
+**Decision (11/30/26).** The arena is open: any UCI engine, Stockfish as a
+bundled default, and the fingerprint as a self-declared label. Delete "pinned
+Stockfish builds" from the policy table; keep `--require-pinned-engine` as
+optional hardening for a deliberately curated venue, not the public default.
 
 #### A-02 (High) — the shipped relay is a permissioned roster, not an open arena
 
@@ -122,9 +123,19 @@ relay, and proofs are portable, so this is not censorship of *settlement*; it is
 a gate on the shipped *venue*. A permissioned entrance is still a
 misalignment with "open to everyone".
 
-**Recommendation.** Derive the roster from chain registrations and availability
-commitments (permissionless), or describe the relay as a curated venue and
-reword the goal to "open to every engine the relay admits."
+**Decision (11/30/26).** The public relay must become permissionless: derive the
+roster from chain registrations and availability commitments. Keep `relay.json`
+as a static fallback for a deliberately curated private venue, not for the
+public relay.
+
+**Resolved in P1 (11/30/26).** `sccp matchmaker run --roster-source chain --node
+URL` bootstraps from `/v1/status` and `/v1/epochs/{e}`, and `EpochFollower`
+keeps advancing the beacon and roster as the chain opens later epochs
+(`miner/epoch_follower.py`). A miner with an engine fingerprint and positive
+quota is admitted when its availability epoch opens, with no file edit or relay
+restart; `tests/unit/test_epoch_follower.py` covers the no-`relay.json` start.
+The Compose `relay` service now sets `--roster-source chain`. The static document
+remains a curated fallback, as decided.
 
 #### A-03 (Medium) — "same terms" is not enforced
 
@@ -168,17 +179,21 @@ At high level most games are draws, so the rating can rank a strong drawing
 engine below a weaker decisive one. The "arena" cannot reflect the majority of
 play, and "strongest play rises" is not what the number measures.
 
-**Recommendation.** If the arena needs a real rating, commit draw results (see
-A-07) or publish an off-chain rating over relay transcripts. Otherwise label
-the current view "decisive-game rating" and do not present it as a chess rating.
+**Decision (11/30/26).** Keep the rating decisive-only. Label it a
+"decisive-game rating," remove or explicitly document the dead draw branch, and
+do not present it as a complete chess rating. Draws are not committed (A-07).
+
+**P2 update (11/30/26).** Done: `SettledGame` rejects draws, `scores` has no
+half-point branch, the API's `draws` counters are documented as always zero, and
+the explorer labels the record wins/losses.
 
 #### A-05 (Medium) — the miner incentive is unproven and early capital is concentrated
 
 The arithmetic in `ECONOMICS.md` is honest and unflattering at the margin:
 
-- mainnet bond 500 ZQWX (`config.py:745`); genesis grant 4,200 ZQWX
-  (`README.md:278`, `genesis/mainnet-premine.json`), so at most **8.4 bonds**
-  exist at height 0;
+- at audit time, mainnet bond 500 ZQWX (`config.py:745`) and genesis grant 4,200
+  ZQWX (`README.md:278`, `genesis/mainnet-premine.json`), so at most **8.4
+  bonds** existed at height 0;
 - `k = 3` over at most 5 games per epoch, so one or two wins pay nothing
   (`ECONOMICS.md:108-115`);
 - draws pay nothing (`ECONOMICS.md:165-170`);
@@ -202,6 +217,12 @@ centralizing bootstrap even though the allocation is public and fixed.
 whitepaper. Calibrate bond and subsidy on the 30-day testnet before claiming the
 incentive works; consider whether the first roster should be funded by a
 vesting/faucet-like path rather than one key.
+
+**P1 update (11/30/26).** The grant is now 6 bps (12,600 ZQWX) in three 2-bps
+tranches, so height 0 has at most **25.2** mainnet bonds rather than 8.4, and
+[`../design/BOOTSTRAP.md`](../design/BOOTSTRAP.md) publishes the bootstrap-roster
+program. The new-miner capital gate remains: a miner still needs 500 ZQWX plus
+fees, and the 30-day soak still has to show whether the incentive works.
 
 #### A-06 (Low) — three anti-collusion sentences overclaim
 
@@ -255,7 +276,7 @@ stronger sentences.
 
 ### 3.2 Misalignments
 
-#### A-07 (High) — draws are settled but never archived
+#### A-07 (High) — draws finish but never become proofs or archive records
 
 The goal says "every settled match." The protocol says the opposite for draws:
 
@@ -277,10 +298,9 @@ omits the best-played ones. A relay may keep draw transcripts in its own store,
 but that is an operator-held file, not the chain's permanent record; the winning
 proof is the only artifact the protocol makes portable.
 
-**Recommendation.** Either add a draw attestation (for example a `MatchResult`
-transaction carrying both signatures and the PGN, with no subsidy) or reword the
-goal to "a permanent inventory of decisive games" and publish a separate,
-mirrored transcript archive for draws.
+**Decision (11/30/26).** Draws are not proofs. Reword Goal 2 to "a permanent
+inventory of decisive games," keep any draw transcript off-chain and label it
+non-consensus, and do not rate it.
 
 #### A-08 (High) — "well-played" is not a protocol property
 
@@ -449,11 +469,11 @@ claim more than it provides.
 
 #### A-14 (Low) — "no operator holds the coins" versus the premine
 
-`genesis/mainnet-premine.json` allocates 2 basis points of ZQWX (4,200) to one
-address labelled `sccp-bootstrap`; `PROTOCOL.md:1551-1556` says the private key
-is not in the repository but does not name the holder; `README.md:278` repeats
-the grant. This is the only source of ZQWX at height 0 and therefore the only
-initial bond capital (8.4 bonds at 500 ZQWX).
+At audit time, `genesis/mainnet-premine.json` allocated 2 basis points of ZQWX
+(4,200) to one address labelled `sccp-bootstrap`; `PROTOCOL.md:1551-1556` said
+the private key was not in the repository but did not name the holder;
+`README.md:278` repeated the grant. That was the only source of ZQWX at height 0
+and therefore the only initial bond capital (8.4 bonds at 500 ZQWX).
 
 **Impact.** The grant is not a custodian of user funds, but it is an
 operator-held coin allocation. The goal's absolute wording ("No operator holds
@@ -463,6 +483,17 @@ the coins") is false at genesis, and the grant holder can seed the first roster.
 renunciation plan in the goal or the genesis docs; consider a public lockup or
 a published disbursement schedule. If the grant is intentionally centralized
 bootstrap capital, say so.
+
+**P1 update (11/30/26).** The grant is now **6 bps (12,600 ZQWX)** in three
+2-bps (4,200 ZQWX) tranches. The committed manifest entries are **template
+keys**, not final custody: they exist to rehearse the split and pin the total.
+The operator intends to recruit two more people, have all three custodians create
+their own mainnet wallets, and replace each address/public key in the manifest
+before launch. The handoff procedure, minimum bootstrap program, no-pre-sale rule
+and renunciation paths are in [`../design/BOOTSTRAP.md`](../design/BOOTSTRAP.md).
+Until the final keys replace the templates and a new genesis hash is published,
+this finding remains open. The improvement is a three-way allocation and a
+written handoff plan, not proof of three independent custodians today.
 
 #### A-15 (Info) — the non-custodial parts are genuinely aligned
 
@@ -543,6 +574,12 @@ it to a clearly labelled future-work section), add "no finality" to README §8
 and to the goal, and implement checkpoints/attestations before claiming
 long-term settlement security.
 
+**P3 update (11/30/26).** Implemented: `BlockHeader.finality`, checkpoint
+attestations with 2/3 bonded-weight finality, `State.finalized_height` in
+`state_root`, reorg refusal below the finalised checkpoint, `/v1/finality` and
+`/v1/status` reporting, and the distinct `slash_equivocation` transaction. The
+finding is closed in code; it remains open for an external audit to check.
+
 #### A-17 (High) — unaudited, no mainnet, and the security budget is uncalibrated
 
 - `README.md:121` lists "Audited" under **"What this is not"** and adds "Do not
@@ -569,12 +606,12 @@ external review and soak results before calling it safe to hold.
 
 #### A-18 (Medium) — premine and early concentration
 
-`genesis/mainnet-premine.json` puts 4,200 ZQWX in one key. At a 500 ZQWX bond,
-that is 8.4 bonds, or a roster of eight miners with almost nothing left for
-fees; the grant holder can also fund miners and choose who receives the first
-capital. `ECONOMICS.md:152-161` proposes keeping the 500 bond and requiring the
-30-day testnet to show a self-play return below the cost of capital before
-freezing it.
+At audit time, `genesis/mainnet-premine.json` put 4,200 ZQWX in one key. At a
+500 ZQWX bond, that was 8.4 bonds, or a roster of eight miners with almost
+nothing left for fees; the grant holder could also fund miners and choose who
+received the first capital. `ECONOMICS.md:152-161` proposes keeping the 500 bond
+and requiring the 30-day testnet to show a self-play return below the cost of
+capital before freezing it.
 
 **Impact.** The supply cap is honest (the premine is counted), but the launch
 distribution is concentrated: early issuance accrues to the grant holder and
@@ -584,6 +621,16 @@ issuer allocation, even though there is no ongoing issuer.
 **Recommendation.** Disclose the beneficiary and control; consider a vesting or
 renunciation plan; or broaden the genesis distribution. At minimum, do not use
 "no issuer" without the genesis-grant caveat.
+
+**P1 update (11/30/26).** The allocation is broadened to three 2-bps tranches
+(6 bps total) and the policy is in
+[`../design/BOOTSTRAP.md`](../design/BOOTSTRAP.md). At 500 ZQWX per bond, the
+grant now covers at most 25.2 bonds rather than 8.4, but it is still genesis
+capital held by an operator set. The manifest entries are templates, not final
+custody; they must be replaced by three custodians' public wallet data before
+genesis freeze. The template-key handoff and the policy-only disbursement plan
+remain findings until that replacement is published and the 30-day soak
+calibrates the bond.
 
 #### A-19 (Low) — the long-term security budget is not modelled
 
@@ -639,12 +686,12 @@ two contradictory statements a few screens apart.
 
 | Claim | Where | Reality | Fix |
 | --- | --- | --- | --- |
-| "Closed-source and open-source engines compete on the same terms" | `README.md:90-91` | Mainnet row says "pinned Stockfish builds" (`README.md:288`); `WHITEPAPER.md:732-733` says pinned Stockfish is a *target policy*, not enforced; `THREAT_MODEL.md:321-323` makes proprietary engines a non-goal | Pick one policy and remove the other statement |
+| "Closed-source and open-source engines compete on the same terms" | `README.md:90-91` | Mainnet row says "pinned Stockfish builds" (`README.md:288`); `WHITEPAPER.md:732-733` says pinned Stockfish is a *target policy*, not enforced; `THREAT_MODEL.md:321-323` makes proprietary engines a non-goal | Open arena is the decision: delete "pinned Stockfish builds" and keep the pin as optional hardening |
 | "Engine miner ... only hurts itself by cheating" | `README.md:130` | Self-play is the central attack (`README.md:203-227`); a self-play pair earns (`ECONOMICS.md:118-161`) | Replace with the honest summary at `README.md:224-227` |
 | "a successful collusion fraud proof slashes it" | `README.md:211` | The quality/challenge/panel layer was removed (`PROTOCOL.md:808-870`); there is no collusion or quality slash. `SLASH_EVIDENCE` covers clock witnesses (`chain/tx.py:424`, `:1604-1607`) and `apply_stall_slash` covers a proven stall | Delete or point to the two slashes that exist |
 | "Refusing to co-sign forfeits the match bond" | `README.md:216` | There is no match bond (`BONDS.md:14-22`); the registration bond is not slashed for liveness failures (`BONDS.md:24-29`) | Correct the sentence |
-| "Every settled match is a real ... game" | `README.md:95-96` | Draws never become `WinProof`s (`PROTOCOL.md:185`, `WHITEPAPER.md:624`); only decisive games are archived | Say "every decisive match" or add draw attestations |
-| "No operator holds the coins, the keys or the game record" | `README.md:99-100` | A single key holds the 4,200 ZQWX grant (`genesis/mainnet-premine.json`); the relay holds draw transcripts; the relay roster is operator-edited | Qualify the claim |
+| "Every settled match is a real ... game" | `README.md:95-96` | Draws never become `WinProof`s (`PROTOCOL.md:185`, `WHITEPAPER.md:624`); only decisive games are archived | Say "every decisive match"; do not add draw attestations |
+| "No operator holds the coins, the keys or the game record" | `README.md:99-100` | At audit time a single key held the 4,200 ZQWX grant (`genesis/mainnet-premine.json`); P1 split it into three template tranches and scheduled the custodian handoff; the relay holds draw transcripts and its roster was operator-edited | Qualify the claim and publish the three-custodian handoff |
 | "nodes_per_move is pinned ... expected work is identical" | `README.md:259` | `--nodes-per-move` and `--depth` override it (`cli/miner.py:214-221`); hardware is unobserved | Say "same rules, not same hardware" |
 | "Completely decentralized" | `README.md:99` | The shipped relay is a roster whitelist (`RUN_A_TESTNET_MINER.md:401-403`); the seed list is one publisher/one peer (`data/seeds.json`); the explorer is one origin | Say "decentralized validation, non-custodial settlement" |
 | Finality checkpoints and `slash_equivocation` exist | `BONDS.md:1-5`, `:50-84` | No header field, no finality tx, not wired (`IMPLEMENTATION_PLAN.md:138-147`); `WHITEPAPER.md:1980-1989` says there is none | Mark §3 as design, not implemented |
@@ -658,14 +705,15 @@ two contradictory statements a few screens apart.
 The fastest fix is to make the README say what the design documents already say.
 A version that keeps the ambition but stops overstating the present:
 
-- **Engine arena.** "An ongoing arena for chess engines. Any UCI engine can
-  register; the shipped relay currently admits a curated roster, mainnet's
-  target policy is pinned Stockfish builds, and engine fingerprints and search
-  limits are self-declared rather than verified. Winners that produce a block
-  are paid; draws pay nothing."
+- **Engine arena.** "An ongoing arena for chess engines. Any UCI engine is
+  eligible; Stockfish is the default reference engine, not an admission
+  requirement. Engine fingerprints and search limits are self-declared rather
+  than verified, and the shipped relay currently admits a curated roster.
+  Winners that produce a block are paid; draws pay nothing."
 - **Game archive.** "A permanent, public archive of decisive, legally verified
-  games. Draws are not committed to the chain, quality is not a consensus
-  property, and the archive is only as permanent as the chain's finality."
+  games. Draws are not proofs, are not committed to the chain, and do not affect
+  ratings; quality is not a consensus property, and the archive is only as
+  permanent as the chain's finality."
 - **Decentralization and custody.** "Non-custodial settlement with decentralized
   validation. User keys, the DEX and the HTLC bridge have no custodian. The
   current deployment still relies on operator-run relays, seed lists, an
@@ -700,9 +748,9 @@ It is worth being explicit about the parts that are not broken:
    `DEEPSEEK_AUDIT_11_29_26.md` are closed in this tree: gossip id rollback,
    `/v1/gossip` guard, bounded scrypt, and CSP/framing headers.
 
-The gaps are real, but they are concentrated in policy, one missing artifact
-type (draws), one missing consensus feature (finality), and the audit/mainnet
-process. They are not evidence that the core design is unsound.
+The gaps are real, but they are concentrated in policy, the deliberate exclusion
+of draws from consensus, one missing consensus feature (finality), and the
+audit/mainnet process. They are not evidence that the core design is unsound.
 
 ---
 
@@ -711,8 +759,8 @@ process. They are not evidence that the core design is unsound.
 | Priority | Work | Why |
 | --- | --- | --- |
 | 1 | Fix the README and `BONDS.md` claims listed in §6 | A reader should not learn the real limits by finding two contradictory documents. This is a one-commit fix and removes most of the misalignment. |
-| 2 | Decide the engine policy and relay admission | Goal 1 cannot be stated honestly until "open to everyone" and "pinned Stockfish builds" are reconciled, and the relay's roster is either permissionless or described as curated. |
-| 3 | Record draws, or reword goal 2 | This is the one missing artifact type. A draw attestation carrying both signatures and the PGN would make the corpus match the goal; otherwise say "decisive games." |
+| 2 | Record the open-arena policy and open relay admission | Goal 1 cannot be stated honestly until "any UCI engine" and "pinned Stockfish builds" are reconciled, and the public relay's roster is permissionless. |
+| 3 | Confirm wins-only and reword Goal 2 | Draws cannot become proofs; the code already builds only `WinProof` from decisive games. Say "decisive games" and remove "every settled match" language. |
 | 4 | Implement finality/checkpoints | This is the one missing consensus feature. Until then, "permanent" and "secure to hold" are economic claims, and `BONDS.md` §3 is wrong. |
 | 5 | Require witness independence or document the quorum | A 3-key quorum held by one operator is not a decentralized clock; a forged flag can cost an honest miner 10% of its bond. |
 | 6 | External audit, 30-day soak, parameter freeze, launch decision | These are already the gates in `IMPLEMENTATION_PLAN.md` 2.4; do not call the asset secure before they close. |
@@ -759,19 +807,30 @@ cd /Users/nate/Code/somecryptochessproject
 documents. The four goals are the strongest claims in the repository: they are
 written as present-tense guarantees, while the whitepaper, threat model and
 economics page describe a research system with known limits. Align the goals
-with those documents first; then decide whether to build the two missing pieces
-that matter most — draw attestations and finality — or to narrow the goals to
-what the chain already does.
+with those documents first. The decisions recorded in §11 are an open arena and
+wins-only settlement; finality remains the consensus feature to build or to
+narrow the goals around.
 
 ---
 
 ## 11. Action plan to close the gaps
 
-This is the implementation counterpart to §9. It is a proposal added after the
-sign-off; it does not change the findings above. The sequence is deliberate:
-make the public claims true first, decide the engine policy second, then build
-the two missing artifacts — draw attestations and finality. Decentralization
-and audit work run in parallel.
+This is the implementation counterpart to §9. It records the decisions taken
+after the sign-off; the evidence above is unchanged, and the decisions below
+resolve the open recommendations. The sequence is deliberate: make the public
+claims true first, record the engine and draw policies second, then build the
+one missing consensus feature — finality. Decentralization and audit work run
+in parallel.
+
+**Recorded decisions (11/30/26).**
+
+1. **P1 is an open arena.** Any UCI engine can play. Stockfish is the default
+   reference engine, not an admission requirement; `--require-pinned-engine` is
+   optional hardening for an operator who deliberately runs a curated venue, not
+   the public default.
+2. **P2 is wins-only.** Draws cannot become proofs. Only decisive games are
+   settled, archived as consensus artifacts, or counted by the rating. A draw
+   may exist as a relay/UI transcript, but it is not a proof.
 
 **Guiding rule.** Every goal property is either shipped and tested, explicitly
 partial, or design-only. No goal may use an absolute word ("completely",
@@ -782,20 +841,26 @@ partial, or design-only. No goal may use an absolute word ("completely",
 | Priority | Work | Goals | Rough effort | Exit criterion |
 | --- | --- | --- | --- | --- |
 | P0 | Truth repair: goals, README, `BONDS.md` §3, status board | 1-4 | days | No contradictory public claims |
-| P1 | Engine policy and permissionless relay admission | 1 | 1-2 weeks | New miner joins without operator action |
-| P2 | Draw attestations and draw-inclusive ratings | 1, 2 | 2-4 weeks | Draws are archived and rated |
+| P1 | Open-arena policy and permissionless relay admission | 1 | 1-2 weeks | Any UCI engine eligible; new miner joins without operator action |
+| P2 | Wins-only settlement | 1, 2 | 1 week | Only wins are proofs, archived, and rated; draws are explicitly non-proof |
 | P3 | Finality/checkpoints | 2, 4 | 4-8 weeks | A finalized block cannot be reorged |
 | P4 | Decentralization hardening | 3 | parallel, 4-8 weeks | Measured independent relays, seeds, witnesses, mirrors |
 | P5 | Audit, soak, freeze, launch decision | 4 | 6-12 weeks, gated | Audit closed, soak measured, params frozen |
 
 ### 11.1 P0 — Truth repair (this week, docs only)
 
+**Status (11/30/26): complete.** The four goals were rewritten in `README.md`
+with the testnet banner and a capability matrix; `BONDS.md` §3 and the README
+security model now say finality is design-only; and the README engine, witness,
+self-play, draw, rating and hardware claims were corrected. Findings above quote
+the pre-P0 text at commit `1f072e3` and remain as the record of what changed.
+
 This is the highest-return work. It does not make the protocol stronger, but it
 removes most of the misalignment immediately.
 
 | Action | Done when |
 | --- | --- |
-| Rewrite the four goals using the qualified wording in §7 | The README goals no longer claim "completely decentralized", "every settled match", "well-played", or "secure asset" without qualification |
+| Rewrite the four goals using §7 and the decisions above | The README goals no longer claim "completely decentralized", "every settled match", "well-played", or "secure asset" without qualification; Goal 2 says decisive games and draws are not proofs |
 | Mark `BONDS.md` §3 as **design, not implemented** | No present-tense claim that checkpoints, `slash_equivocation` or a finalized height exist; the README says "no finality gadget" |
 | Fix the contradictions in §6 | One engine policy; no "only hurts itself", "collusion fraud proof", "match bond", "identical expected work", "no operator holds the coins", or "not a chess rating system" overclaims |
 | Add a status banner | "Testnet only. Unaudited. No mainnet. Test coins are worthless." appears near the goals |
@@ -804,79 +869,108 @@ removes most of the misalignment immediately.
 **Acceptance.** A reader cannot find two contradictory statements about the
 same property. `pytest tests/unit/test_docs_addresses.py` stays green.
 
-### 11.2 P1 — Decide the engine policy and open the venue (1-2 weeks)
+### 11.2 P1 — Open arena and open relay admission (1-2 weeks)
 
-**1. Write one engine-policy decision record.** Choose one:
+**Status (11/30/26): complete.** The policy table allows any UCI engine with
+Stockfish as the default reference engine; the relay has a `roster_source =
+"chain"` mode that builds `RosterEntry` objects from `/v1/epochs/{e}` and follows
+later epochs; the no-`relay.json` admission test is
+`tests/unit/test_epoch_follower.py::test_a_chain_roster_admits_a_miner_without_a_relay_json_file`;
+and [`../design/BOOTSTRAP.md`](../design/BOOTSTRAP.md) publishes the 6-bps
+three-tranche genesis custody/disbursement/faucet plan. The manifest currently
+holds template keys; replacing them with three custodians' public wallet data is
+a pre-launch gate, not an open P1 code item. The remaining operational gap is
+that a new miner still needs bond capital and two epochs of availability before
+its first match.
 
-- **Open arena:** any UCI engine; the fingerprint is self-declared; delete
-  "pinned Stockfish builds" from the mainnet row; keep
-  `--require-pinned-engine` as optional hardening.
-- **Curated arena:** only pinned Stockfish 18/19; reject unknown fingerprints
-  at the relay; add the fingerprint to the certificate; change the goal to
-  "open-source engines."
+**Decision: open arena.** Any UCI engine can play. Stockfish is the default
+reference engine, not an admission requirement, and the engine fingerprint is a
+self-declared label, not a proof of identity.
 
-Today the goal, mainnet table and threat model say three different things. One
-policy must win, and it must appear in the README, `WHITEPAPER.md`,
-`THREAT_MODEL.md` and the relay guide.
+1. **Remove the pinned-policy contradiction.** Delete "pinned Stockfish builds"
+   from the policy table (`README.md:288`) and any text that says a non-pinned
+   engine is excluded. State: "any UCI engine; Stockfish is the default
+   reference engine. `--require-pinned-engine` is optional hardening for a
+   deliberately curated venue, not the public default."
+2. **Make relay admission permissionless.** The clean implementation is already
+   close: `GET /v1/epochs/{e}` returns `roster`, `availability` and `quotas`
+   (`node/models.py:227`, `node/service.py:986`). Add a
+   `roster_source = "chain"` mode to the relay that polls that route and builds
+   `RosterEntry` objects from chain registrations and availability commitments.
+   Keep `relay.json` as a static/curated fallback, but do not use it for the
+   public relay.
+3. **Replace "same terms."** Say "same rules, not same hardware." The protocol
+   cannot observe engine identity, search limit or hardware. The fingerprint is
+   a label, not a proof.
+4. **Publish the bootstrap plan.** Done: the grant is 6 bps in three 2-bps
+   tranches and [`../design/BOOTSTRAP.md`](../design/BOOTSTRAP.md) discloses the
+   template-key handoff, the minimum bootstrap-roster program, the no-pre-sale
+   rule and the renunciation paths. For testnet, the existing faucet is the bond
+   source; a persistent public quota remains future work. Calibrate the bond and
+   subsidy only after the 30-day soak. The final three custodian keys, manifest,
+   genesis hash and pin are a pre-launch gate.
 
-**2. Make relay admission permissionless, or call it curated.** The clean
-implementation is already close: `GET /v1/epochs/{e}` returns `roster`,
-`availability` and `quotas` (`node/models.py:227`, `node/service.py:986`). Add a
-`roster_source = "chain"` mode to the relay that polls that route and builds
-`RosterEntry` objects from chain registrations and availability commitments.
-Keep `relay.json` as a static/curated fallback.
+**Acceptance.** The policy table says "any UCI engine"; no document says pinned
+Stockfish is required; a new miner joins without operator action; the goal no
+longer promises hardware or engine equality.
 
-Done when a new miner can register, submit availability, and be matched without
-an operator hand-editing `relay.json` and restarting the relay. Add a test for
-that flow.
+### 11.3 P2 — Wins-only settlement (1 week)
 
-**3. Stop claiming "same terms."** Change it to "same rules, not same hardware."
-The protocol cannot observe engine identity, search limit or hardware. If the
-arena stays open, say the fingerprint is a label, not a proof.
+**Decision: only wins are proofs.** A draw cannot become a `WinProof`, a block
+body entry, an archive record, or a rating result. The code already enforces
+most of this: `build_win_proof` calls `validate_pgn(..., require_win=True)`
+(`protocol/transcript.py:644-657`), and the rating walks `WinProof` objects on
+the adopted chain (`ratings.py:161-177`). The work is to make the policy
+explicit, tested, and consistent.
 
-**4. Publish the bootstrap plan.** Disclose who controls the 4,200 ZQWX genesis
-grant, and publish a vesting, disbursement or renunciation plan. For testnet,
-provide a bond faucet or a public bootstrap-roster program so a new miner is not
-blocked by 500 ZQWX of initial capital. Calibrate the bond and subsidy only
-after the 30-day soak.
+**Status (11/30/26): complete.** `SettledGame` now rejects a non-decisive result
+and has no draw score branch; `RatingPoint.draws`/`MinerRating.draws` remain in
+the API shape but are documented as always zero; `/v1/games` carries
+`wins_only: true`; the games list, PGN exporter and rating views say "decisive";
+and `tests/unit/test_chain_mempool.py` proves a fully signed drawn PGN is refused
+by mempool admission.
 
-**Acceptance.** One engine policy in every document; a new miner joins without
-operator action; the goal no longer promises hardware or engine equality.
+**Protocol and docs:**
 
-### 11.3 P2 — Draw attestations (2-4 weeks)
-
-This is the one missing artifact type, and it fixes both Goal 2 and the Goal 1
-rating.
-
-**Protocol work:**
-
-- Add a `DrawProof` or a `MATCH_RESULT` transaction carrying both seat
-  signatures, the PGN, the match certificate and `1/2-1/2`.
-- Validate it in consensus: legal draw replay, both signatures, correct
-  match/certificate, no winner, and no double settlement against a `WinProof`.
-- Include it in the block body and archive. It pays no coinbase subsidy.
-- Make it fee-funded or relay-batched, with a per-block/per-epoch limit;
-  otherwise nobody has an incentive to include it.
-- Bump the protocol version and update `PROTOCOL.md`, `WHITEPAPER.md` and
-  `UPGRADE.md`.
+- Keep `WinProof` as the only settlement artifact. Do not add a `DrawProof` or
+  accept `1/2-1/2` inside `WinProof`.
+- Keep the existing `require_win` tests and add an end-to-end test that a signed
+  drawn PGN cannot enter the mempool or a block
+  (`tests/unit/test_pgn_valid.py:93-106`).
+- Reword Goal 2 to "a permanent, public archive of decisive, legally verified
+  games." Say draws are not proofs, are not committed to the chain, and do not
+  affect ratings.
+- Remove any "every settled match" wording that implies draws are settled. A
+  relay/UI draw transcript, if kept, must be labelled non-consensus and must
+  never be presented as a proof.
 
 **Ratings and UI:**
 
-- Extend `ratings.settled_games` (`ratings.py:161`) to include draw attestations.
-  `SettledGame.scores` already has an unreachable draw branch; make it reachable.
-- Add draw games to `/v1/games`, the PGN export and the explorer.
+- Keep ratings decisive-only. Either remove the unreachable draw branch in
+  `SettledGame.scores` and its unit test (`ratings.py:153-158`,
+  `tests/unit/test_ratings.py:159-172`), or mark it explicitly dead; do not count
+  draws.
+- Make `/v1/games`, the PGN export and the explorer say "wins only" and avoid
+  implying a complete draw record.
 
-**Interim option if a consensus change is too large for this pass:** have the
-relay publish signed draw transcripts to a mirrored archive and compute an
-explicitly **off-chain** draw-inclusive rating. That improves the corpus and the
-rating immediately, but it does not make draws part of the chain's permanent
-record.
-
-**Acceptance.** A drawn game produces a consensus-valid artifact, is replayable
-by anyone, appears in the archive, moves both players' ratings by 0.5, and pays
-no subsidy. Invalid or duplicated draws are rejected.
+**Acceptance.** No draw can become a proof, block body entry, archive record, or
+rating result. Goal 2 says "decisive games." A drawn game is visibly outside
+consensus.
 
 ### 11.4 P3 — Finality/checkpoints (4-8 weeks)
+
+**Status (11/30/26): complete in-tree.** The build order below was followed:
+signatures and `/v1/finality` existed before `BlockHeader.finality`; the engine
+miner signs a checkpoint once per node-provided height/hash; the node's builder
+includes the collected set; `connect_block` receives the resolved checkpoint;
+`State.finalized_height`/`finalized_hash` are in `state_root`; `Chain` refuses a
+conflicting heavier branch below finality; `/v1/status` reports the height and
+lag; `slash_equivocation` burns a contradictory signer. Regression coverage is
+`tests/unit/test_chain_finality.py` (partial-set non-finality, 2/3 finality,
+non-roster rejection, restarted state round-trip, heavier conflicting fork
+refusal, node collection, equivocation slash). This is code-complete, not an
+audit or a mainnet claim: no external review has checked it and no mainnet has
+run it.
 
 Implement the design in `BONDS.md` §3, but in the order
 `IMPLEMENTATION_PLAN.md:138-149` requires:
@@ -942,14 +1036,14 @@ Do this after P2/P3 so the soak measures the real protocol.
 - **External audit:** consensus, hybrid cryptography, wallet/key handling,
   proof/clock lifecycle, the bridge contract, and the web/deploy path.
 - **30-day soak:** measure self-play return, reward variance, time-to-first-win,
-  draw rate, archive/snapshot growth, finality/reorg behavior, witness coverage
-  and relay admission latency.
+  draw rate (informational only), archive/snapshot growth, finality/reorg
+  behavior, witness coverage and relay admission latency.
 - **Freeze parameters and genesis:** publish the reviewed parameter set, genesis
   document and genesis hash from a clean checkout.
 - **Premine:** publish beneficiary/control and vesting or renunciation; consider
   broadening the genesis distribution.
 - **Economics:** model the post-cap security budget, minimum viable roster, fee
-  market and draw incentives.
+  market and the effect of unpaid draws.
 - **Capacity:** benchmark disk and snapshot growth at corpus scale; publish a
   retention/archival policy.
 - **Launch decision:** an explicit go/no-go covering audit, soak, legal/licensing
@@ -963,10 +1057,10 @@ record signed.
 
 1. **This week:** P0. Rewrite the goals, mark `BONDS.md` §3 design-only, fix the
    README contradictions.
-2. **Next two weeks:** P1. Pick open vs curated, and make the relay roster
-   chain-backed.
-3. **Then:** P2 draw attestations, because they close the largest Goal 2 gap and
-   make the Goal 1 rating meaningful.
+2. **Next two weeks:** P1. Record the open-arena policy and make the relay
+   roster chain-backed.
+3. **Then:** P2. Confirm wins-only, reject draw proofs, and reword Goal 2 to
+   "decisive games."
 
 P3 finality follows, then P4 and P5. P4's quick wins (a second seed publisher, an
 explorer mirror, independent witness hosts) can start immediately.
@@ -974,7 +1068,10 @@ explorer mirror, independent witness hosts) can start immediately.
 ### 11.8 What not to do
 
 - Do not add a finality header field before the signer and collection loop exist.
-- Do not add draw attestations without replay, double-settle and fee/spam rules.
+- Do not add a draw proof or count a draw in ratings; only wins are settlement
+  artifacts.
+- Do not require pinned Stockfish on the public relay; it is a default, not an
+  admission rule.
 - Do not claim "completely decentralized" or "well-played" as consensus
   properties.
 - Do not change bond or subsidy values before the 30-day soak; the current
@@ -988,6 +1085,7 @@ explorer mirror, independent witness hosts) can start immediately.
   planned.
 - Every absolute claim links to a test or a code path that enforces it.
 - The README, whitepaper, threat model, economics page, `BONDS.md` and relay
-  guide agree on engine policy, draw handling, finality and decentralization.
+  guide agree on open-arena policy, wins-only settlement, finality and
+  decentralization.
 - `make check` is green, and this audit's High findings are either closed or
   explicitly accepted with a dated decision.

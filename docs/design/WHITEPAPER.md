@@ -2,7 +2,7 @@
 
 ## Chess as proof of work
 
-**Whitepaper for protocol v1 · reference implementation 0.51.1 · November 2026**
+**Whitepaper for protocol v1 · reference implementation 0.52.0 · November 2026**
 
 > **Scope.** This document explains how the current reference implementation
 > works end to end: identity, chess proofs, matchmaking, the ledger, consensus,
@@ -243,7 +243,7 @@ There are three parameter sets:
 | Network | Purpose | Address prefix | Genesis |
 | --- | --- | --- | --- |
 | `testnet` | Public, valueless integration network | `sccpt1...` | Pinned testnet genesis with a faucet allocation, a seeded ZQWX/C960 pool and a completed SCCP HTLC |
-| `mainnet` | Reserved production parameters | `sccp1...` | Pinned mainnet genesis with a 2-basis-point (4,200 ZQWX) bootstrap grant |
+| `mainnet` | Reserved production parameters | `sccp1...` | Pinned mainnet genesis with 6 basis points of ZQWX (12,600) in three 4,200 ZQWX bootstrap tranches |
 | `devnet` | Deterministic in-process tests and demos | `sccpt1...` | Pinned deterministic genesis with a faucet allocation |
 
 The network id is inside transaction hashes, game hashes, certificates,
@@ -1272,7 +1272,8 @@ block chain.
 | `reveal` | Reveal the availability nonce |
 | `timeout_claim` | Open a bonded claim that an opponent flagged |
 | `timeout_dispute` | Answer a claim with a later signed move |
-| `slash_evidence` | Prove witness equivocation |
+| `slash_evidence` | Prove clock-witness equivocation |
+| `slash_equivocation` | Prove a finality signer attested two checkpoint hashes at one height |
 | `create_pool` | Create a DEX pair and make its first deposit |
 | `add_liquidity` | Deposit both sides of a pool and mint LP shares |
 | `remove_liquidity` | Burn LP shares and withdraw both sides pro rata |
@@ -1667,13 +1668,17 @@ root. It is loaded from a pinned document; its hash must equal
 `params.genesis_hash`. A network with no pinned hash still parses the document,
 but production callers are expected to pin it.
 
-The genesis state contains the initial allocations. Mainnet allocates 2 basis
-points of the ZQWX cap — 4,200 ZQWX — as a bootstrap grant and no custom-token
-supply; its public address is in `genesis/mainnet-premine.json`. The launch plan
-is standard-chess mining first, and the grant is sized for the initial k=3 roster;
-C960 is a genesis-registered custom token but remains mined-only. Testnet and
-devnet include a faucet allocation under a
-published deterministic key, and testnet also seeds a ZQWX/C960 pool
+The genesis state contains the initial allocations. Mainnet allocates 6 basis
+points of the ZQWX cap — 12,600 ZQWX in three 2-basis-point (4,200 ZQWX)
+tranches — as bootstrap capital and no custom-token supply; the public addresses
+are in `genesis/mainnet-premine.json`. The launch plan is standard-chess mining
+first, each tranche is sized for one initial k=3 roster, and C960 is a
+genesis-registered custom token but remains mined-only. The manifest entries are
+currently template keys; each of three custodians will create a wallet and
+supply only public data before launch, when the addresses, document and pinned
+hash are replaced. The handoff and disbursement/renunciation policy are in
+[`BOOTSTRAP.md`](BOOTSTRAP.md). Testnet and devnet include a faucet allocation
+under a published deterministic key, and testnet also seeds a ZQWX/C960 pool
 and a completed ZQWX bridge HTLC. Mainnet has no faucet. Every later block must
 descend from the genesis block; a document with a different genesis hash is a
 different chain.
@@ -1707,13 +1712,15 @@ contract (snapshotted in `tests/fixtures/openapi.json`):
 
 | Route | Purpose |
 | --- | --- |
-| `GET /v1/status` | Network, height, tip, sync, mempool, minted and burned totals and the epoch's witness count |
+| `GET /v1/status` | Network, height, tip, sync, mempool, minted and burned totals, the epoch's witness count and the finalised height/lag |
 | `GET /v1/params` | Effective network parameters, including each variant and its asset |
 | `GET /v1/blocks` | Newest blocks first, paged, with proof counts per variant |
 | `GET /v1/blocks/bodies` | Whole blocks, newest first and paged, for pull-sync |
 | `GET /v1/blocks/{reference}` | A validated block |
 | `POST /v1/blocks` | Submit a block; 202 when the parent is unknown |
 | `GET /v1/difficulty` | Current and next difficulty, with retarget history |
+| `GET /v1/finality` | Finalised checkpoint and the attestation set still collecting weight |
+| `POST /v1/finality/attestations` | Submit one seat's epoch-boundary checkpoint signature |
 | `GET /v1/accounts/{address}` | Native and per-asset balances, bond, nonce and registration |
 | `GET /v1/mempool` | Pending transaction and proof ids |
 | `GET /v1/policy` | This node's mempool bounds, fee floor and per-client write limits (policy, not consensus) |
@@ -1888,13 +1895,16 @@ A block's cost has three parts:
 
 The reward is the block subsidy plus fees. On mainnet the subsidy starts at 50
 coins and halves every 210,000 blocks, with a 21,000,000-coin cap. Genesis
-allocates 2 basis points of that cap (4,200 ZQWX) as a bootstrap grant and no
-custom-token supply, so every C960 in existence is mined. The grant covers the initial
-standard-chess k=3 roster (2,150 ZQWX) and leaves 2,050 for fees, top-ups and
-additional miners; it is not sized for full target throughput, so the roster is
-expected to grow from mined subsidies. The private key is not in the repository
-and the on-chain grant is auditable in `genesis/mainnet-premine.json`. Testnet
-and devnet rewards are valueless.
+allocates 6 basis points of that cap (12,600 ZQWX) as three 4,200 ZQWX bootstrap
+tranches and no custom-token supply, so every C960 in existence is mined. Each
+tranche covers one initial standard-chess k=3 roster (2,150 ZQWX) and leaves
+2,050 for fees, top-ups and additional miners; the combined grant is not sized
+for full target throughput, so the roster is expected to grow from mined
+subsidies. The private keys are not in the repository; the manifest currently
+carries template addresses and hybrid public keys, and three custodians will
+replace them with their own public wallet data before launch. The custody and
+disbursement plan is in [`BOOTSTRAP.md`](BOOTSTRAP.md). Testnet and devnet rewards
+are valueless.
 
 A stall is the one loss a seat can choose instead of playing on, so it has its
 own price: finalising a `time_forfeit` claim charges the flagged seat 10% of the
@@ -1967,7 +1977,7 @@ claim otherwise.
 | Forge availability | Commit/reveal with chain-stored commitment; reveal window | Withholding still biases the entry set on a network without drand (devnet) |
 | Relay lies about a flag | Witness-signed receipts, quorum, bonds, slashing | A corrupted witness quorum can lie |
 | Miner withholds a proof | Claim window; proof remains valid until expiry | Lost opportunity, not a safety break |
-| Long-range fork | Cumulative work; no finality gadget | A heavier history wins, even if old |
+| Long-range fork | A 2/3 bonded-weight epoch-boundary checkpoint is final and a conflicting branch is refused; equivocation burns the signer's bond | Below finality the tip is cumulative-work only, and a checkpoint needs a live roster quorum |
 | Eclipse a node | A node names peers from several operators (`--peer`/`--peer-file`), warns when it has fewer than two, prefers a diversity heuristic for pairing, and caps untrusted table entries per host and subnet; seed discovery is opt-in and pinned to vetted addresses | Still no DHT and no automatic diversity enforcement in the table beyond the caps; an operator with one seed inherits that seed's liveness |
 | DoS the HTTP API | Validation before storage, size caps, peer bans | No auth, rate limiting or TLS |
 | Stolen wallet key | Passphrase-encrypted keyfile | Key compromise is identity compromise |
@@ -1979,12 +1989,18 @@ claim otherwise.
 
 ### 16.5 Finality
 
-There is no finality gadget. A block is "confirmed" only in the economic sense
-that a heavier competing branch is expensive to build. A deep reorg is possible
-in principle if an attacker can produce more cumulative work. The `reorg_depth`
-parameter is reserved and not currently enforced. Applications should wait for a
-confirmation depth appropriate to the value at risk and should not treat a
-testnet confirmation as final.
+Cumulative work chooses between branches, but an epoch-boundary block can become
+final by attestation. A roster seat signs
+`H("sccp/v1/checkpoint", {network, height, block_hash})` for the block at an
+epoch end, where `block_hash` excludes the header's finality set. The
+attestations ride in a later block header; when the set reaches 2/3 of the
+eligible bonded weight, `State.finalized_height` advances and a node refuses to
+adopt a heavier branch whose block at that height is different. Below the
+finalised checkpoint a deep reorg is still possible in principle if an attacker
+can produce more cumulative work, and a checkpoint with insufficient live bond
+weight simply lags. `slash_equivocation` burns the whole bonded balance of a
+seat that signs two different hashes for one height. `reorg_depth` remains a
+separate confirmation-depth policy; finality does not depend on it.
 
 ### 16.6 Privacy and anonymity
 
@@ -2061,6 +2077,7 @@ strong chess. Do not describe a proof as "proof of honest play".
 | Constant-product DEX: pools, LP shares, swaps, reserves committed in `state_root` | Implemented |
 | ETH↔ZQWX bridge: consensus HTLCs, `EthHtlc` contract and Foundry tests, off-consensus order book, CLI and web flows | Implemented; the deployed ETH contract is operator configuration |
 | Browser wallet: hybrid ledger signing, certificates, bridge orders and takes | Implemented |
+| Finality: 2/3 bonded-weight epoch-boundary checkpoints, reorg refusal and `slash_equivocation` | Implemented; unaudited and not yet exercised on mainnet |
 | GHCR image build and SSH testnet deploy workflow | Implemented |
 
 ### 17.2 Planned or incomplete
@@ -2076,7 +2093,6 @@ strong chess. Do not describe a proof as "proof of honest play".
 | Light client / SPV proofs | Not implemented |
 | P2P encryption, discovery, NAT traversal | Not implemented |
 | Mainnet launch and audit | Not done |
-| Finality gadget | Not planned for v1 |
 
 ### 17.3 Next work
 
@@ -2195,8 +2211,10 @@ sccp --data-dir ./data faucet send --network testnet \
 
 The faucet is a local command that submits a transfer from the published
 deterministic genesis key. It is not a public service and it does not exist on
-mainnet. Mainnet parameters have no faucet; their 2-bps genesis premine is
-described in [section 14.8](#148-genesis) and `genesis/mainnet-premine.json`.
+mainnet. Mainnet parameters have no faucet; the 6-bps, three-tranche genesis
+allocation and bootstrap policy are described in
+[`BOOTSTRAP.md`](BOOTSTRAP.md),
+[section 14.8](#148-genesis) and `genesis/mainnet-premine.json`.
 
 ### 18.5 Register and commit availability
 
@@ -2224,12 +2242,19 @@ beacon. The registration bond must be funded from spendable balance.
 ```bash
 sccp matchmaker run --config relay.json --store ./relay-state.json \
     --witness-key relay.key --round-seconds 900
+
+# The public relay takes its roster from the chain instead of a file.
+sccp matchmaker run --roster-source chain --node http://127.0.0.1:8645 \
+    --store ./relay-state.json --witness-key relay.key --round-seconds 900
 ```
 
 `relay.json` supplies the network, beacon/epoch, roster, engine fingerprints and
-match configuration. `--store` persists sessions and receipts across restarts.
-`--witness-key` makes the relay sign clock receipts. `--round-seconds`
-optionally opens the next round on an interval.
+match configuration. With `--roster-source chain` the node's
+`GET /v1/epochs/{e}` supplies the beacon and roster, and a miner that registers
+and covers an epoch with availability is admitted in that epoch without an
+operator edit; `relay.json` becomes optional policy. `--store` persists sessions
+and receipts across restarts. `--witness-key` makes the relay sign clock
+receipts. `--round-seconds` optionally opens the next round on an interval.
 
 The relay is not a trusted matchmaker. It can refuse service, but it cannot
 change a proof's pairing, colour, opening or result without producing something

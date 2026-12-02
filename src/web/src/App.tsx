@@ -16,7 +16,7 @@ import { NoticeProvider } from "./components/Notices";
 import { ThemeToggle } from "./components/ThemeToggle";
 import { WalletSessionProvider } from "./components/WalletSession";
 import { WalletStatusBar } from "./components/WalletStatusBar";
-import { shortHash } from "./lib/format";
+import { formatInteger, shortHash } from "./lib/format";
 import { SITE_TITLES, siteHash, type Site } from "./lib/site";
 import { NodeProvider, useNode } from "./node";
 import { activeSection, navigate, useRoute, type Route } from "./router";
@@ -206,6 +206,12 @@ function Shell(): ReactNode {
               {status.data.network} · tip {shortHash(status.data.tip_hash)} · {status.data.peers}{" "}
               {status.data.peers === 1 ? "peer" : "peers"} · mempool {status.data.mempool.transactions} tx,{" "}
               {status.data.mempool.proofs} {status.data.mempool.proofs === 1 ? "proof" : "proofs"}
+              {status.data.finalized_height !== undefined && (
+                <>
+                  {" "}· final #{formatInteger(status.data.finalized_height)} (lag{" "}
+                  {formatInteger(status.data.finality_lag ?? 0)})
+                </>
+              )}
             </Text>
           </View>
         )}

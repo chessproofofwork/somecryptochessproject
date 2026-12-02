@@ -577,7 +577,10 @@ liveness choice, not evidence. Restart-safe state is a JSON document
 replay their SAN list on load and live clocks are re-based as described above.
 
 `sccp matchmaker run --config relay.json [--witness-key relay.key]
-[--round-seconds 900] [--sweep-seconds 1] [--allow-unwitnessed-rounds]` reads:
+[--round-seconds 900] [--sweep-seconds 1] [--allow-unwitnessed-rounds]` reads a
+static config. With `--roster-source chain --node URL`, `--config` is optional:
+the relay starts from that node's current `GET /v1/epochs/{e}` and follows later
+epochs, so the static document below is only a curated fallback.
 
 ```json
 {"network": "testnet",
@@ -945,6 +948,7 @@ the one scheme, not a second way to spend.
 | `timeout_claim` | `match_id`, `certificate`, `last_move`, `clock_evidence`, `bond`, `public_key`\* | opens a bonded claim (10.4) |
 | `timeout_dispute` | `claim_id`, `move`, `move_signature`, `clock_evidence`, `public_key`\* | the accused answers with a later signed move (10.4) |
 | `slash_evidence` | `evidence`, `proof_id`, `public_key`\* | burns an equivocating clock witness (10.4); `proof_id` is refused here |
+| `slash_equivocation` | `first`, `second`, `public_key`\* | burns the whole bonded balance of a miner that signed two different checkpoint hashes at one height (12.6); both signatures are checked against the accused's registered key |
 | `create_pool` | `asset_a`?, `amount_a`, `asset_b`?, `amount_b`, `public_key`\* | creates the ordered pair's first pool; both sides positive; the omitted asset key means native ZQWX; shares are `isqrt(amount_a * amount_b)` |
 | `add_liquidity` | `pool_id`, `amount_a`, `amount_b`, `public_key`\* | deposits both sides; mints `min(amount_a * shares / reserve_a, amount_b * shares / reserve_b)` shares |
 | `remove_liquidity` | `pool_id`, `shares`, `public_key`\* | burns the sender's shares and pays both reserves pro rata; a full redemption deletes the pool |
@@ -1339,6 +1343,7 @@ sorted list of win proofs. The header commits, in wire order, to:
 | `epoch` | `height // epoch_length` |
 | `beacon_hash` | the epoch's `B_e` (0 before the first matchable epoch) |
 | `drand_round`, `drand_signature` | present only on the block that opens an epoch with a beacon on a drand network: the derived round and its 48-byte signature (section 6) |
+| `finality` | optional `FinalitySet` for an earlier epoch-boundary checkpoint; omitted from the preimage when absent (section 12.6) |
 | `wins_required`, `seal_bits` | exactly the values the retarget schedule yields |
 | `seal_nonce` | the value the miner ground for the seal |
 | `miner` | the coinbase payee and the required winner of every proof |
@@ -1443,9 +1448,11 @@ The heaviest chain wins, ties broken by the numerically lower block hash. A newl
 stored block that is heavier than the current tip triggers a reorg: the fork
 point is the highest common ancestor, blocks above it leave the main chain and
 the candidate branch is adopted, and the orphaned transactions and proofs are
-returned to the mempool. Storage keeps canonical block JSON, the adopted tip and
-periodic snapshots, and replays from the last snapshot on restart instead of
-trusting it.
+returned to the mempool. The one exception is finality: if the candidate branch's
+block at `state.finalized_height` is not the finalised checkpoint, the block is
+stored but not adopted (section 12.6). Storage keeps canonical block JSON, the
+adopted tip and periodic snapshots, and replays from the last snapshot on restart
+instead of trusting it.
 
 ### 12.5 Size budgets
 
@@ -1483,6 +1490,70 @@ block-size change.
 A `move_evidence` bundle is smaller still: 400 plies of `{ply, seat, san}` are
 about 36 KiB, plus one 3.4 KiB checkpoint signature per quorum member.
 
+### 12.6 Finality checkpoints
+
+Finality is an attestation over an **earlier** epoch-boundary header, carried by
+a **later** header. A checkpoint block is a block at
+`epoch_end_height(e, params)`. A roster miner signs
+
+```text
+checkpoint_payload = {network, height, block_hash}
+block_hash         = checkpoint_hash(checkpoint_header)
+                   = H("sccp/v1/header", header_payload_without_finality)
+signature          = hybrid_sign_domain(keypair, "sccp/v1/checkpoint", payload)
+```
+
+Excluding `finality` from the preimage is required: the attestation set cannot be
+part of the digest it signs. A header without a set omits the key entirely, so
+all pre-finality block hashes are unchanged. A block that carries attestations
+hashes them normally through `finality` in its own header.
+
+`BlockHeader.finality` is either absent or a `FinalitySet`:
+
+```json
+{"height": 19, "block_hash": "…", "attestations": [
+  {"network": "mainnet", "height": 19, "block_hash": "…",
+   "signer": "sccp1…", "signature": "…"}
+]}
+```
+
+Validation: `height` is an epoch end and is strictly below the carrying block;
+`block_hash` names an ancestor of the carrying block's parent; every attestation
+names that same checkpoint and network; signers are distinct and on the
+checkpoint's roster; each signature verifies against the public key registered
+at that checkpoint. Weight is `Account.bonded` for each eligible roster seat; on
+a network with `min_bond = 0` each eligible seat weighs one. A set below
+
+```text
+3 * attested_weight >= 2 * total_weight
+```
+
+is valid and accumulates across blocks but does not finalise anything. On the
+threshold, `State.finalized_height`/`finalized_hash` advance (monotonically) and
+are committed by `state_root` under one `finality` leaf.
+
+`Chain` will not adopt a heavier branch whose block at `finalized_height` has a
+different `checkpoint_hash`. It still stores the valid side branch, so a peer is
+not punished for gossip order, but the tip does not move. A block carrying a
+threshold set for a *different* checkpoint at an already-final height is invalid.
+
+**Equivocation.** `slash_equivocation` carries two `FinalityAttestation`
+objects in `first` and `second`. They must name one signer and one height with
+different `block_hash` values, and both signatures must verify against that
+signer's registered key. The applier burns the account's whole `bonded` balance,
+increments `burned`, removes any witness record on the same account (its bond
+backed both roles), clears unbonding, de-registers at the current epoch and bans
+the account until `height + unbond_delay`.
+
+**Node routes.** `GET /v1/finality` reports the finalised height, the lag and the
+newest checkpoint still collecting signatures plus its weight.
+`POST /v1/finality/attestations` verifies and collects one signature; a duplicate
+is idempotent and a conflicting signature from the same seat is refused. The
+engine miner walks this route, signs a new checkpoint once, and submits it; the
+node's block builder includes the collected set in the next header it builds.
+`GET /v1/status` reports `finalized_height`, `finalized_hash` and `finality_lag`.
+
+
 ## 13. Genesis documents
 
 Genesis is the only place where supply can exist before a block subsidy. Its
@@ -1503,20 +1574,12 @@ about height 0.
                 "asset": "<64-hex id derived from ticket 0960>", "...": "..."}}
  ],
  "allocations": [
-   {"address": "sccp1...", "public_key": "hex", "amount": 4200000000000},
-   {"address": "sccp1...", "public_key": "hex",
-    "asset": "<64-hex C960 id>", "amount": 52500000000000}
+   {"address": "sccp1...", "public_key": "hex", "amount": 420000000000},
+   {"address": "sccp1...", "public_key": "hex", "amount": 420000000000},
+   {"address": "sccp1...", "public_key": "hex", "amount": 420000000000}
  ],
- "pools": [
-   {"creator": "sccp1...", "amount_a": 500000000, "amount_b": 500000000,
-    "asset_b": "<64-hex C960 id>"}
- ],
- "htlcs": [
-   {"sender": "sccp1...", "beneficiary": "sccp1...", "hashlock": "64 hex",
-    "amount": 100000000, "timelock_height": 1000, "status": "claimed",
-    "preimage": "64 hex", "created_at_height": 0, "closed_at_height": 0,
-    "nonce": 1000000}
- ],
+ "pools": [],
+ "htlcs": [],
  "hash": "64 hex chars"}
 ```
 
@@ -1548,15 +1611,19 @@ amount in escrow, `claimed` debits the sender and credits the beneficiary, and
 that opens its hashlock. Genesis pools and HTLCs are limited to height 0 and are
 part of `state_root`.
 
-Mainnet allocates **2 basis points of the ZQWX cap** — 4,200 ZQWX — at genesis as
-a bootstrap grant, and **no custom-token supply**: every C960 in existence is
-mined (or, on testnet only, seeded as demo liquidity). The grant is sized for the
-initial standard-chess k=3 roster and is not a token allocation; C960 remains
-mined-only. The public address and basis points live in
-`genesis/mainnet-premine.json`; the private key is not part of the repository.
-`scripts/make_genesis.py` refuses to generate a document unless the manifest's
-tranches total exactly those two basis points, so neither an accidental mint nor
-a silently dropped grant can change the chain.
+Mainnet allocates **6 basis points of the ZQWX cap** — 12,600 ZQWX in three
+2-basis-point (4,200 ZQWX) tranches — at genesis as bootstrap capital, and **no
+custom-token supply**: every C960 in existence is mined (or, on testnet only,
+seeded as demo liquidity). Each tranche is sized for one initial standard-chess
+k=3 roster and is not a token allocation; C960 remains mined-only. The public
+addresses, keys and basis points live in `genesis/mainnet-premine.json`; private
+keys are not part of the repository. The committed entries are **template keys**:
+three custodians will replace them with their own public wallet data before the
+genesis freeze, which changes the genesis hash. The handoff and disbursement
+policy are in [`BOOTSTRAP.md`](BOOTSTRAP.md). `scripts/make_genesis.py` refuses to
+generate a document unless the manifest's tranches total exactly six basis
+points, so neither an accidental mint nor a silently dropped tranche can change
+the chain.
 
 Testnet also seeds a ZQWX/C960 pool with 5 coins per side and one completed
 1-ZQWX HTLC, using published demo keys, so `GET /v1/pools` and `GET /v1/htlcs`
@@ -1582,7 +1649,7 @@ an orphan block on `POST /v1/blocks` → 202.
 
 | Method | Path | Response |
 | --- | --- | --- |
-| GET | `/v1/status` | `NodeStatus`: network, protocol version, height, tip, genesis, peers, syncing, mempool sizes, native and variant-token minted totals, native issuance excluding transaction fees (`minted_subsidy`), the native burned total, and the epoch's active clock-witness count (`witnesses`, which the relay gates pairing on) |
+| GET | `/v1/status` | `NodeStatus`: network, protocol version, height, tip, genesis, peers, syncing, mempool sizes, native and variant-token minted totals, native issuance excluding transaction fees (`minted_subsidy`), the native burned total, the epoch's active clock-witness count (`witnesses`, which the relay gates pairing on), the finalised height/hash and `finality_lag` |
 | GET | `/v1/params` | the network parameters, including each variant and the asset it mints |
 | GET | `/v1/blocks` | `BlockList`: newest first (`?limit=`, default 25, max 200; `?before_height=` for the next page), with proof counts per variant |
 | GET | `/v1/blocks/bodies` | `BlockBodyList`: whole blocks newest first with the same paging, for pull-sync (`node/p2p.py: fetch_blocks`); a syncing peer pages this instead of one request per block |
@@ -1608,6 +1675,8 @@ an orphan block on `POST /v1/blocks` → 202.
 | GET | `/v1/epochs/{epoch}/beacon` | `Beacon` (404 when the chain has none) |
 | GET | `/v1/drand/{round}` | `DrandRound`: a quicknet round this node verified, proxied for miners with no egress (404 without a feed) |
 | GET | `/v1/difficulty` | `DifficultyView`: network, current `wins_required`/`seal_bits` and retarget history |
+| GET | `/v1/finality` | `FinalityView`: finalised height/hash, lag since the tip, and the newest checkpoint still collecting attestations with its total/attested weight and threshold flag |
+| POST | `/v1/finality/attestations` | `FinalityAttestationAccepted`: verify and collect one roster seat's checkpoint signature; a duplicate is idempotent and a conflicting signature from one seat is refused |
 | GET | `/v1/ratings` | `RatingsView`: derived Glicko-2 rating per miner, strongest first (`?limit=`, default 100), each row naming the miner's registered variant, plus the fixed-bucket distribution |
 | GET | `/v1/ratings/{address}` | `MinerRatingDetail`: rating, deviation, volatility, record, rank, registered variant and one history point per epoch (the 1500 prior when the seat has no settled game) |
 | GET | `/v1/games` | `GameList`: pooled proofs first, then newest settle (`?limit=`, default 25, max 200; `?before_height=` and `?before_game_hash=` for the next page); `total` counts every game the node knows (settled plus pooled) and `pending` the pooled subset, both independent of the page; every row names its variant |
@@ -1987,6 +2056,15 @@ testnet of equal-strength engines from drawing every game in an epoch.
   `genesis_time` (`drand_genesis_time` in `NetworkParams`), so the parameters
   document changed with it: a document that still carries `drand_round_offset`
   does not load.
+- **Finality was added as an optional header field without a `sccp/v2` bump.**
+  `BlockHeader.finality` is absent from every header that does not carry
+  attestations, and `header_payload` omits the key when the set is absent, so
+  every existing block hash and genesis hash is unchanged. A 0.51 node
+  rejects a header that carries the field as an unknown key, exactly as it would
+  reject any new field; a node that knows finality still validates every header
+  without it. A value-bearing network should still activate the rule at a known
+  height, because a finalised checkpoint refuses reorgs that older nodes would
+  accept.
 - The **one-scheme** rule is not a versioned option. These must stay true, and
   each has a test or a grep invariant behind it:
   - `SCHEMES`, `SCHEME_ED25519`, `SigningKey`, `ADDRESS_PQ` and

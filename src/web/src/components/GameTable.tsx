@@ -91,7 +91,7 @@ export function GameRow({ game }: { game: GameSummary }): ReactNode {
 export function GameTable({ games }: { games: GameSummary[] }): ReactNode {
   const { width } = useWindowDimensions();
   const wide = width >= 720;
-  if (games.length === 0) return <EmptyState>No games yet</EmptyState>;
+  if (games.length === 0) return <EmptyState>No decisive games yet</EmptyState>;
   return (
     <ScrollView horizontal style={styles.scroll} contentContainerStyle={styles.scrollContent}>
       <View style={[styles.table, !wide && styles.tableNarrow]}>

@@ -10,7 +10,12 @@ import pytest
 
 from sccp.config import NetworkParams, VariantParams, derive_variant_asset_id
 from sccp.errors import RelayError
-from sccp.miner.epoch_follower import EpochAdvance, EpochFollower
+from sccp.miner.epoch_follower import (
+    EpochAdvance,
+    EpochFollower,
+    relay_config_from_chain,
+    relay_config_from_epoch,
+)
 from sccp.miner.matchmaker import Matchmaker
 from sccp.protocol.beacon import compute_beacon
 
@@ -105,6 +110,53 @@ def _view(
 def _follower(signed_match, node: _StubNode) -> tuple[EpochFollower, Matchmaker]:
     state = _relay(signed_match)
     return EpochFollower(params=signed_match.params, matchmaker=state, node=node), state
+
+
+def test_a_chain_roster_admits_a_miner_without_a_relay_json_file(signed_match) -> None:
+    """The public relay can start from the node's epoch, not an operator file."""
+    document = _view(
+        signed_match,
+        EPOCH,
+        quotas={address: 4 for address in signed_match.public_keys},
+    )
+    node = _StubNode(height=EPOCH * signed_match.params.epoch_length, views={EPOCH: document})
+    config = relay_config_from_chain(
+        node,
+        signed_match.params,
+        policy={"round_seconds": 60, "require_witnesses": False},
+    )
+    assert node.asked == [EPOCH]
+    assert config["roster_source"] == "chain"
+    assert config["network"] == signed_match.params.network_id
+    assert config["round_seconds"] == 60
+    assert "beacon" in config and "roster" in config
+
+    state = Matchmaker.from_document(
+        config,
+        params=signed_match.params,
+        book=signed_match.book,
+    )
+    assert set(state.roster) == set(signed_match.public_keys)
+    assert {entry.max_games for entry in state.roster.values()} == {4}
+    assert state.beacon.epoch == EPOCH
+    assert state.round_seconds == 60
+    assert state.current_round == 0
+
+
+def test_a_chain_roster_refuses_an_epoch_that_is_not_matchable(signed_match) -> None:
+    node = _StubNode(
+        height=EPOCH * signed_match.params.epoch_length,
+        views={EPOCH: _view(signed_match, EPOCH, matchable=False)},
+    )
+    with pytest.raises(RelayError, match="not matchable yet"):
+        relay_config_from_chain(node, signed_match.params)
+
+
+def test_a_chain_roster_has_to_come_from_the_requested_network(signed_match) -> None:
+    document = _view(signed_match, EPOCH)
+    document["network"] = "testnet"
+    with pytest.raises(RelayError, match="relay is on"):
+        relay_config_from_epoch(EPOCH, document, params=signed_match.params)
 
 
 def test_the_follower_records_the_node_witness_count(signed_match) -> None:

@@ -31,6 +31,7 @@ from sccp.chain.difficulty import (
     next_difficulty,
     seal_valid,
 )
+from sccp.chain.finality import FinalityCheckpoint, apply_finality_set
 from sccp.chain.state import (
     MAX_RECENT_TIMESTAMPS,
     ZERO_HASH,
@@ -54,6 +55,7 @@ from sccp.config import NetworkParams, VariantParams, units_per_coin
 from sccp.errors import (
     BlockValidationError,
     ConfigError,
+    FinalityError,
     OpeningBookError,
     ProofVerificationError,
     SerializationError,
@@ -106,6 +108,7 @@ class BlockFailure(StrEnum):
     COINBASE = "coinbase"
     PROOFS = "proofs"
     TRANSACTIONS = "transactions"
+    FINALITY = "finality"
     DUPLICATE = "duplicate"
     GENESIS = "genesis"
 
@@ -114,7 +117,7 @@ def _fail(reason: BlockFailure, message: str) -> NoReturn:
     raise BlockValidationError(reason, message)
 
 
-def header_payload(header: BlockHeader) -> dict[str, object]:
+def header_payload(header: BlockHeader, *, include_finality: bool = True) -> dict[str, object]:
     """The exact mapping a header hash commits to.
 
     The drand attestation is present in the preimage only when the header
@@ -122,6 +125,10 @@ def header_payload(header: BlockHeader) -> dict[str, object]:
     Everywhere else the two keys are omitted rather than null, so a header
     without an attestation encodes exactly as it did before drand became a
     network parameter and existing histories keep their hashes.
+
+    ``include_finality=False`` is how a checkpoint is signed: the attestations
+    in a header cannot be part of the digest they themselves carry, and omitting
+    the key when the set is absent keeps every old block hash stable.
     """
     payload: dict[str, object] = {
         "version": header.version,
@@ -142,12 +149,19 @@ def header_payload(header: BlockHeader) -> dict[str, object]:
     if header.drand_signature is not None:
         payload["drand_round"] = header.drand_round
         payload["drand_signature"] = header.drand_signature
+    if include_finality and header.finality is not None:
+        payload["finality"] = header.finality.model_dump(mode="json")
     return payload
 
 
 def block_hash(header: BlockHeader) -> str:
     """``H("sccp/v1/header", header)`` as lowercase hex."""
     return domain_hex(Domain.HEADER, header_payload(header))
+
+
+def checkpoint_hash(header: BlockHeader) -> str:
+    """The header hash a finality attestation signs, without its finality set."""
+    return domain_hex(Domain.HEADER, header_payload(header, include_finality=False))
 
 
 def body_root(items: list[str] | tuple[str, ...]) -> str:
@@ -943,11 +957,14 @@ def connect_block(
     parent_hash: str,
     now: int | None = None,
     book: OpeningBook | None = None,
+    checkpoint: FinalityCheckpoint | None = None,
 ) -> ConnectedBlock:
     """Validate ``block`` against its parent and return the child state.
 
     ``now`` is the verifier's Unix time; it is only used for the two-hour future
-    bound and may be ``None`` in deterministic tests and replays.
+    bound and may be ``None`` in deterministic tests and replays. ``checkpoint``
+    is the ancestor a block's finality set names, resolved by the chain before
+    validation; a block carrying attestations without it is invalid.
     """
     header = block.header
     _check_header_shape(block, params, parent_state, parent_hash)
@@ -1028,6 +1045,23 @@ def connect_block(
     for asset, amount in rewards.items():
         work.credit_asset_coinbase(header.miner, asset, amount, header.height)
 
+    if header.finality is not None:
+        if checkpoint is None:
+            _fail(
+                BlockFailure.FINALITY,
+                "the header carries finality attestations for a checkpoint "
+                "this branch does not have",
+            )
+        try:
+            apply_finality_set(
+                work,
+                header.finality,
+                checkpoint,
+                block_height=header.height,
+            )
+        except FinalityError as exc:
+            _fail(BlockFailure.FINALITY, f"finality attestations are invalid: {exc}")
+
     root = work.state_root()
     if header.state_root != root:
         _fail(
@@ -1060,6 +1094,7 @@ __all__ = [
     "body_root",
     "bootstrap_end_height",
     "check_proof",
+    "checkpoint_hash",
     "connect_block",
     "drand_signature_valid",
     "epoch_beacon",

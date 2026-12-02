@@ -156,20 +156,20 @@ def test_mean_and_median_handle_empty_lists_and_even_counts() -> None:
     assert rating_median([1700.0, 1500.0, 1600.0, 1400.0]) == pytest.approx(1550.0)
 
 
-def test_scores_split_only_a_drawn_game() -> None:
+def test_settled_games_are_decisive_only() -> None:
     decided = SettledGame(
         game_hash="ab" * 32, epoch=3, height=4, winner="white", loser="black", result="1-0"
     )
-    drawn = SettledGame(
-        game_hash="cd" * 32,
-        epoch=3,
-        height=5,
-        winner="white",
-        loser="black",
-        result="1/2-1/2",
-    )
     assert decided.scores == (("white", 1.0), ("black", 0.0))
-    assert drawn.scores == (("white", 0.5), ("black", 0.5))
+    with pytest.raises(RatingError, match="must be decisive"):
+        SettledGame(
+            game_hash="cd" * 32,
+            epoch=3,
+            height=5,
+            winner="white",
+            loser="black",
+            result="1/2-1/2",
+        )
 
 
 def test_an_empty_chain_has_no_rated_miners(devnet_chain: Any) -> None:

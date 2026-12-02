@@ -149,7 +149,7 @@ export function fetchBlock(reference: string | number, signal?: AbortSignal): Pr
   return request<BlockView>(`/v1/blocks/${encodeURIComponent(String(reference))}`, { signal });
 }
 
-/** `GET /v1/games`: pending proofs first, then newest settle first. */
+/** `GET /v1/games`: decisive wins only, pending first, then newest settle first. */
 export function fetchGames(
   options: {
     limit?: number;

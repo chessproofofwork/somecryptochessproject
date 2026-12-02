@@ -422,6 +422,7 @@ ALLOWED: dict[TxType, frozenset[str]] = {
         {"claim_id", "move", "move_signature", "clock_evidence", "public_key"}
     ),
     TxType.SLASH_EVIDENCE: frozenset({"proof_id", "evidence", "public_key"}),
+    TxType.SLASH_EQUIVOCATION: frozenset({"first", "second", "public_key"}),
     TxType.CREATE_POOL: frozenset({"asset_a", "amount_a", "asset_b", "amount_b", "public_key"}),
     TxType.ADD_LIQUIDITY: frozenset({"pool_id", "amount_a", "amount_b", "public_key"}),
     TxType.REMOVE_LIQUIDITY: frozenset({"pool_id", "shares", "public_key"}),
@@ -1273,6 +1274,21 @@ def _apply_slash_evidence(state: State, tx: Transaction, height: int) -> None:
     timeout.apply_slash(state, tx, height)
 
 
+def _validate_slash_equivocation(
+    params: NetworkParams, state: State, tx: Transaction, height: int
+) -> None:
+    from sccp.chain import finality
+
+    del params
+    finality.validate_equivocation(state, tx, height)
+
+
+def _apply_slash_equivocation(state: State, tx: Transaction, height: int) -> None:
+    from sccp.chain import finality
+
+    finality.apply_equivocation(state, tx, height)
+
+
 def _apply_create_pool(state: State, tx: Transaction, height: int) -> None:
     asset_a = _field_trade_asset(tx.payload, "asset_a", state)
     asset_b = _field_trade_asset(tx.payload, "asset_b", state)
@@ -1515,6 +1531,7 @@ APPLIERS = {
     TxType.TIMEOUT_CLAIM: _apply_timeout_claim,
     TxType.TIMEOUT_DISPUTE: _apply_timeout_dispute,
     TxType.SLASH_EVIDENCE: _apply_slash_evidence,
+    TxType.SLASH_EQUIVOCATION: _apply_slash_equivocation,
     TxType.CREATE_POOL: _apply_create_pool,
     TxType.ADD_LIQUIDITY: _apply_add_liquidity,
     TxType.REMOVE_LIQUIDITY: _apply_remove_liquidity,
@@ -1605,6 +1622,10 @@ def validate_transaction(
         from sccp.chain import timeout
 
         timeout.validate_slash(state, tx, height)
+    elif tx.type is TxType.SLASH_EQUIVOCATION:
+        from sccp.chain import finality
+
+        finality.validate_equivocation(state, tx, height)
     else:  # pragma: no cover - the enum is exhaustive
         _fail(TxFailure.TYPE, f"unsupported transaction type {tx.type!r}")
 

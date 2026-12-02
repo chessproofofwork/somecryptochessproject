@@ -21,6 +21,7 @@ export const DOMAINS = {
   BEACON_COMMIT: "sccp/v1/beacon-commit",
   BLOCK: "sccp/v1/block",
   CERTIFICATE: "sccp/v1/certificate",
+  CHECKPOINT: "sccp/v1/checkpoint",
   CLOCK: "sccp/v1/clock",
   COMMITMENT: "sccp/v1/commitment",
   GAME: "sccp/v1/game",

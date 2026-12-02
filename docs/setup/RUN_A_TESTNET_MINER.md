@@ -190,6 +190,26 @@ matchmaker on 127.0.0.1:8646 for testnet epoch 3 (2 matches, round 0, witness sc
   referencing an epoch whose proofs the node still accepts. `--node-poll-seconds`
   sets how often (default 2 s) the relay asks for the tip height. Without
   `--node` the relay stays on the epoch in the config file.
+- For open admission, drop the config roster and start the relay from the chain's
+  current matchable epoch:
+
+  ```bash
+  sccp --passphrase-file ./stack/passphrase matchmaker run \
+      --network testnet \
+      --roster-source chain \
+      --store ./stack/relay-state.json \
+      --node http://127.0.0.1:8645 \
+      --witness-key ./stack/keys/witness-1.key \
+      --host 127.0.0.1 \
+      --port 8646
+  ```
+
+  The relay reads `GET /v1/status` and `GET /v1/epochs/{e}` and admits every
+  registered miner with an engine fingerprint and positive quota. No
+  `relay.json` is read for the roster; a config file is optional and supplies
+  only policy such as `round_seconds` or `timeout_seconds`. A miner that
+  registers and covers an epoch with availability joins in that epoch without a
+  relay edit or restart.
 - `relay.json` opens a fresh round every 60 seconds. `--round-seconds 900`
   overrides that interval (15 minutes); without a configured interval only the
   round named in `relay.json` (or `--round N`) is opened.
@@ -400,40 +420,42 @@ A real engine needs a working UCI binary for your platform.
 
 ### 4.5 Add your own key to the roster
 
-The relay only assigns matches to addresses in `relay.json`. To run your own
-wallet as a miner:
+With `--roster-source chain`, the relay has no address allow-list: a funded,
+registered miner that commits and reveals availability is admitted when its
+availability epoch opens. There is no `relay.json` edit and no relay restart.
 
 ```bash
-sccp wallet new --network testnet --out alice.key
-sccp --json wallet address --key alice.key
+# 1. Create the miner key and fund it from the testnet faucet.
+sccp --passphrase-file alice.passphrase wallet new --network testnet --out alice.key
+sccp --network testnet faucet send --node http://127.0.0.1:8645 \
+    --to <alice-address> --amount 20
+
+# 2. Register and lock the testnet bond. The engine string is the label the
+#    certificate will carry; miner run prints the binary's real fingerprint.
+sccp --data-dir ./data --passphrase-file alice.passphrase miner register \
+    --network testnet --key alice.key \
+    --endpoint tcp://alice.example:8646 --bond 10 --engine stockfish-19 \
+    --node http://127.0.0.1:8645
+
+# 3. Give the miner one persistent availability secret, then run it. The
+#    pipeline commits availability two epochs ahead and reveals one ahead.
+openssl rand -hex 32 > alice.nonce && chmod 600 alice.nonce
+sccp --data-dir ./data --passphrase-file alice.passphrase miner run \
+    --network testnet --key alice.key --nonce-secret-file alice.nonce \
+    --engine-profile stockfish-19 --engine-path ./bin/stockfish-macos-universal \
+    --relay http://127.0.0.1:8646 --node http://127.0.0.1:8645 \
+    --relay-witness-key-file ./stack/keys/witness-1.pub
 ```
 
-Copy `address` and `public_key` from the JSON, then add a roster entry (keep the
-existing entries so there is an opponent). Replace the `sccpt1...` and `...`
-placeholders with those two values before running it:
+The miner appears in `GET /v1/epochs/{e}` for the epoch its availability covers,
+and the relay admits it on its next poll of that epoch. No operator action is
+needed. `miner run` keeps refreshing availability every epoch, so the miner stays
+on later rosters as long as the registration bond covers them.
 
-```bash
-python - <<'PY'
-import json
-from pathlib import Path
-
-path = Path("stack/relay.json")
-document = json.loads(path.read_text())
-document["roster"]["sccpt1..."] = {
-    "public_key": "...",
-    "engine": "stockfish-19",
-    "max_games": 3,
-}
-path.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n")
-PY
-```
-
-Restart the relay so it loads the new roster, then run `miner run` with
-`--key alice.key`. The keyfile must be for the same network as the relay config.
-Restart with a fresh store (delete `stack/relay-state.json` or pass a new
-`--store` path): `relay.json` asks the relay to open round 0, and the old store
-already has it, so the relay would exit with `round 0 of epoch 1 is already
-open`.
+A static `relay.json` is still supported for a curated venue. In that mode the
+steps above are not enough: add the address, public key and engine label to the
+file and restart the relay, and use a fresh store if the old store already holds
+round 0 for that epoch. The public testnet uses chain mode; prefer it.
 
 The `engine` value is a printable label recorded in the certificate; the real
 fingerprint of your binary is what `miner run` prints. Using the printed value
@@ -690,7 +712,10 @@ ok: N blocks replay to height N-1 (tip...)
 | `error: --poll-seconds must be positive` | `--poll-seconds 0` or negative. | Use a positive number. |
 | `error: --iterations cannot be negative` | Negative poll count. | Use `0` (forever) or a positive count. |
 | `error: keyfile belongs to network '...', but --network '...' was requested` | Keyfile and relay/network disagree. | Use a keyfile for the relay's network. |
-| `error: relay config needs a non-empty roster object` | `relay.json` lost its roster. | Re-run `deploy/init_testnet_stack.py`, or add entries. |
+| `error: relay config needs a non-empty roster object` | Static mode: `relay.json` lost its roster. | Re-run `deploy/init_testnet_stack.py`, add entries, or use `--roster-source chain`. |
+| `error: --config is required unless --roster-source chain is selected` | No config and no chain mode. | Pass `--config relay.json`, or `--roster-source chain --node URL`. |
+| `error: --roster-source chain requires --node` | Chain mode without a node to read. | Add `--node http://127.0.0.1:8645`. |
+| `error: epoch N is not matchable yet` | The chain has not settled registrations, bonds and availability for that epoch. | Wait for the epoch's availability/reveal window; the relay does not admit an unready epoch. |
 | `error: relay config needs a beacon object` | `relay.json` is missing the epoch beacon. | Regenerate the stack; the beacon must match the epoch. |
 | `error: relay roster entry ... needs an engine fingerprint` | A roster entry has no `engine`. | Add a printable engine label to the entry. |
 | `error: config is for 'testnet', but --network selected 'devnet'` | `--network` and the config disagree. | Drop `--network` or fix the config. |
