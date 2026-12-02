@@ -15,11 +15,11 @@ from pathlib import Path
 import chess.engine
 import pytest
 
-from sccp.chess.engines import Engine, UciEngine, open_engine
+from sccp.chess.engines import Engine, EngineProfile, UciEngine, open_engine
 from sccp.chess.gameplay import GameHooks, play_game
-from sccp.chess.pgn import validate_pgn
+from sccp.chess.pgn import GameExpectations, validate_pgn
 from sccp.chess.variants import CHESS960_VARIANT, chess960_start_fen, normalise_start_fen
-from sccp.config import TESTNET, NetworkParams
+from sccp.config import C960, C960_VARIANT, TESTNET, NetworkParams
 from sccp.protocol.transcript import opening_hash
 
 pytestmark = pytest.mark.engine
@@ -43,8 +43,8 @@ def engines() -> Iterator[tuple[Engine, Engine]]:
     binary = _binary()
     if binary is None:
         pytest.skip("no Stockfish binary; set SCCP_STOCKFISH or run scripts/fetch_engine.py")
-    white = UciEngine.popen(binary, name="stockfish-white")
-    black = UciEngine.popen(binary, name="stockfish-black")
+    white = UciEngine.popen(binary, profile=EngineProfile(name="stockfish-white"))
+    black = UciEngine.popen(binary, profile=EngineProfile(name="stockfish-black"))
     try:
         yield white, black
     finally:
@@ -95,6 +95,13 @@ def test_stockfish_chess960_game_validates() -> None:
     params = NetworkParams.model_validate({**TESTNET.model_dump(), "max_plies": 40, "min_plies": 1})
     position = 518
     start_fen = chess960_start_fen(position)
+    start_hash = opening_hash(
+        "none",
+        position,
+        (),
+        start_fen=start_fen,
+        variant=C960_VARIANT,
+    )
     engines = [open_engine("stockfish-19", binary=binary, chess960=True) for _ in range(2)]
     try:
         game = play_game(
@@ -103,8 +110,9 @@ def test_stockfish_chess960_game_validates() -> None:
             params=params,
             limit=chess.engine.Limit(nodes=5_000),
             hooks=GameHooks(should_resign=lambda board, _colour: board.ply() >= 24),
-            variant=CHESS960_VARIANT,
+            variant=C960_VARIANT,
             start_fen=start_fen,
+            variants={C960_VARIANT: C960},
             headers={
                 "MatchID": "smoke-c960",
                 "Epoch": "2",
@@ -112,13 +120,7 @@ def test_stockfish_chess960_game_validates() -> None:
                 "SeatWhite": "sccpt1white",
                 "SeatBlack": "sccpt1black",
                 "OpeningID": str(position),
-                "OpeningHash": opening_hash(
-                    "none",
-                    position,
-                    (),
-                    start_fen=start_fen,
-                    variant=CHESS960_VARIANT,
-                ),
+                "OpeningHash": start_hash,
             },
         )
     finally:
@@ -126,6 +128,25 @@ def test_stockfish_chess960_game_validates() -> None:
             engine.close()
 
     assert game.plies >= 24
-    assert game.start_fen == normalise_start_fen(start_fen, CHESS960_VARIANT)
-    parsed = validate_pgn(game.pgn, params=params)
+    canonical_start = normalise_start_fen(start_fen, CHESS960_VARIANT)
+    assert game.start_fen == canonical_start
+    expected = GameExpectations(
+        match_id="smoke-c960",
+        epoch=2,
+        round_number=0,
+        seat_white="sccpt1white",
+        seat_black="sccpt1black",
+        engine_white=engines[0].fingerprint,
+        engine_black=engines[1].fingerprint,
+        opening_id=position,
+        opening_hash=start_hash,
+        variant=C960_VARIANT,
+        start_fen=canonical_start,
+    )
+    parsed = validate_pgn(
+        game.pgn,
+        params=params,
+        expected=expected,
+        variants={C960_VARIANT: C960},
+    )
     assert parsed.san_moves == game.san_moves
