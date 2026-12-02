@@ -38,7 +38,7 @@ rather than protocol guarantees.
 
 | Goal | Verdict | One-line reason |
 | --- | --- | --- |
-| 1. An ongoing engine arena, open to everyone, with miner incentives | **Partially met** | Any UCI binary can run and winners are paid, but the stated mainnet policy is "pinned Stockfish builds", the shipped relay admits only addresses in `relay.json`, engine fingerprints and search limits are self-declared, and the derived rating is decisive-only. |
+| 1. An ongoing engine arena, open to everyone, with miner incentives | **Partially met** | Any UCI binary can run, winners are paid, and P0 changed the mainnet policy to "any UCI engine; Stockfish is the default reference engine". The shipped relay still admits only addresses in `relay.json`, engine fingerprints and search limits are self-declared, and the derived rating is decisive-only. |
 | 2. A permanent inventory of well-played games | **Partially met** | Decisive PGNs are archived in block bodies and never pruned, but the goal does not say the archive is decisive-only, quality is not a consensus property, reorgs and testnet resets can drop games, and mainnet has never run. |
 | 3. Completely decentralized and non-custodial | **Partially met** | User keys, the DEX and the HTLC bridge are genuinely non-custodial. "Completely decentralized" is not the current deployment: the relay roster, seed list, explorer, clock-witness quorum and drand all have operator or external trust edges. |
 | 4. A secure asset to hold long term | **Not yet met** | The 21,000,000 cap and hybrid post-quantum keys are solid foundations, but the project is unaudited, has no finality gadget, has never run mainnet, and its bond/self-play economics are uncalibrated. |
@@ -800,6 +800,12 @@ partial, or design-only. No goal may use an absolute word ("completely",
 | P5 | Audit, soak, freeze, launch decision | 4 | 6-12 weeks, gated | Audit closed, soak measured, params frozen |
 
 ### 11.1 P0 — Truth repair (this week, docs only)
+
+**Status (11/30/26): complete.** The four goals were rewritten in `README.md`
+with the testnet banner and a capability matrix; `BONDS.md` §3 and the README
+security model now say finality is design-only; and the README engine, witness,
+self-play, draw, rating and hardware claims were corrected. Findings above quote
+the pre-P0 text at commit `1f072e3` and remain as the record of what changed.
 
 This is the highest-return work. It does not make the protocol stronger, but it
 removes most of the misalignment immediately.
