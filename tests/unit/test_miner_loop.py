@@ -461,11 +461,13 @@ def _proof(proof_id: str = "ab" * 32, epoch: int = 3) -> Any:
 
 @dataclass
 class _StubNode:
-    """A node whose proof admission the test scripts."""
+    """A node whose proof admission and finality checkpoint the test scripts."""
 
     error: str | None = None
     attempts: list[str] = field(default_factory=list)
     accepted: list[str] = field(default_factory=list)
+    checkpoint: dict[str, object] | None = None
+    attestations: list[Any] = field(default_factory=list)
 
     def announce_proof(self, proof: Any) -> dict[str, object]:
         self.attempts.append(proof.proof_id)
@@ -473,6 +475,37 @@ class _StubNode:
             raise RelayError(self.error)
         self.accepted.append(proof.proof_id)
         return {"network": DEVNET.network_id, "proof_id": proof.proof_id}
+
+    def finality(self) -> dict[str, object]:
+        return {"network": DEVNET.network_id, "finalized_height": 0, "checkpoint": self.checkpoint}
+
+    def submit_finality_attestation(self, attestation: Any) -> dict[str, object]:
+        self.attestations.append(attestation)
+        return {"network": DEVNET.network_id, "signer": attestation.signer, "accepted": True}
+
+
+def test_the_miner_signs_a_checkpoint_once_and_moves_to_the_next(
+    protocol_accounts: Any,
+) -> None:
+    alice, bob = protocol_accounts["alice"], protocol_accounts["bob"]
+    node = _StubNode(checkpoint={"height": 3, "block_hash": "ab" * 32})
+    miner = _miner(protocol_accounts, _StubRelay(_view(alice.address, bob.address)), node=node)
+
+    miner._attest_finality()
+    assert len(node.attestations) == 1
+    attestation = node.attestations[0]
+    assert attestation.network == DEVNET.network_id
+    assert attestation.height == 3
+    assert attestation.block_hash == "ab" * 32
+    assert attestation.signer == alice.address
+
+    miner._attest_finality()
+    assert len(node.attestations) == 1, "the same checkpoint must not be re-signed on every poll"
+
+    node.checkpoint = {"height": 4, "block_hash": "cd" * 32}
+    miner._attest_finality()
+    assert len(node.attestations) == 2
+    assert node.attestations[1].height == 4
 
 
 def test_a_proof_announced_before_its_epoch_ends_is_retried(protocol_accounts: Any) -> None:

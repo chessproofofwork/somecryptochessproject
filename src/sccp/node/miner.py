@@ -145,6 +145,7 @@ class NodeMiner:
                         chain=self.service.chain,
                         mempool=self.service.mempool,
                         miner_address=winner,
+                        finality=self.service.finality_set_for_next_block(height),
                     ).build(timestamp=self._timestamp(), drand=drand)
                 except (ChainError, SccpError, ValueError) as exc:
                     self.last_error = str(exc)

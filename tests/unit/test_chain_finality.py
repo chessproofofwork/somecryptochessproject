@@ -1,0 +1,338 @@
+"""Epoch-boundary finality: attestations, threshold, reorg refusal and slashing."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import pytest
+
+from sccp.chain.block import block_hash, checkpoint_hash
+from sccp.chain.chain import Chain
+from sccp.chain.finality import sign_attestation, threshold_reached
+from sccp.chain.mempool import Mempool
+from sccp.chain.state import epoch_end_height
+from sccp.chain.tx import apply_transaction, sign_transaction, validate_transaction
+from sccp.errors import FinalityError
+from sccp.miner.block_builder import BlockBuilder
+from sccp.node.service import NodeService
+from sccp.protocol.models import FinalitySet, Transaction, TxType
+from sccp.wallet.service import WalletService
+
+COINS = 100_000_000
+
+
+def _checkpoint(chain: Any, accounts: Any, height: int = 3) -> tuple[str, FinalitySet]:
+    stored = chain.block_at_height(height)
+    assert stored is not None
+    block_hash_hex = checkpoint_hash(stored.header)
+    attestations = tuple(
+        sign_attestation(
+            accounts[name].keypair,
+            network=chain.params.network_id,
+            height=height,
+            block_hash=block_hash_hex,
+            signer=accounts[name].address,
+        )
+        for name in ("alice", "bob")
+    )
+    return block_hash_hex, FinalitySet(
+        height=height, block_hash=block_hash_hex, attestations=attestations
+    )
+
+
+def _mine(
+    chain: Any,
+    keypair: Any,
+    *,
+    finality: FinalitySet | None = None,
+    transaction: Transaction | None = None,
+    proof: Any = None,
+    timestamp: int | None = None,
+) -> Any:
+    pool = Mempool(params=chain.params, tip_state=chain.state, book=chain.book)
+    if transaction is not None:
+        pool.add_transaction(transaction)
+    if proof is not None:
+        pool.add_proof(proof)
+    stamp = timestamp or chain.state.timestamps[-1] + 1
+    block = BlockBuilder(
+        params=chain.params,
+        chain=chain,
+        mempool=pool,
+        keypair=keypair,
+        finality=finality,
+    ).build(timestamp=stamp)
+    assert block is not None
+    chain.add_block(block)
+    return block
+
+
+def _transfer(chain: Any, keypair: Any, to: str) -> Transaction:
+    return WalletService(chain.params, chain.state).build_transfer(keypair, to, COINS)
+
+
+def test_one_attestation_is_valid_but_below_the_two_thirds_threshold(
+    live_chain: Any, protocol_accounts: Any
+) -> None:
+    chain = live_chain.chain
+    assert epoch_end_height(3, chain.params) == 3
+    _, full = _checkpoint(chain, protocol_accounts)
+    partial = FinalitySet(
+        height=full.height,
+        block_hash=full.block_hash,
+        attestations=(full.attestations[0],),
+    )
+
+    _mine(
+        chain,
+        live_chain.accounts["carol"].keypair,
+        finality=partial,
+        transaction=_transfer(
+            chain, live_chain.accounts["alice"].keypair, live_chain.accounts["bob"].address
+        ),
+    )
+
+    assert chain.height == 4
+    assert chain.state.finalized_height == 0
+    assert chain.tip.header.finality == partial
+    assert threshold_reached(1, 2) is False
+
+
+def test_two_of_two_attestations_finalise_the_checkpoint(
+    live_chain: Any, protocol_accounts: Any
+) -> None:
+    chain = live_chain.chain
+    block_hash_hex, full = _checkpoint(chain, protocol_accounts)
+
+    _mine(
+        chain,
+        live_chain.accounts["carol"].keypair,
+        finality=full,
+        transaction=_transfer(
+            chain, live_chain.accounts["alice"].keypair, live_chain.accounts["bob"].address
+        ),
+    )
+
+    assert chain.state.finalized_height == 3
+    assert chain.state.finalized_hash == block_hash_hex
+    assert threshold_reached(2, 2) is True
+
+
+def test_a_non_roster_signer_is_refused(live_chain: Any, protocol_accounts: Any) -> None:
+    chain = live_chain.chain
+    block_hash_hex, _ = _checkpoint(chain, protocol_accounts)
+    outsider = sign_attestation(
+        live_chain.faucet,
+        network=chain.params.network_id,
+        height=3,
+        block_hash=block_hash_hex,
+        signer=live_chain.faucet_address,
+    )
+    forged = FinalitySet(height=3, block_hash=block_hash_hex, attestations=(outsider,))
+
+    with pytest.raises(FinalityError, match="not on the checkpoint roster"):
+        _mine(
+            chain,
+            live_chain.accounts["carol"].keypair,
+            finality=forged,
+            transaction=_transfer(
+                chain, live_chain.accounts["alice"].keypair, live_chain.accounts["bob"].address
+            ),
+        )
+
+
+def test_a_finalised_checkpoint_refuses_a_heavier_conflicting_branch(
+    live_chain: Any, protocol_accounts: Any, chain_match: Any
+) -> None:
+    chain = live_chain.chain
+    _, full = _checkpoint(chain, protocol_accounts)
+    _mine(
+        chain,
+        live_chain.accounts["carol"].keypair,
+        finality=full,
+        transaction=_transfer(
+            chain, live_chain.accounts["alice"].keypair, live_chain.accounts["bob"].address
+        ),
+    )
+    assert chain.state.finalized_height == 3
+
+    # A branch that forks below the finalised checkpoint and then earns more
+    # work: block 4 carries a real proof, unlike the heartbeat that finalised
+    # the main branch.
+    fork = Chain(
+        params=chain.params,
+        genesis_block=chain.genesis_block,
+        genesis_state=chain.genesis_state,
+        book=chain.book,
+    )
+    for height in (1, 2):
+        stored = chain.block_at_height(height)
+        assert stored is not None
+        fork.add_block(stored.block)
+
+    side3 = _mine(
+        fork,
+        live_chain.accounts["carol"].keypair,
+        timestamp=chain.block_at_height(3).header.timestamp + 1,
+    )
+    match = chain_match(chain, epoch=3)
+    winner = next(
+        account for account in protocol_accounts.values() if account.address == match.proof.winner
+    )
+    side4 = _mine(
+        fork,
+        winner.keypair,
+        proof=match.proof,
+        timestamp=side3.header.timestamp + 1,
+    )
+    assert fork.tip.chain_work > chain.tip.chain_work
+
+    old_tip = chain.tip_hash
+    chain.add_block(side3)
+    chain.add_block(side4)
+
+    assert chain.tip_hash == old_tip
+    assert chain.has(block_hash(side4.header)) is True
+
+
+def test_the_node_collects_attestations_and_reports_the_finalised_height(
+    live_chain: Any, protocol_accounts: Any
+) -> None:
+    chain = live_chain.chain
+    service = NodeService(
+        params=chain.params,
+        chain=chain,
+        mempool=Mempool(params=chain.params, tip_state=chain.state, book=chain.book),
+    )
+    checkpoint = service.latest_finality_checkpoint()
+    assert checkpoint is not None and checkpoint.height == 3
+
+    block_hash_hex, full = _checkpoint(chain, protocol_accounts)
+    first = service.submit_finality_attestation(full.attestations[0])
+    assert first.accepted and first.attested_weight == 1 and first.threshold_met is False
+    second = service.submit_finality_attestation(full.attestations[1])
+    assert second.threshold_met is True
+
+    pending = service.finality_view()
+    assert pending.finalized_height == 0
+    assert pending.checkpoint is not None
+    assert pending.checkpoint.block_hash == block_hash_hex
+    assert pending.checkpoint.attested_weight == 2
+    assert pending.checkpoint.threshold_met is True
+
+    finality = service.finality_set_for_next_block(4)
+    assert finality is not None
+    pool = Mempool(params=chain.params, tip_state=chain.state, book=chain.book)
+    pool.add_transaction(
+        _transfer(chain, live_chain.accounts["alice"].keypair, live_chain.accounts["bob"].address)
+    )
+    block = BlockBuilder(
+        params=chain.params,
+        chain=chain,
+        mempool=pool,
+        keypair=live_chain.accounts["carol"].keypair,
+        finality=finality,
+    ).build(timestamp=chain.state.timestamps[-1] + 1)
+    assert block is not None
+    assert service.ingest_block(block).accepted
+
+    assert service.status().finalized_height == 3
+    assert service.status().finalized_hash == block_hash_hex
+    assert service.finality_set_for_next_block(5) is None
+
+
+def test_finality_equivocation_burns_the_whole_registration_bond(
+    live_chain: Any, protocol_accounts: Any
+) -> None:
+    chain = live_chain.chain
+    block_hash_hex, _ = _checkpoint(chain, protocol_accounts)
+    alice = protocol_accounts["alice"]
+    first = sign_attestation(
+        alice.keypair,
+        network=chain.params.network_id,
+        height=3,
+        block_hash=block_hash_hex,
+        signer=alice.address,
+    )
+    second = sign_attestation(
+        alice.keypair,
+        network=chain.params.network_id,
+        height=3,
+        block_hash="ab" * 32,
+        signer=alice.address,
+    )
+    state = chain.state.copy()
+    state.ensure(alice.address).bonded = 10 * COINS
+    faucet = live_chain.faucet
+    tx = Transaction(
+        network=chain.params.network_id,
+        type=TxType.SLASH_EQUIVOCATION,
+        sender=live_chain.faucet_address,
+        nonce=state.account(live_chain.faucet_address).nonce,
+        fee=chain.params.min_fee,
+        payload={
+            "first": first.model_dump(mode="json"),
+            "second": second.model_dump(mode="json"),
+            "public_key": faucet.public_key_hex,
+        },
+    )
+    signed = sign_transaction(faucet, tx)
+    validate_transaction(signed, chain.params, state, height=4)
+    bonded = state.account(alice.address).bonded
+    burned = state.burned
+    apply_transaction(state, signed, height=4)
+
+    account = state.account(alice.address)
+    assert bonded == 10 * COINS
+    assert account.bonded == 0
+    assert account.registered_until_epoch == 4
+    assert account.banned_until == 4 + chain.params.unbond_delay
+    assert state.burned == burned + bonded
+    assert alice.address not in state.witnesses
+
+    same = sign_attestation(
+        alice.keypair,
+        network=chain.params.network_id,
+        height=3,
+        block_hash=block_hash_hex,
+        signer=alice.address,
+    )
+    redundant = sign_transaction(
+        faucet,
+        tx.model_copy(
+            update={
+                "payload": {
+                    **tx.payload,
+                    "second": same.model_dump(mode="json"),
+                }
+            }
+        ),
+    )
+    with pytest.raises(FinalityError, match="same block"):
+        check_state = state.copy()
+        check_state.ensure(live_chain.faucet_address).nonce = tx.nonce
+        validate_transaction(redundant, chain.params, check_state, height=4)
+
+
+def test_finality_state_survives_a_snapshot_round_trip(
+    live_chain: Any, protocol_accounts: Any
+) -> None:
+    chain = live_chain.chain
+    _, full = _checkpoint(chain, protocol_accounts)
+    _mine(
+        chain,
+        live_chain.accounts["carol"].keypair,
+        finality=full,
+        transaction=_transfer(
+            chain, live_chain.accounts["alice"].keypair, live_chain.accounts["bob"].address
+        ),
+    )
+    restored = type(chain.state).from_snapshot(chain.params, chain.state.snapshot())
+    assert restored.finalized_height == chain.state.finalized_height == 3
+    assert restored.finalized_hash == chain.state.finalized_hash
+    assert restored.state_root() == chain.state.state_root()
+
+
+def test_one_third_is_not_a_quorum_and_two_thirds_is() -> None:
+    assert threshold_reached(1, 3) is False
+    assert threshold_reached(2, 3) is True

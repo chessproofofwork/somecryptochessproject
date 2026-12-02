@@ -101,8 +101,8 @@ matchmaking protocol, the proof format, the anti-collusion rules and the chain.
   `WinProof`, and the games stored in block bodies are public, replayable and
   never pruned by the node. Draws are not proofs, are not committed to the
   chain and do not affect ratings. "Well played" is not a consensus property,
-  and the archive is only as permanent as the chain's finality, which is
-  currently reorg-based.
+  and the archive is only as permanent as the chain's finality: a 2/3
+  bonded-weight checkpoint is not reorged, but an unfinalised tip can be.
 - **Non-custodial settlement with decentralized validation.** User keys, the
   DEX and the HTLC bridge have no operator custodian, and any full node can
   validate the public record. The deployment is not completely decentralized:
@@ -117,8 +117,8 @@ matchmaking protocol, the proof format, the anti-collusion rules and the chain.
 - **A candidate long-term asset, not a proven one.** Supply is capped at
   21,000,000 ZQWX and issued on a predictable halving schedule; keys are hybrid
   Ed25519 + ML-DSA-65 with no classical fallback; consensus rules replay from
-  the chain. It is unaudited, has no finality gadget and has never run on
-  mainnet, so long-term safety remains a research hypothesis.
+  the chain, and a 2/3 bonded-weight checkpoint is final. It is unaudited and
+  has never run on mainnet, so long-term safety remains a research hypothesis.
 
 ### Capability matrix
 
@@ -137,7 +137,8 @@ out of scope. "Shipped" does not mean audited or mainnet-proven.
 | 2 | Decisive games are archived | **Shipped** | Proof-bearing blocks retain PGNs and the exporter reads them ([block.py](src/sccp/chain/block.py), [test_export_block_games.py](tests/unit/test_export_block_games.py)) |
 | 2 | Draws are archived or attested | **Not planned** | Draws never become proofs (`require_win=True`, [transcript.py](src/sccp/protocol/transcript.py)); no draw attestation is planned |
 | 2 | Game quality is a consensus property | **Not planned** | Move quality is not checked ([PROTOCOL.md §9.2](docs/design/PROTOCOL.md#92-why-quality-is-not-arbitrated-on-chain)); "well played" is an off-chain judgement |
-| 2 | The archive is permanent | **Partial** | Block bodies are not pruned, but reorgs and testnet resets can drop games and no finality gadget exists ([BONDS.md §3](docs/design/BONDS.md)) |
+| 2 | The archive is permanent | **Partial** | Block bodies are not pruned and a 2/3 bonded-weight checkpoint cannot be reorged ([BONDS.md §3](docs/design/BONDS.md), [test_chain_finality.py](tests/unit/test_chain_finality.py)); testnet resets still drop games and mainnet has never run |
+| 4 | A finalised block cannot be reorged | **Shipped** | Epoch-boundary attestations ride in a later header; `State.finalized_height` is in `state_root`, `/v1/status` reports it, and `Chain` refuses a conflicting heavier branch ([finality.py](src/sccp/chain/finality.py), [test_chain_finality.py](tests/unit/test_chain_finality.py)) |
 | 3 | User keys and funds are non-custodial | **Shipped** | Keyfiles are client-side and the node never signs for a user ([keys.py](src/sccp/crypto/keys.py), [test_keys.py](tests/unit/test_keys.py)) |
 | 3 | The DEX and bridge have no custodian | **Shipped** | Pool rules are consensus code and the ETH leg is an ownerless HTLC ([dex.py](src/sccp/chain/dex.py), [EthHtlc.sol](contracts/EthHtlc.sol), [test_dex.py](tests/unit/test_dex.py), [test_bridge_eth.py](tests/unit/test_bridge_eth.py)) |
 | 3 | Any node validates the chain | **Shipped** | Full nodes replay signatures, pairings, PGNs, claims and state roots ([verification.py](src/sccp/protocol/verification.py), [test_chain_block.py](tests/unit/test_chain_block.py)) |
@@ -146,7 +147,7 @@ out of scope. "Shipped" does not mean audited or mainnet-proven.
 | 4 | Supply is capped and issuance is predictable | **Shipped** | `21,000,000` cap and halving schedule in [config.py](src/sccp/config.py); [test_chain_block.py](tests/unit/test_chain_block.py) |
 | 4 | Keys are post-quantum hybrids with no fallback | **Shipped** | Version-1 addresses require Ed25519 + ML-DSA-65 ([keys.py](src/sccp/crypto/keys.py), [test_pq.py](tests/unit/test_pq.py)) |
 | 4 | Consensus is verifiable from the chain | **Shipped** | Blocks, proofs, transactions, DEX and timeouts replay from the public record ([verification.py](src/sccp/protocol/verification.py), [test_chain_block.py](tests/unit/test_chain_block.py)) |
-| 4 | Checkpoint finality exists | **Design-only** | [BONDS.md §3](docs/design/BONDS.md) describes finality attestations and the equivocation slash; no header field, finality state or slash transaction ships |
+| 4 | Checkpoint finality exists | **Shipped** | 2/3 bonded-weight attestations finalise an epoch boundary; `slash_equivocation` burns a contradictory signer, and `Chain` refuses a conflicting reorg ([finality.py](src/sccp/chain/finality.py), [test_chain_finality.py](tests/unit/test_chain_finality.py)) |
 | 4 | The asset is audited and mainnet-proven | **Partial** | Mainnet parameters and genesis exist, but no mainnet has launched and no external audit has closed; testnet coins are worthless |
 
 ### What this is
@@ -753,10 +754,13 @@ The prioritized list, acceptance criteria and improvement areas are in
   by losing, and no bond or panel is asked to judge intent.
 - **Sybil resistance is economic.** Bonds and diversity constraints raise the
   cost of self-play; they do not make it impossible.
-- **No finality gadget.** Headers carry no checkpoint or finality set, no block
-  is irreversibly final, and finality attestations plus the equivocation slash
-  are design-only (`docs/design/BONDS.md` §3). A block is only as settled as the
-  heaviest chain.
+- **Finality is a bond-weighted checkpoint, not a signature by one operator.**
+  An epoch-boundary block becomes final once roster seats holding 2/3 of the
+  eligible bonded weight attest to it; the chain refuses a conflicting heavier
+  branch below that height, and contradictory attestations burn the signer's
+  bond. Liveness still depends on enough bond weight attesting: a small or
+  offline roster reports a lag and waits. The mechanism is unaudited and has not
+  run on mainnet.
 - **Reward variance is high.** Draws earn nothing, so a miner wins maybe one
   game in five against a peer; individual miners may wait a long time between
   payouts, and pooling is an open question.

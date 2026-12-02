@@ -95,9 +95,9 @@ export function MinerRating({ address }: { address: string }): ReactNode {
           hint={`deviation ${formatRating(view.deviation)}`}
         />
         <StatCard
-          label="Record"
-          value={`${view.wins} / ${view.draws} / ${view.losses}`}
-          hint={`${formatInteger(view.games)} settled games`}
+          label="Decisive record"
+          value={`${view.wins} / ${view.losses}`}
+          hint={`${formatInteger(view.games)} wins and losses; draws do not settle`}
         />
         {wide && (
           <StatCard label="Volatility" value={formatRating(view.volatility, 4)} hint="Glicko-2 sigma" />

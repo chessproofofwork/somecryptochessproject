@@ -135,18 +135,14 @@ audit and the measurement a long testnet run provides.
 
 ### 3.1 Protocol and consensus
 
-- **Finality.** Cumulative work is still the only fork-choice rule. The design is
-  pinned down in [`BONDS.md`](BONDS.md) 3 -- an epoch-boundary checkpoint attested
-  by roster seats, 2/3 of bonded weight, a node refusing to reorg a finalised
-  block, and a proven double-signature burning the whole registration bond -- but
-  it is not wired into a block yet. Two pieces are missing and both are
-  prerequisites, not polish: the attestations must ride in a block *after* the
-  checkpoint, because a header cannot commit to signatures over itself, so
-  `connect_block` needs the checkpoint header passed in from the chain; and
-  something has to *produce* the signatures, which means a signing loop in the
-  engine miner and a node route to collect them. Shipping the header field before
-  either exists would repeat the `max_games_per_block` mistake: a consensus field
-  that nothing supplies.
+- **Finality.** Implemented in [`BONDS.md`](BONDS.md) 3: an epoch-boundary
+  checkpoint is attested by roster seats, 2/3 of bonded weight finalises it, a
+  node refuses to reorg below it, and a proven double-signature burns the whole
+  bonded balance (`chain/finality.py`, `BlockHeader.finality`,
+  `State.finalized_height`, `/v1/finality`, `/v1/status`). The build order was
+  the one required here: attestations and the collection route existed before
+  the header field. `reorg_depth` remains a separate confirmation-depth policy;
+  finality no longer depends on it.
 - **Upgrade signalling.** Header version plus activation height is still minimal,
   but the procedure is written down in [`UPGRADE.md`](UPGRADE.md): what a version
   bump means, the devnet → testnet → mainnet rehearsal, moving the pinned hashes

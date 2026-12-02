@@ -49,8 +49,8 @@ export function Games(): ReactNode {
       title="Games"
       subtitle={
         games.data === undefined
-          ? "settled proofs and the ones waiting for a block"
-          : `${formatInteger(games.data.total)} games · ${formatInteger(games.data.pending)} pending`
+          ? "decisive wins, plus the proofs waiting for a block"
+          : `${formatInteger(games.data.total)} decisive games · ${formatInteger(games.data.pending)} pending`
       }
       action={
         <View style={styles.controls}>

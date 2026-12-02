@@ -19,6 +19,7 @@ from sccp.protocol.models import (
     Beacon,
     Block,
     Color,
+    FinalityAttestation,
     MatchCertificate,
     ProtocolModel,
     ResultValue,
@@ -73,6 +74,47 @@ class NodeStatus(ProtocolModel):
     settle. Nodes that predate the field report nothing, which a reader must
     treat as *unknown* rather than zero.
     """
+    finalized_height: int = Field(default=0, ge=0)
+    """Highest epoch-boundary block this node has finalised by attestation."""
+    finalized_hash: str = ""
+    """The signed checkpoint hash at ``finalized_height`` (without its finality set)."""
+    finality_lag: int = Field(default=0, ge=0)
+    """``height - finalized_height``: how far the attested checkpoint trails the tip."""
+
+
+class FinalityCheckpointView(ProtocolModel):
+    """The checkpoint a finality set currently names, plus its weight."""
+
+    height: int = Field(ge=0)
+    block_hash: str
+    total_weight: int = Field(ge=0)
+    attested_weight: int = Field(ge=0)
+    threshold_met: bool
+    attestations: tuple[FinalityAttestation, ...] = ()
+
+
+class FinalityView(ProtocolModel):
+    """``GET /v1/finality``: the finalised height and the pending checkpoint."""
+
+    network: str = Field(min_length=1)
+    finalized_height: int = Field(ge=0)
+    finalized_hash: str = ""
+    finality_lag: int = Field(ge=0)
+    checkpoint: FinalityCheckpointView | None = None
+
+
+class FinalityAttestationAccepted(ProtocolModel):
+    """``POST /v1/finality/attestations``: what one submitted signature added."""
+
+    network: str = Field(min_length=1)
+    height: int = Field(ge=0)
+    block_hash: str
+    signer: str
+    accepted: bool = True
+    duplicate: bool = False
+    total_weight: int = Field(ge=0)
+    attested_weight: int = Field(ge=0)
+    threshold_met: bool
 
 
 class HtlcView(ProtocolModel):
@@ -506,7 +548,7 @@ class GameSummary(ProtocolModel):
 
 
 class GameList(ProtocolModel):
-    """``GET /v1/games``: pending proofs first, then newest settle first.
+    """``GET /v1/games``: decisive proofs only, pending first, newest settle first.
 
     ``total`` and ``pending`` count every game the node knows, not just the rows
     on this page. A pending proof appears only on the first page (it has no
@@ -517,6 +559,8 @@ class GameList(ProtocolModel):
     network: str = Field(min_length=1)
     total: int = Field(ge=0)
     pending: int = Field(ge=0)
+    wins_only: bool = True
+    """The archive contract: draws are not proofs and never appear here."""
     games: tuple[GameSummary, ...] = ()
 
 

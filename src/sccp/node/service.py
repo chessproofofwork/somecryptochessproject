@@ -35,8 +35,14 @@ from sccp.bridge.orders import (
     WithdrawOutcome,
     take_id,
 )
-from sccp.chain.block import block_hash
+from sccp.chain.block import block_hash, checkpoint_hash
 from sccp.chain.chain import Chain, StoredBlock
+from sccp.chain.finality import (
+    FinalityCheckpoint,
+    checkpoint_height_for_tip,
+    eligible_weights,
+    verify_attestations,
+)
 from sccp.chain.genesis import load_genesis
 from sccp.chain.mempool import Mempool
 from sccp.chain.state import HtlcRecord, ProofRecord, State, TokenRecord
@@ -72,6 +78,9 @@ from sccp.node.models import (
     DrandRound,
     EpochView,
     FaucetView,
+    FinalityAttestationAccepted,
+    FinalityCheckpointView,
+    FinalityView,
     GameList,
     GamePgn,
     GameSummary,
@@ -132,6 +141,8 @@ from sccp.node.provenance import ProvenanceIndex
 from sccp.protocol.models import (
     Beacon,
     Block,
+    FinalityAttestation,
+    FinalitySet,
     RosterMember,
     Transaction,
     Transcript,
@@ -385,6 +396,10 @@ class NodeService:
     """
     _minted_subsidy_cache: tuple[str, int] | None = field(default=None, repr=False, compare=False)
     """Cached fee-excluded native issuance, keyed by the tip hash it was summed at."""
+    _finality_attestations: dict[tuple[int, str], dict[str, FinalityAttestation]] = field(
+        default_factory=dict, repr=False, compare=False
+    )
+    """Off-chain collection of checkpoint signatures, keyed by ``(height, hash)``."""
 
     def __post_init__(self) -> None:
         if self.chain.params.network_id != self.params.network_id:
@@ -535,7 +550,188 @@ class NodeService:
             burned=self.chain.state.burned,
             minted_assets=dict(sorted(self.chain.state.minted_assets.items())),
             witnesses=len(self.chain.state.active_witnesses(self.chain.state.current_epoch())),
+            finalized_height=self.chain.state.finalized_height,
+            finalized_hash=self.chain.state.finalized_hash,
+            finality_lag=self.chain.height - self.chain.state.finalized_height,
         )
+
+    def latest_finality_checkpoint(self) -> FinalityCheckpoint | None:
+        """The newest epoch-boundary checkpoint this node still needs attestations for.
+
+        The checkpoint must be on the adopted branch, be newer than the state's
+        finalised height, and have an eligible bonded roster. A boundary with no
+        roster cannot reach a quorum, so the search walks back one epoch at a
+        time until it finds one.
+        """
+        height = checkpoint_height_for_tip(self.chain.height, self.params)
+        while height is not None and height > self.chain.state.finalized_height:
+            stored = self.chain.block_at_height(height)
+            if stored is not None:
+                checkpoint = FinalityCheckpoint(
+                    height=height,
+                    block_hash=checkpoint_hash(stored.header),
+                    state=stored.state,
+                )
+                if eligible_weights(checkpoint.state, height):
+                    return checkpoint
+            height -= self.params.epoch_length
+            if height < 0:
+                break
+        return None
+
+    def _finality_attestations_for(
+        self, checkpoint: FinalityCheckpoint
+    ) -> tuple[FinalityAttestation, ...]:
+        """The collected signatures for ``checkpoint``, in signer order."""
+        entries = self._finality_attestations.get((checkpoint.height, checkpoint.block_hash), {})
+        return tuple(entries[signer] for signer in sorted(entries))
+
+    def _finality_set(self, checkpoint: FinalityCheckpoint) -> FinalitySet | None:
+        """A valid set for ``checkpoint``, or ``None`` when nothing is collected."""
+        attestations = self._finality_attestations_for(checkpoint)
+        if not attestations:
+            return None
+        return FinalitySet(
+            height=checkpoint.height,
+            block_hash=checkpoint.block_hash,
+            attestations=attestations,
+        )
+
+    def finality_view(self) -> FinalityView:
+        """The finalised height and the pending checkpoint with its weight."""
+        state = self.chain.state
+        checkpoint = self.latest_finality_checkpoint()
+        view = FinalityView(
+            network=self.params.network_id,
+            finalized_height=state.finalized_height,
+            finalized_hash=state.finalized_hash,
+            finality_lag=self.chain.height - state.finalized_height,
+        )
+        if checkpoint is None:
+            return view
+        weights = eligible_weights(checkpoint.state, checkpoint.height)
+        total = sum(weights.values())
+        attestations = self._finality_attestations_for(checkpoint)
+        if not attestations:
+            return view.model_copy(
+                update={
+                    "checkpoint": FinalityCheckpointView(
+                        height=checkpoint.height,
+                        block_hash=checkpoint.block_hash,
+                        total_weight=total,
+                        attested_weight=0,
+                        threshold_met=False,
+                    )
+                }
+            )
+        result = verify_attestations(
+            checkpoint,
+            FinalitySet(
+                height=checkpoint.height,
+                block_hash=checkpoint.block_hash,
+                attestations=attestations,
+            ),
+            network=self.params.network_id,
+            block_height=checkpoint.height + 1,
+        )
+        return view.model_copy(
+            update={
+                "checkpoint": FinalityCheckpointView(
+                    height=checkpoint.height,
+                    block_hash=checkpoint.block_hash,
+                    total_weight=result.total_weight,
+                    attested_weight=result.attested_weight,
+                    threshold_met=result.threshold_met,
+                    attestations=attestations,
+                )
+            }
+        )
+
+    def submit_finality_attestation(
+        self, attestation: FinalityAttestation
+    ) -> FinalityAttestationAccepted:
+        """Verify and collect one checkpoint signature.
+
+        A signature is checked against the checkpoint's own roster, so a node
+        cannot collect a vote from a seat that was not eligible at that height.
+        Re-submitting the same signature is idempotent; a different signature by
+        the same signer for the same checkpoint is refused because it is exactly
+        the equivocation the slash transaction exists to punish.
+        """
+        if attestation.network != self.params.network_id:
+            raise ProtocolError(
+                f"attestation is for {attestation.network!r}, this node is "
+                f"{self.params.network_id!r}"
+            )
+        with self.write_lock:
+            checkpoint = self.chain.finality_checkpoint_at(
+                attestation.height, attestation.block_hash
+            )
+            if checkpoint is None:
+                raise NotFoundError(
+                    f"checkpoint {attestation.height}:{attestation.block_hash} "
+                    "is not on this node's adopted chain"
+                )
+            verify_attestations(
+                checkpoint,
+                FinalitySet(
+                    height=checkpoint.height,
+                    block_hash=checkpoint.block_hash,
+                    attestations=(attestation,),
+                ),
+                network=self.params.network_id,
+                block_height=checkpoint.height + 1,
+            )
+            key = (checkpoint.height, checkpoint.block_hash)
+            entries = self._finality_attestations.setdefault(key, {})
+            existing = entries.get(attestation.signer)
+            duplicate = existing is not None
+            if existing is not None and existing != attestation:
+                raise ProtocolError(
+                    f"{attestation.signer} already submitted a different signature "
+                    f"for checkpoint {checkpoint.height}"
+                )
+            entries[attestation.signer] = attestation
+            collected = tuple(entries[signer] for signer in sorted(entries))
+            combined = verify_attestations(
+                checkpoint,
+                FinalitySet(
+                    height=checkpoint.height,
+                    block_hash=checkpoint.block_hash,
+                    attestations=collected,
+                ),
+                network=self.params.network_id,
+                block_height=checkpoint.height + 1,
+            )
+            return FinalityAttestationAccepted(
+                network=self.params.network_id,
+                height=attestation.height,
+                block_hash=attestation.block_hash,
+                signer=attestation.signer,
+                duplicate=duplicate,
+                total_weight=combined.total_weight,
+                attested_weight=combined.attested_weight,
+                threshold_met=combined.threshold_met,
+            )
+
+    def _prune_finality(self) -> None:
+        """Drop collected signatures for checkpoints that are already final."""
+        cutoff = self.chain.state.finalized_height
+        for key in list(self._finality_attestations):
+            if key[0] <= cutoff:
+                self._finality_attestations.pop(key, None)
+
+    def finality_set_for_next_block(self, height: int) -> FinalitySet | None:
+        """The attestations a block at ``height`` should carry, if any.
+
+        Nothing is returned for a checkpoint at or above the block being built;
+        a header cannot carry signatures over itself. The builder re-verifies the
+        set against this chain and computes the resulting state root.
+        """
+        checkpoint = self.latest_finality_checkpoint()
+        if checkpoint is None or checkpoint.height >= height:
+            return None
+        return self._finality_set(checkpoint)
 
     def block(self, reference: str) -> BlockView:
         """Look a block up by height (decimal) or by 64-hex hash."""
@@ -1349,6 +1545,7 @@ class NodeService:
             network=self.params.network_id,
             total=len(self.chain.state.proofs) + pending_count,
             pending=pending_count,
+            wins_only=True,
             games=(*pending, *settled),
         )
 
@@ -1517,6 +1714,7 @@ class NodeService:
                 duplicate=duplicate,
             )
         if reorg is not None:
+            self._finality_attestations.clear()
             self.mempool.rebroadcast(
                 reorg.orphaned_transactions,
                 reorg.orphaned_proofs,
@@ -1538,6 +1736,7 @@ class NodeService:
         for proof in block.proofs:
             self.mempool.remove_proof(proof.proof_id)
         self.mempool.prune(self.height)
+        self._prune_finality()
         self._persist(stored)
         return BlockIngest(
             hash=digest,

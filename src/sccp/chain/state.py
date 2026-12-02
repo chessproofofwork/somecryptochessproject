@@ -881,6 +881,10 @@ class State:
     params: NetworkParams
     height: int = 0
     tip_hash: str = ZERO_HASH
+    finalized_height: int = 0
+    """Highest epoch-boundary block with 2/3 bonded-weight attestations."""
+    finalized_hash: str = ZERO_HASH
+    """The checkpoint hash that was finalised, excluding its finality set."""
     accounts: dict[str, Account] = field(default_factory=dict)
     proofs: dict[str, ProofRecord] = field(default_factory=dict)
     """``game_hash -> ProofRecord`` for every proof accepted into the chain."""
@@ -936,6 +940,8 @@ class State:
             self.difficulty = initial_difficulty(self.params)
         if self.height < 0:
             raise StateError("state height must be non-negative")
+        if self.finalized_height < 0 or self.finalized_height > self.height:
+            raise StateError("finalized_height must be between 0 and the tip height")
         if self.minted < 0:
             raise StateError("minted supply must be non-negative")
         if self.burned < 0:
@@ -1129,13 +1135,13 @@ class State:
     # -- commitments --------------------------------------------------------
 
     def state_root(self) -> str:
-        """Merkle root over account, DEX-pool, HTLC, swap-commitment and token leaves.
+        """Merkle root over account, DEX-pool, HTLC, swap-commitment, token and finality leaves.
 
         Account keys are bech32 addresses; pools, hash locks, commit-reveal
-        records and registered tokens are prefixed with ``pool:``, ``htlc:``,
-        ``swap_commit:`` and ``token:`` so the namespaces cannot collide. A chain
-        with none of those produces the same all-account root as before they
-        existed.
+        records, registered tokens and the finalised checkpoint are prefixed with
+        ``pool:``, ``htlc:``, ``swap_commit:``, ``token:`` and ``finality`` so the
+        namespaces cannot collide. A chain with none of those produces the same
+        all-account root as before they existed.
         """
         leaves: dict[str, object] = {
             address: account.as_dict() for address, account in self.accounts.items()
@@ -1148,6 +1154,11 @@ class State:
             leaves[f"swap_commit:{commitment}"] = record.as_dict()
         for name, token in self.tokens.items():
             leaves[f"token:{name}"] = token.as_dict()
+        if self.finalized_height > 0:
+            leaves["finality"] = {
+                "block_hash": self.finalized_hash,
+                "height": self.finalized_height,
+            }
         return merkle_root_hex(leaves)
 
     @staticmethod
@@ -1334,6 +1345,8 @@ class State:
             "network": self.network,
             "height": self.height,
             "tip_hash": self.tip_hash,
+            "finalized_height": self.finalized_height,
+            "finalized_hash": self.finalized_hash,
             "accounts": {
                 address: account.as_dict() for address, account in sorted(self.accounts.items())
             },
@@ -1555,6 +1568,8 @@ class State:
             params=params,
             height=_as_int(document.get("height"), "height"),
             tip_hash=str(document.get("tip_hash") or ZERO_HASH),
+            finalized_height=_as_int(document.get("finalized_height", 0), "finalized_height"),
+            finalized_hash=str(document.get("finalized_hash") or ZERO_HASH),
             accounts=accounts,
             proofs=proofs,
             proof_ids={str(key): str(value) for key, value in proof_ids_raw.items()},

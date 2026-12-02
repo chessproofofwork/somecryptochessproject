@@ -28,9 +28,11 @@ present tense and are stronger than those documents. Most gaps are policy and
 documentation, not hidden consensus bugs. One is structural and is resolved by
 narrowing the goal: **draws are never committed to the chain**, so the
 "permanent inventory" omits most well-played games; the recorded decision is to
-call it a decisive-game archive. The other is structural: **there is no finality
-gadget**, so "permanent" and "secure to hold long term" are economic claims
-rather than protocol guarantees.
+call it a decisive-game archive. The other was structural at audit time: **there
+was no finality gadget**, so "permanent" and "secure to hold long term" were
+economic claims rather than protocol guarantees. P3 added bonded checkpoints;
+the remaining limits are that it is unaudited, has not run on mainnet, and needs
+a live bonded quorum to finalise.
 
 ---
 
@@ -39,9 +41,9 @@ rather than protocol guarantees.
 | Goal | Verdict | One-line reason |
 | --- | --- | --- |
 | 1. An ongoing engine arena, open to everyone, with miner incentives | **Partially met** | Any UCI binary can run, winners are paid, P0 changed the mainnet policy to "any UCI engine; Stockfish is the default reference engine", and P1 added `--roster-source chain` so the relay admits chain-registered miners without a `relay.json` edit. Engine fingerprints and search limits remain self-declared, the arena has not run on mainnet, the derived rating is decisive-only, and a new miner still needs bond capital. |
-| 2. A permanent inventory of well-played games | **Partially met** | Decisive PGNs are archived in block bodies and never pruned, but the goal does not say the archive is decisive-only, quality is not a consensus property, reorgs and testnet resets can drop games, and mainnet has never run. |
+| 2. A permanent inventory of well-played games | **Partially met** | Decisive PGNs are archived in block bodies and never pruned, but the goal does not say the archive is decisive-only, quality is not a consensus property, unfinalised tips and testnet resets can still drop games, and mainnet has never run. |
 | 3. Completely decentralized and non-custodial | **Partially met** | User keys, the DEX and the HTLC bridge are genuinely non-custodial. "Completely decentralized" is not the current deployment: the seed list, explorer, clock-witness quorum and drand all have operator or external trust edges. P1 split the genesis grant into three tranches and published the policy; the manifest entries are template keys, not final custody, and must be replaced with three custodians' public wallet data before genesis freeze. |
-| 4. A secure asset to hold long term | **Not yet met** | The 21,000,000 cap and hybrid post-quantum keys are solid foundations, but the project is unaudited, has no finality gadget, has never run mainnet, and its bond/self-play economics are uncalibrated. |
+| 4. A secure asset to hold long term | **Not yet met** | The 21,000,000 cap and hybrid post-quantum keys are solid foundations, and P3 added 2/3 bonded-weight checkpoints; the project is still unaudited, has never run mainnet, and its bond/self-play economics are uncalibrated. |
 
 ---
 
@@ -180,6 +182,10 @@ play, and "strongest play rises" is not what the number measures.
 **Decision (11/30/26).** Keep the rating decisive-only. Label it a
 "decisive-game rating," remove or explicitly document the dead draw branch, and
 do not present it as a complete chess rating. Draws are not committed (A-07).
+
+**P2 update (11/30/26).** Done: `SettledGame` rejects draws, `scores` has no
+half-point branch, the API's `draws` counters are documented as always zero, and
+the explorer labels the record wins/losses.
 
 #### A-05 (Medium) — the miner incentive is unproven and early capital is concentrated
 
@@ -568,6 +574,12 @@ it to a clearly labelled future-work section), add "no finality" to README §8
 and to the goal, and implement checkpoints/attestations before claiming
 long-term settlement security.
 
+**P3 update (11/30/26).** Implemented: `BlockHeader.finality`, checkpoint
+attestations with 2/3 bonded-weight finality, `State.finalized_height` in
+`state_root`, reorg refusal below the finalised checkpoint, `/v1/finality` and
+`/v1/status` reporting, and the distinct `slash_equivocation` transaction. The
+finding is closed in code; it remains open for an external audit to check.
+
 #### A-17 (High) — unaudited, no mainnet, and the security budget is uncalibrated
 
 - `README.md:121` lists "Audited" under **"What this is not"** and adds "Do not
@@ -911,6 +923,13 @@ most of this: `build_win_proof` calls `validate_pgn(..., require_win=True)`
 the adopted chain (`ratings.py:161-177`). The work is to make the policy
 explicit, tested, and consistent.
 
+**Status (11/30/26): complete.** `SettledGame` now rejects a non-decisive result
+and has no draw score branch; `RatingPoint.draws`/`MinerRating.draws` remain in
+the API shape but are documented as always zero; `/v1/games` carries
+`wins_only: true`; the games list, PGN exporter and rating views say "decisive";
+and `tests/unit/test_chain_mempool.py` proves a fully signed drawn PGN is refused
+by mempool admission.
+
 **Protocol and docs:**
 
 - Keep `WinProof` as the only settlement artifact. Do not add a `DrawProof` or
@@ -939,6 +958,19 @@ rating result. Goal 2 says "decisive games." A drawn game is visibly outside
 consensus.
 
 ### 11.4 P3 — Finality/checkpoints (4-8 weeks)
+
+**Status (11/30/26): complete in-tree.** The build order below was followed:
+signatures and `/v1/finality` existed before `BlockHeader.finality`; the engine
+miner signs a checkpoint once per node-provided height/hash; the node's builder
+includes the collected set; `connect_block` receives the resolved checkpoint;
+`State.finalized_height`/`finalized_hash` are in `state_root`; `Chain` refuses a
+conflicting heavier branch below finality; `/v1/status` reports the height and
+lag; `slash_equivocation` burns a contradictory signer. Regression coverage is
+`tests/unit/test_chain_finality.py` (partial-set non-finality, 2/3 finality,
+non-roster rejection, restarted state round-trip, heavier conflicting fork
+refusal, node collection, equivocation slash). This is code-complete, not an
+audit or a mainnet claim: no external review has checked it and no mainnet has
+run it.
 
 Implement the design in `BONDS.md` §3, but in the order
 `IMPLEMENTATION_PLAN.md:138-149` requires:

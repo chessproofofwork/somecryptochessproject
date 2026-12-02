@@ -44,7 +44,11 @@ def register(app: FastAPI, service: NodeService) -> None:
         before_height: int | None = Query(default=None, ge=0),
         before_game_hash: str | None = Query(default=None, min_length=1),
     ) -> GameList:
-        """List proven games newest first with a paging cursor.
+        """List proven wins newest first with a paging cursor.
+
+        Only a decisive game becomes a ``WinProof``, so this is the archive of
+        wins: draws are not proofs and are never listed. ``wins_only`` is always
+        true and is the route's contract, not a filter.
 
         ``before_height`` and ``before_game_hash`` page through games at the same
         block tied on height, so an explorer never skips or repeats a game at a

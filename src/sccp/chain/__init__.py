@@ -12,6 +12,8 @@ Modules:
 - :mod:`sccp.chain.dex` -- constant-product pool arithmetic and pool ids.
 - :mod:`sccp.chain.storage` -- SQLite persistence, WAL mode and snapshots.
 - :mod:`sccp.chain.timeout` -- bonded timeout claims, disputes and finalisation.
+- :mod:`sccp.chain.finality` -- checkpoint attestations, 2/3 weight and the
+  equivocation slash.
 
 Nothing in this package performs network I/O or touches wall-clock time except
 where a caller injects an explicit timestamp; every consensus rule is a pure
@@ -25,6 +27,7 @@ __all__ = [
     "chain",
     "dex",
     "difficulty",
+    "finality",
     "mempool",
     "state",
     "storage",

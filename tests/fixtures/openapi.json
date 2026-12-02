@@ -296,6 +296,16 @@
             "minimum": 0.0,
             "type": "integer"
           },
+          "finality": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FinalitySet"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "height": {
             "minimum": 0.0,
             "type": "integer"
@@ -898,6 +908,191 @@
         ],
         "type": "object"
       },
+      "FinalityAttestation": {
+        "additionalProperties": false,
+        "properties": {
+          "block_hash": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "height": {
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "network": {
+            "maxLength": 32,
+            "minLength": 1,
+            "type": "string"
+          },
+          "signature": {
+            "pattern": "^[0-9a-f]{6748}$",
+            "type": "string"
+          },
+          "signer": {
+            "maxLength": 90,
+            "minLength": 8,
+            "pattern": "^[a-z0-9]+$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "network",
+          "height",
+          "block_hash",
+          "signer",
+          "signature"
+        ],
+        "type": "object"
+      },
+      "FinalityAttestationAccepted": {
+        "additionalProperties": false,
+        "properties": {
+          "accepted": {
+            "default": true,
+            "type": "boolean"
+          },
+          "attested_weight": {
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "block_hash": {
+            "type": "string"
+          },
+          "duplicate": {
+            "default": false,
+            "type": "boolean"
+          },
+          "height": {
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "network": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "signer": {
+            "type": "string"
+          },
+          "threshold_met": {
+            "type": "boolean"
+          },
+          "total_weight": {
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "network",
+          "height",
+          "block_hash",
+          "signer",
+          "total_weight",
+          "attested_weight",
+          "threshold_met"
+        ],
+        "type": "object"
+      },
+      "FinalityCheckpointView": {
+        "additionalProperties": false,
+        "properties": {
+          "attestations": {
+            "default": [],
+            "items": {
+              "$ref": "#/components/schemas/FinalityAttestation"
+            },
+            "type": "array"
+          },
+          "attested_weight": {
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "block_hash": {
+            "type": "string"
+          },
+          "height": {
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "threshold_met": {
+            "type": "boolean"
+          },
+          "total_weight": {
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "height",
+          "block_hash",
+          "total_weight",
+          "attested_weight",
+          "threshold_met"
+        ],
+        "type": "object"
+      },
+      "FinalitySet": {
+        "additionalProperties": false,
+        "properties": {
+          "attestations": {
+            "items": {
+              "$ref": "#/components/schemas/FinalityAttestation"
+            },
+            "minItems": 1,
+            "type": "array"
+          },
+          "block_hash": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "height": {
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "height",
+          "block_hash",
+          "attestations"
+        ],
+        "type": "object"
+      },
+      "FinalityView": {
+        "additionalProperties": false,
+        "properties": {
+          "checkpoint": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/FinalityCheckpointView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "finality_lag": {
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "finalized_hash": {
+            "default": "",
+            "type": "string"
+          },
+          "finalized_height": {
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "network": {
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "network",
+          "finalized_height",
+          "finality_lag"
+        ],
+        "type": "object"
+      },
       "FlagReceipt": {
         "additionalProperties": false,
         "properties": {
@@ -973,6 +1168,10 @@
           "total": {
             "minimum": 0.0,
             "type": "integer"
+          },
+          "wins_only": {
+            "default": true,
+            "type": "boolean"
           }
         },
         "required": [
@@ -1997,6 +2196,20 @@
         "additionalProperties": false,
         "properties": {
           "burned": {
+            "default": 0,
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "finality_lag": {
+            "default": 0,
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "finalized_hash": {
+            "default": "",
+            "type": "string"
+          },
+          "finalized_height": {
             "default": 0,
             "minimum": 0.0,
             "type": "integer"
@@ -3500,6 +3713,7 @@
           "timeout_claim",
           "timeout_dispute",
           "slash_evidence",
+          "slash_equivocation",
           "create_pool",
           "add_liquidity",
           "remove_liquidity",
@@ -4078,6 +4292,55 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/FaucetView"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/finality": {
+      "get": {
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FinalityView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/finality/attestations": {
+      "post": {
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FinalityAttestation"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FinalityAttestationAccepted"
                 }
               }
             }

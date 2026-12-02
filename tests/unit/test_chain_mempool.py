@@ -4,21 +4,116 @@ from __future__ import annotations
 
 from typing import Any
 
+import chess
 import pytest
 
 from sccp.chain.genesis import faucet_keypair
 from sccp.chain.mempool import Mempool, proof_size
 from sccp.chain.state import epoch_end_height
 from sccp.chain.tx import tx_size, txid
+from sccp.chess.pgn import validate_pgn
 from sccp.crypto.address import encode_address
-from sccp.errors import MempoolError
+from sccp.errors import MempoolError, PgnValidationError
+from sccp.protocol.models import OpeningRef, WinProof
+from sccp.protocol.transcript import (
+    create_result,
+    expected_from_certificate,
+    opening_hash,
+    render_transcript_pgn,
+    sign_certificate,
+    sign_result,
+)
+from sccp.serialization import Domain, domain_hex
 from sccp.wallet.service import WalletService
 
 COINS = 100_000_000
 
+DRAW_MOVES = (
+    "e3",
+    "a5",
+    "Qh5",
+    "Ra6",
+    "Qxa5",
+    "h5",
+    "Qxc7",
+    "Rah6",
+    "h4",
+    "f6",
+    "Qxd7+",
+    "Kf7",
+    "Qxb7",
+    "Qd3",
+    "Qxb8",
+    "Qh7",
+    "Qxc8",
+    "Kg6",
+    "Qe6",
+)
+
 
 def _pool(chain: Any) -> Mempool:
     return Mempool(params=chain.params, tip_state=chain.state, book=chain.book)
+
+
+def _drawn_proof(match: Any, accounts: Any) -> WinProof:
+    """A fully signed drawn game, wrapped as the ``WinProof`` a bad miner sends."""
+    opening = OpeningRef(
+        book_version="test",
+        line_id=0,
+        hash=opening_hash("test", 0, (), start_fen=chess.STARTING_FEN),
+        moves=(),
+        start_fen=chess.STARTING_FEN,
+    )
+    by_address = {account.address: account for account in accounts.values()}
+    certificate = match.certificate.model_copy(update={"opening": opening, "start_signatures": {}})
+    for seat in ("white", "black"):
+        address = getattr(certificate, seat)
+        certificate = sign_certificate(certificate, seat, by_address[address].keypair)
+
+    board = chess.Board()
+    for san in DRAW_MOVES:
+        board.push(board.parse_san(san))
+    pgn = render_transcript_pgn(certificate, board, result="1/2-1/2", termination="draw")
+    parsed = validate_pgn(
+        pgn,
+        params=match.params,
+        expected=expected_from_certificate(certificate),
+    )
+    result = create_result(certificate, parsed)
+    for seat in ("white", "black"):
+        address = getattr(certificate, seat)
+        result = sign_result(result, certificate, seat, by_address[address].keypair)
+
+    winner = certificate.white
+    loser = certificate.black
+    return WinProof(
+        network=certificate.network,
+        proof_id=domain_hex(
+            Domain.PROOF,
+            {
+                "game_hash": parsed.game_hash,
+                "match_id": certificate.match_id,
+                "winner": winner,
+            },
+        ),
+        game_hash=parsed.game_hash,
+        match_id=certificate.match_id,
+        epoch=certificate.epoch,
+        round=certificate.round,
+        winner=winner,
+        loser=loser,
+        winner_seat="white",
+        result="1/2-1/2",
+        termination="draw",
+        plies=parsed.plies,
+        move_commitment=result.move_commitment,
+        low_ply=parsed.low_ply,
+        variant=certificate.variant,
+        opening=opening,
+        pgn=pgn,
+        certificate=certificate,
+        result_signatures=result.result_signatures,
+    )
 
 
 def _transfer(chain: Any, to: str, amount: int = 10 * COINS, fee: int | None = None) -> Any:
@@ -195,6 +290,33 @@ def test_rebroadcast_reports_what_was_re_admitted(
     stale_tip = chain.state.copy()
     stale_tip.ensure(tx.sender).nonce = 1
     assert pool.rebroadcast((tx,), tip_state=stale_tip) == (0, 0), "the nonce is spent"
+
+
+def test_a_signed_draw_cannot_enter_the_mempool(
+    live_chain: Any, chain_match: Any, protocol_accounts: Any
+) -> None:
+    """A valid draw transcript is not a settlement artifact.
+
+    Both seats sign the drawn result, so every signature check passes; the
+    admission path still refuses it because a ``WinProof`` requires a decisive
+    replay. This is the end-to-end counterpart to ``require_win`` in
+    ``validate_pgn``: a draw cannot become a mempool proof or a block body.
+    """
+    chain = live_chain.chain
+    match = chain_match(chain, epoch=3)
+    drawn = _drawn_proof(match, protocol_accounts)
+    assert drawn.result == "1/2-1/2"
+
+    with pytest.raises(MempoolError, match="needs a win"):
+        _pool(chain).add_proof(drawn)
+
+    with pytest.raises(PgnValidationError, match="needs a win"):
+        validate_pgn(
+            drawn.pgn,
+            params=chain.params,
+            expected=expected_from_certificate(drawn.certificate),
+            require_win=True,
+        )
 
 
 def test_a_rematch_needs_a_cooldown_above_zero(live_chain: Any, chain_match: Any) -> None:

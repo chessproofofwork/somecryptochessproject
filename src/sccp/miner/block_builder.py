@@ -29,6 +29,7 @@ from sccp.chain.block import (
 )
 from sccp.chain.chain import Chain, Reorg
 from sccp.chain.difficulty import Difficulty, next_difficulty, seal_valid
+from sccp.chain.finality import apply_finality_set
 from sccp.chain.mempool import Mempool
 from sccp.chain.state import (
     MAX_RECENT_TIMESTAMPS,
@@ -41,7 +42,7 @@ from sccp.config import NetworkParams
 from sccp.crypto.address import encode_address
 from sccp.crypto.pq import HybridKeypair
 from sccp.errors import ChainError
-from sccp.protocol.models import Block, BlockHeader
+from sccp.protocol.models import Block, BlockHeader, FinalitySet
 
 MAX_SEAL_ATTEMPTS: int = 1 << 24
 """Upper bound on seal nonces before giving up; ``seal_bits = 0`` needs one."""
@@ -75,6 +76,8 @@ class BlockBuilder:
     mempool: Mempool
     keypair: HybridKeypair | None = None
     miner_address: str | None = None
+    finality: FinalitySet | None = None
+    """Checkpoint attestations to include and apply, collected by the node."""
 
     @property
     def miner(self) -> str:
@@ -256,6 +259,7 @@ class BlockBuilder:
             beacon_hash=beacon_hash,
             drand_round=drand.round if drand is not None else None,
             drand_signature=drand.signature if drand is not None else None,
+            finality=self.finality,
             wins_required=difficulty.wins_required,
             seal_bits=difficulty.seal_bits,
             seal_nonce=0,
@@ -286,6 +290,19 @@ class BlockBuilder:
         work.credit_coinbase(miner, value, height)
         for asset, amount in rewards.items():
             work.credit_asset_coinbase(miner, asset, amount, height)
+
+        if self.finality is not None:
+            checkpoint = self.chain.finality_checkpoint_at(
+                self.finality.height, self.finality.block_hash
+            )
+            if checkpoint is None:
+                raise ChainError("the finality set names a checkpoint that is not on this chain")
+            apply_finality_set(
+                work,
+                self.finality,
+                checkpoint,
+                block_height=height,
+            )
 
         draft = Block(
             header=provisional,

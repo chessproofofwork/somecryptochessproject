@@ -61,8 +61,6 @@ TAU: Final = 0.5
 PROVISIONAL_GAMES: Final = 10
 """Below this many settled games a rating is flagged provisional."""
 
-DRAW_RESULT: Final = "1/2-1/2"
-
 DISTRIBUTION_MIN: Final = 1000
 DISTRIBUTION_MAX: Final = 2000
 DISTRIBUTION_STEP: Final = 100
@@ -140,7 +138,13 @@ def update_rating(
 
 @dataclass(frozen=True, slots=True)
 class SettledGame:
-    """One verified game, as the chain settled it."""
+    """One verified decisive game, as the chain settled it.
+
+    Only a win becomes a :class:`~sccp.protocol.models.WinProof`, so a settled
+    game always has a winner and a loser. The constructor rejects a draw rather
+    than carrying an unreachable half-point branch: a drawn PGN is a valid
+    transcript, but it is not a settlement artifact and never reaches a rating.
+    """
 
     game_hash: str
     epoch: int
@@ -150,11 +154,13 @@ class SettledGame:
     loser: str
     result: str
 
+    def __post_init__(self) -> None:
+        if self.result not in ("1-0", "0-1"):
+            raise RatingError(f"a settled game must be decisive, got result {self.result!r}")
+
     @property
     def scores(self) -> tuple[tuple[str, float], tuple[str, float]]:
-        """``(address, score)`` for both seats; a draw splits the point."""
-        if self.result == DRAW_RESULT:
-            return ((self.winner, 0.5), (self.loser, 0.5))
+        """``(address, score)`` for both seats; every settled game is decisive."""
         return ((self.winner, 1.0), (self.loser, 0.0))
 
 
@@ -189,6 +195,7 @@ class RatingPoint:
     games: int
     wins: int
     draws: int
+    """Always zero: draws are not settlement artifacts and never move a rating."""
     losses: int
 
 
@@ -203,6 +210,7 @@ class MinerRating:
     games: int
     wins: int
     draws: int
+    """Always zero. The view is a decisive-game record, not a chess score."""
     losses: int
     first_epoch: int
     last_epoch: int
@@ -247,6 +255,7 @@ class _MinerState:
     games: int = 0
     wins: int = 0
     draws: int = 0
+    """Kept at zero so the API shape is stable; only wins and losses settle."""
     losses: int = 0
     first_epoch: int = 0
     last_epoch: int = 0
@@ -261,14 +270,16 @@ class _MinerState:
         return cls(first_epoch=epoch, last_epoch=epoch, applied_epoch=epoch - 1)
 
     def record(self, score: float, height: int) -> None:
-        """Count one result and remember where it settled."""
+        """Count one decisive result and remember where it settled."""
         self.games += 1
         if score == 1.0:
             self.wins += 1
-        elif score == 0.5:
-            self.draws += 1
-        else:
+        elif score == 0.0:
             self.losses += 1
+        else:
+            # ``SettledGame`` rejects draws and every score it produces is 0 or
+            # 1, so a half-point here is a caller bug, not a rating input.
+            raise RatingError(f"a settled game cannot score {score}")
         self.last_height = max(self.last_height, height)
 
     def point(self, epoch: int, height: int) -> RatingPoint:

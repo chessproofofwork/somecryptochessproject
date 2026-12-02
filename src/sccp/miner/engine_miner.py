@@ -29,6 +29,7 @@ from typing import cast
 import chess
 import httpx
 
+from sccp.chain.finality import sign_attestation
 from sccp.chain.state import State
 from sccp.chess.engines import Engine
 from sccp.chess.pgn import validate_pgn
@@ -60,6 +61,7 @@ from sccp.protocol.clocks import (
 from sccp.protocol.models import (
     ClockEvidence,
     Color,
+    FinalityAttestation,
     FlagReceipt,
     MatchCertificate,
     MoveMessage,
@@ -612,6 +614,23 @@ class NodeClient:
             raise RelayError("node /v1/proofs did not return an object")
         return document
 
+    def finality(self) -> Mapping[str, object]:
+        """The node's finalised height and pending checkpoint."""
+        document = self._http.get("/v1/finality")
+        if not isinstance(document, Mapping):
+            raise RelayError("node /v1/finality did not return an object")
+        return document
+
+    def submit_finality_attestation(self, attestation: FinalityAttestation) -> Mapping[str, object]:
+        """Submit one signed checkpoint attestation."""
+        document = self._http.post(
+            "/v1/finality/attestations",
+            attestation.model_dump(mode="json", by_alias=True),
+        )
+        if not isinstance(document, Mapping):
+            raise RelayError("node /v1/finality/attestations did not return an object")
+        return document
+
     def close(self) -> None:
         """Close the transport."""
         self._http.close()
@@ -747,6 +766,8 @@ class EngineMiner:
         self.books: dict[str, ReceiptBook] = {}
         self._witness_clients: dict[str, RelayClient] = {}
         self.refusals: list[str] = []
+        self._last_finality_attestation: tuple[int, str] | None = None
+        """The checkpoint this process last signed, so one poll does not resign it."""
 
     # -- identity and wallet plans -----------------------------------------
 
@@ -832,11 +853,57 @@ class EngineMiner:
         if reason not in self.refusals:
             self.refusals.append(reason)
 
+    def _attest_finality(self) -> None:
+        """Sign and submit the node's pending epoch-boundary checkpoint.
+
+        The node decides which checkpoint is current and verifies the signature
+        against the roster that existed there. This loop only has to notice a
+        new ``(height, block_hash)`` and sign it once; a duplicate submission is
+        idempotent, but avoiding one saves a 3.3 KiB hybrid signature every poll.
+        """
+        if self.node is None:
+            return
+        finality_query = getattr(self.node, "finality", None)
+        submit = getattr(self.node, "submit_finality_attestation", None)
+        if finality_query is None or submit is None:
+            return
+        try:
+            document = finality_query()
+        except RelayError as exc:
+            self._refuse(f"finality: {exc}")
+            return
+        checkpoint = document.get("checkpoint")
+        if not isinstance(checkpoint, Mapping):
+            return
+        height = checkpoint.get("height")
+        block_hash = checkpoint.get("block_hash")
+        if not isinstance(height, int) or isinstance(height, bool):
+            return
+        if not isinstance(block_hash, str):
+            return
+        marker = (height, block_hash)
+        if marker == self._last_finality_attestation:
+            return
+        try:
+            attestation = sign_attestation(
+                self.config.keypair,
+                network=self.config.network,
+                height=height,
+                block_hash=block_hash,
+                signer=self.address,
+            )
+            submit(attestation)
+        except RelayError as exc:
+            self._refuse(f"finality: {exc}")
+            return
+        self._last_finality_attestation = marker
+
     # -- the polling loop ---------------------------------------------------
 
     def run_once(self) -> MinerTick:
         """Poll the relay once and act on every match this miner owns."""
         before = len(self.refusals)
+        self._attest_finality()
         submitted: list[PipelineAction] = []
         if self.pipeline is not None:
             try:

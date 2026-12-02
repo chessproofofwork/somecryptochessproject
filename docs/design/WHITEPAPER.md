@@ -1272,7 +1272,8 @@ block chain.
 | `reveal` | Reveal the availability nonce |
 | `timeout_claim` | Open a bonded claim that an opponent flagged |
 | `timeout_dispute` | Answer a claim with a later signed move |
-| `slash_evidence` | Prove witness equivocation |
+| `slash_evidence` | Prove clock-witness equivocation |
+| `slash_equivocation` | Prove a finality signer attested two checkpoint hashes at one height |
 | `create_pool` | Create a DEX pair and make its first deposit |
 | `add_liquidity` | Deposit both sides of a pool and mint LP shares |
 | `remove_liquidity` | Burn LP shares and withdraw both sides pro rata |
@@ -1711,13 +1712,15 @@ contract (snapshotted in `tests/fixtures/openapi.json`):
 
 | Route | Purpose |
 | --- | --- |
-| `GET /v1/status` | Network, height, tip, sync, mempool, minted and burned totals and the epoch's witness count |
+| `GET /v1/status` | Network, height, tip, sync, mempool, minted and burned totals, the epoch's witness count and the finalised height/lag |
 | `GET /v1/params` | Effective network parameters, including each variant and its asset |
 | `GET /v1/blocks` | Newest blocks first, paged, with proof counts per variant |
 | `GET /v1/blocks/bodies` | Whole blocks, newest first and paged, for pull-sync |
 | `GET /v1/blocks/{reference}` | A validated block |
 | `POST /v1/blocks` | Submit a block; 202 when the parent is unknown |
 | `GET /v1/difficulty` | Current and next difficulty, with retarget history |
+| `GET /v1/finality` | Finalised checkpoint and the attestation set still collecting weight |
+| `POST /v1/finality/attestations` | Submit one seat's epoch-boundary checkpoint signature |
 | `GET /v1/accounts/{address}` | Native and per-asset balances, bond, nonce and registration |
 | `GET /v1/mempool` | Pending transaction and proof ids |
 | `GET /v1/policy` | This node's mempool bounds, fee floor and per-client write limits (policy, not consensus) |
@@ -1974,7 +1977,7 @@ claim otherwise.
 | Forge availability | Commit/reveal with chain-stored commitment; reveal window | Withholding still biases the entry set on a network without drand (devnet) |
 | Relay lies about a flag | Witness-signed receipts, quorum, bonds, slashing | A corrupted witness quorum can lie |
 | Miner withholds a proof | Claim window; proof remains valid until expiry | Lost opportunity, not a safety break |
-| Long-range fork | Cumulative work; no finality gadget | A heavier history wins, even if old |
+| Long-range fork | A 2/3 bonded-weight epoch-boundary checkpoint is final and a conflicting branch is refused; equivocation burns the signer's bond | Below finality the tip is cumulative-work only, and a checkpoint needs a live roster quorum |
 | Eclipse a node | A node names peers from several operators (`--peer`/`--peer-file`), warns when it has fewer than two, prefers a diversity heuristic for pairing, and caps untrusted table entries per host and subnet; seed discovery is opt-in and pinned to vetted addresses | Still no DHT and no automatic diversity enforcement in the table beyond the caps; an operator with one seed inherits that seed's liveness |
 | DoS the HTTP API | Validation before storage, size caps, peer bans | No auth, rate limiting or TLS |
 | Stolen wallet key | Passphrase-encrypted keyfile | Key compromise is identity compromise |
@@ -1986,12 +1989,18 @@ claim otherwise.
 
 ### 16.5 Finality
 
-There is no finality gadget. A block is "confirmed" only in the economic sense
-that a heavier competing branch is expensive to build. A deep reorg is possible
-in principle if an attacker can produce more cumulative work. The `reorg_depth`
-parameter is reserved and not currently enforced. Applications should wait for a
-confirmation depth appropriate to the value at risk and should not treat a
-testnet confirmation as final.
+Cumulative work chooses between branches, but an epoch-boundary block can become
+final by attestation. A roster seat signs
+`H("sccp/v1/checkpoint", {network, height, block_hash})` for the block at an
+epoch end, where `block_hash` excludes the header's finality set. The
+attestations ride in a later block header; when the set reaches 2/3 of the
+eligible bonded weight, `State.finalized_height` advances and a node refuses to
+adopt a heavier branch whose block at that height is different. Below the
+finalised checkpoint a deep reorg is still possible in principle if an attacker
+can produce more cumulative work, and a checkpoint with insufficient live bond
+weight simply lags. `slash_equivocation` burns the whole bonded balance of a
+seat that signs two different hashes for one height. `reorg_depth` remains a
+separate confirmation-depth policy; finality does not depend on it.
 
 ### 16.6 Privacy and anonymity
 
@@ -2068,6 +2077,7 @@ strong chess. Do not describe a proof as "proof of honest play".
 | Constant-product DEX: pools, LP shares, swaps, reserves committed in `state_root` | Implemented |
 | ETH↔ZQWX bridge: consensus HTLCs, `EthHtlc` contract and Foundry tests, off-consensus order book, CLI and web flows | Implemented; the deployed ETH contract is operator configuration |
 | Browser wallet: hybrid ledger signing, certificates, bridge orders and takes | Implemented |
+| Finality: 2/3 bonded-weight epoch-boundary checkpoints, reorg refusal and `slash_equivocation` | Implemented; unaudited and not yet exercised on mainnet |
 | GHCR image build and SSH testnet deploy workflow | Implemented |
 
 ### 17.2 Planned or incomplete
@@ -2083,7 +2093,6 @@ strong chess. Do not describe a proof as "proof of honest play".
 | Light client / SPV proofs | Not implemented |
 | P2P encryption, discovery, NAT traversal | Not implemented |
 | Mainnet launch and audit | Not done |
-| Finality gadget | Not planned for v1 |
 
 ### 17.3 Next work
 
