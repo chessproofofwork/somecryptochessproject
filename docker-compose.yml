@@ -181,10 +181,16 @@ services:
       - testnet
       - --config
       - /stack/relay.json
+      # The config is policy only (timeout, round cadence, opening round). The
+      # roster comes from /v1/epochs/{e}, so a miner that registers and reveals
+      # availability joins without an operator editing relay.json or restarting
+      # this service.
+      - --roster-source
+      - chain
       - --store
       - /stack/relay-state.json
-      # Follow the chain: the config pins epoch 3, and the relay moves onto each
-      # later epoch the chain opens, so proofs stay claimable past the bootstrap.
+      # Follow the chain: each later epoch replaces the beacon and roster, so
+      # proofs stay claimable past the bootstrap.
       - --node
       - http://node:8645
       - --node-poll-seconds

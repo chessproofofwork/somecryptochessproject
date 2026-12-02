@@ -741,7 +741,11 @@ sccp --network devnet miner run --key miner.key \
 `relay.json` is a small document — `network`, a `beacon`, a `roster` of addresses
 with their public keys and engine fingerprints, and optional `timeout_seconds` /
 `round_seconds` / `open_round` — and a running node can hand you all of it for
-the epoch you want:
+the epoch you want. You can also skip the file for the roster entirely with
+`--roster-source chain --node http://127.0.0.1:8645`: the relay reads
+`GET /v1/epochs/{e}` and follows later epochs, so a devnet miner that registers
+and covers an epoch with availability is admitted without an edit. The file is
+still a curated fallback and the only way to pin a roster without a node.
 
 ```bash
 curl -s http://127.0.0.1:8645/v1/epochs/4 | python -c '

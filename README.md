@@ -94,8 +94,9 @@ matchmaking protocol, the proof format, the anti-collusion rules and the chain.
   Miners play under the same pairing, opening and proof rules, but not on the
   same hardware: consensus cannot observe engine identity, search limits or
   machine speed. A win contributes to a block claim that pays the subsidy; a
-  draw earns nothing. The shipped relay still admits only the roster in
-  `relay.json`; permissionless admission is not implemented yet.
+  draw earns nothing. The relay can now build its roster from chain
+  registrations and availability (`--roster-source chain`), so admission does
+  not require an operator to edit `relay.json`.
 - **A public archive of decisive, legally verified games.** A win becomes a
   `WinProof`, and the games stored in block bodies are public, replayable and
   never pruned by the node. Draws are not proofs, are not committed to the
@@ -105,9 +106,14 @@ matchmaking protocol, the proof format, the anti-collusion rules and the chain.
 - **Non-custodial settlement with decentralized validation.** User keys, the
   DEX and the HTLC bridge have no operator custodian, and any full node can
   validate the public record. The deployment is not completely decentralized:
-  the shipped relay roster, seed list, explorer origin, clock-witness quorum
-  and drand each add an operator or external trust edge. A single key holds the
-  4,200 ZQWX mainnet bootstrap grant until a disbursement plan exists.
+  the seed list, explorer origin, clock-witness quorum and drand each add an
+  operator or external trust edge. Mainnet genesis allocates 6 bps of ZQWX
+  (12,600 ZQWX) as three 4,200 ZQWX bootstrap tranches for three people: the
+  operator and two prospective custodians. The entries currently in the manifest
+  are template keys, not final custody; before launch each custodian will create
+  their own wallet and share only its address and public key, then the manifest
+  and genesis hash will be regenerated. The distribution policy is public in
+  [`BOOTSTRAP.md`](docs/design/BOOTSTRAP.md), but it is not consensus-enforced.
 - **A candidate long-term asset, not a proven one.** Supply is capped at
   21,000,000 ZQWX and issued on a predictable halving schedule; keys are hybrid
   Ed25519 + ML-DSA-65 with no classical fallback; consensus rules replay from
@@ -123,10 +129,10 @@ out of scope. "Shipped" does not mean audited or mainnet-proven.
 
 | Goal | Property | Status | Evidence and limit |
 | --- | --- | --- | --- |
-| 1 | Any UCI engine may enter | **Partial** | `open_engine` runs any UCI binary and pinning is opt-in ([engines.py](src/sccp/chess/engines.py), [test_engine_pinning.py](tests/unit/test_engine_pinning.py)); the shipped relay still filters by `relay.json` ([matchmaker.py](src/sccp/miner/matchmaker.py)) |
+| 1 | Any UCI engine may enter | **Shipped** | `open_engine` runs any UCI binary and pinning is opt-in ([engines.py](src/sccp/chess/engines.py), [test_engine_pinning.py](tests/unit/test_engine_pinning.py)); the chain roster admits every registered miner with an engine fingerprint and positive quota ([epoch_follower.py](src/sccp/miner/epoch_follower.py)) |
 | 1 | Same rules, not same hardware | **Shipped** | Beacon-derived pairing, colour and opening ([pairing.py](src/sccp/protocol/pairing.py)); engine identity, search limit and hardware are not observed |
 | 1 | Wins are the only paid claim | **Shipped** | `build_win_proof` requires a decisive PGN ([transcript.py](src/sccp/protocol/transcript.py)); only proofs enter a block ([block.py](src/sccp/chain/block.py)); [test_pgn_valid.py](tests/unit/test_pgn_valid.py) |
-| 1 | Permissionless relay admission | **Design-only** | `relay.json` is the current admission path ([matchmaker.py](src/sccp/miner/matchmaker.py)); a chain-backed relay roster is planned |
+| 1 | Permissionless relay admission | **Shipped** | `matchmaker run --roster-source chain --node URL` bootstraps from `/v1/epochs/{e}` and follows later epochs ([epoch_follower.py](src/sccp/miner/epoch_follower.py), [test_epoch_follower.py](tests/unit/test_epoch_follower.py)); a static `relay.json` remains a curated fallback |
 | 1 | Sybil or collusion resistance is cryptographic | **Not planned** | Self-play remains possible; registration bonds and pairing diversity raise its cost ([BONDS.md §1-2](docs/design/BONDS.md), [README.md §3.3](README.md#33-self-play-sybils-and-collusion)), and no quality or collusion proof exists |
 | 2 | Decisive games are archived | **Shipped** | Proof-bearing blocks retain PGNs and the exporter reads them ([block.py](src/sccp/chain/block.py), [test_export_block_games.py](tests/unit/test_export_block_games.py)) |
 | 2 | Draws are archived or attested | **Not planned** | Draws never become proofs (`require_win=True`, [transcript.py](src/sccp/protocol/transcript.py)); no draw attestation is planned |
@@ -136,7 +142,7 @@ out of scope. "Shipped" does not mean audited or mainnet-proven.
 | 3 | The DEX and bridge have no custodian | **Shipped** | Pool rules are consensus code and the ETH leg is an ownerless HTLC ([dex.py](src/sccp/chain/dex.py), [EthHtlc.sol](contracts/EthHtlc.sol), [test_dex.py](tests/unit/test_dex.py), [test_bridge_eth.py](tests/unit/test_bridge_eth.py)) |
 | 3 | Any node validates the chain | **Shipped** | Full nodes replay signatures, pairings, PGNs, claims and state roots ([verification.py](src/sccp/protocol/verification.py), [test_chain_block.py](tests/unit/test_chain_block.py)) |
 | 3 | Venue and operations are decentralized | **Partial** | The public relay, seed publisher, explorer origin and witness keys are still operator-run ([seed list](data/seeds.json)); independent relays, seeds, witnesses and mirrors are planned |
-| 3 | The genesis grant has no custodian | **Partial** | A single key holds the 4,200 ZQWX mainnet bootstrap grant ([mainnet-premine.json](genesis/mainnet-premine.json)); a disbursement or renunciation plan is still required |
+| 3 | The genesis grant has no custodian | **Partial** | Three 4,200 ZQWX tranches total 6 bps ([mainnet-premine.json](genesis/mainnet-premine.json)); the policy is public ([BOOTSTRAP.md](docs/design/BOOTSTRAP.md)). The committed entries are template keys, not final custody; the planned three custodians will replace them with their own public wallet data before genesis freeze |
 | 4 | Supply is capped and issuance is predictable | **Shipped** | `21,000,000` cap and halving schedule in [config.py](src/sccp/config.py); [test_chain_block.py](tests/unit/test_chain_block.py) |
 | 4 | Keys are post-quantum hybrids with no fallback | **Shipped** | Version-1 addresses require Ed25519 + ML-DSA-65 ([keys.py](src/sccp/crypto/keys.py), [test_pq.py](tests/unit/test_pq.py)) |
 | 4 | Consensus is verifiable from the chain | **Shipped** | Blocks, proofs, transactions, DEX and timeouts replay from the public record ([verification.py](src/sccp/protocol/verification.py), [test_chain_block.py](tests/unit/test_chain_block.py)) |
@@ -318,7 +324,7 @@ hash and signature, so testnet transactions and proofs are invalid on mainnet.
 | Header seal difficulty | 0 bits | 16 bits (retargeted) |
 | Block subsidy | 50 coins | 50 coins, halves every 210,000 blocks |
 | Max supply | none (test coins) | 21,000,000 ZQWX; C960's custom-token cap is 21,000,000 |
-| Genesis allocation | 1,000,000 ZQWX faucet, a 5 ZQWX/5 C960 demo pool and a completed 1-ZQWX HTLC | 2 bps ZQWX (4,200) bootstrap grant; no token allocation |
+| Genesis allocation | 1,000,000 ZQWX faucet, a 5 ZQWX/5 C960 demo pool and a completed 1-ZQWX HTLC | 6 bps ZQWX (12,600): three 2-bps (4,200) bootstrap tranches; no token allocation |
 | Coinbase maturity | 40 blocks | 100 blocks |
 | Registration bond | 10 coins | 500 coins |
 | Registration validity | 20 epochs | 30 epochs |
@@ -336,18 +342,29 @@ hash and signature, so testnet transactions and proofs are invalid on mainnet.
 `devnet` (in-process, mock engines, zero seal difficulty) exists for tests and CI.
 All values above are provisional and live in `src/sccp/config.py`.
 
-Mainnet is planned to launch with **standard-chess mining first**. The 2 bps
-ZQWX grant is 4,200 ZQWX: the initial k=3 roster - four miners at the 500 ZQWX
-registration bond plus three clock witnesses at the 50 ZQWX witness bond - needs
+Mainnet is planned to launch with **standard-chess mining first**. Genesis
+allocates 6 bps of ZQWX (12,600 ZQWX) as three 2-bps (4,200 ZQWX) bootstrap
+tranches for three people: the operator and two prospective custodians. Each
+tranche can fund one initial k=3 roster - four miners at the 500 ZQWX
+registration bond plus three clock witnesses at the 50 ZQWX witness bond - for
 2,150 ZQWX, leaving 2,050 for transaction fees, slashed-bond top-ups and
-additional miners. It is a bootstrap budget, not enough to fund full target
-throughput at k=3; the roster is expected to grow from mined subsidies and fees.
+additional miners. The combined grant is a bootstrap budget, not enough to fund
+full target throughput at k=3; the roster is expected to grow from mined
+subsidies and fees. The current `.secrets` keyfiles and the addresses in the
+manifest are **template keys**, not final custody. Before launch, each custodian
+will create a dedicated mainnet wallet and share only the address and hybrid
+public key; the operator will replace the three manifest entries, regenerate
+`genesis/mainnet.json`, update the pinned hash and retire the template keys.
+Never send or commit a keyfile, passphrase, seed or mnemonic. The policy, handoff
+procedure and disbursement/renunciation rules are in
+[`docs/design/BOOTSTRAP.md`](docs/design/BOOTSTRAP.md).
+
 C960 is registered at genesis as an ordinary custom token with ticket `0960`
 and no allocation, so C960 remains mined-only and C960 miners still need a small
-ZQWX balance for fees and the 10 ZQWX timeout bond. The grant is public in
-`genesis/mainnet-premine.json`; `scripts/make_genesis.py` pins the manifest total
-to exactly 2 bps so neither an accidental mint nor a dropped tranche changes the
-chain.
+ZQWX balance for fees and the 10 ZQWX timeout bond. The addresses and public keys
+are in `genesis/mainnet-premine.json`; `scripts/make_genesis.py` pins the manifest
+total to exactly 6 bps so neither an accidental mint nor a dropped tranche changes
+the chain.
 
 The ETH bridge is pinned to one Ethereum environment per SCCP network: devnet to
 Anvil (chain id `31337`), testnet to Sepolia (`11155111`) and mainnet to Ethereum
@@ -379,6 +396,7 @@ responsibility rather than a construction phase.
 │   │   ├── PROTOCOL.md               # normative wire formats and consensus rules
 │   │   ├── WHITEPAPER.md             # the implementation end to end, in prose
 │   │   ├── BIG_PICTURE.md            # wallet, bridge, DEX and variant-token design
+│   │   ├── BOOTSTRAP.md              # genesis tranches, custody and faucet plan
 │   │   ├── THREAT_MODEL.md           # adversary model and residual risk
 │   │   ├── ECONOMICS.md              # issuance, bonds, reward variance, attack cost
 │   │   └── IMPLEMENTATION_PLAN.md    # next steps and improvement areas
@@ -509,12 +527,16 @@ python scripts/fetch_engine.py --engine stockfish-19 --dest ./bin
 # Verify a PGN offline: replays every move and prints the canonical game hash
 sccp verify pgn game.pgn --network testnet
 
-# Run the matchmaking relay (beacon + roster + engine fingerprints in relay.json).
+# Run the matchmaking relay with a static roster file.
 # --witness-key makes it sign the clock receipts; --round-seconds opens a round
 # on that interval (0 or omitted disables the scheduler); --node makes it move
 # onto each later epoch's beacon/roster as the chain opens it.
 sccp matchmaker run --config relay.json --store ./relay-state.json \
     --witness-key relay.key --round-seconds 900 --node http://127.0.0.1:8645
+
+# Or take the roster from the chain, with no relay.json roster:
+sccp matchmaker run --roster-source chain --node http://127.0.0.1:8645 \
+    --store ./relay-state.json --witness-key relay.key --round-seconds 900
 
 # Verify a win proof offline against a public context document
 sccp verify proof proof.json --context context.json --network testnet

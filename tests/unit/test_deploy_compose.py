@@ -175,6 +175,13 @@ def test_the_traffic_command_speaks_the_flags_the_generator_accepts(
     assert options.witness_urls == ("http://witness-2:8647", "http://witness-3:8648")
 
 
+def test_the_public_relay_builds_its_roster_from_the_chain() -> None:
+    """A deploy that keeps the static roster would gate the open arena again."""
+    relay = _service_block(COMPOSE.read_text(encoding="utf-8"), "relay")
+    assert _option_arguments(relay, "--roster-source") == ["chain"]
+    assert _option_arguments(relay, "--node") == ["http://node:8645"]
+
+
 def test_the_stack_runs_three_clock_witnesses() -> None:
     """The relay signs, and two independent services audit and co-sign.
 

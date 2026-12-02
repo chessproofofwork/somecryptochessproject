@@ -577,7 +577,10 @@ liveness choice, not evidence. Restart-safe state is a JSON document
 replay their SAN list on load and live clocks are re-based as described above.
 
 `sccp matchmaker run --config relay.json [--witness-key relay.key]
-[--round-seconds 900] [--sweep-seconds 1] [--allow-unwitnessed-rounds]` reads:
+[--round-seconds 900] [--sweep-seconds 1] [--allow-unwitnessed-rounds]` reads a
+static config. With `--roster-source chain --node URL`, `--config` is optional:
+the relay starts from that node's current `GET /v1/epochs/{e}` and follows later
+epochs, so the static document below is only a curated fallback.
 
 ```json
 {"network": "testnet",
@@ -1503,20 +1506,12 @@ about height 0.
                 "asset": "<64-hex id derived from ticket 0960>", "...": "..."}}
  ],
  "allocations": [
-   {"address": "sccp1...", "public_key": "hex", "amount": 4200000000000},
-   {"address": "sccp1...", "public_key": "hex",
-    "asset": "<64-hex C960 id>", "amount": 52500000000000}
+   {"address": "sccp1...", "public_key": "hex", "amount": 420000000000},
+   {"address": "sccp1...", "public_key": "hex", "amount": 420000000000},
+   {"address": "sccp1...", "public_key": "hex", "amount": 420000000000}
  ],
- "pools": [
-   {"creator": "sccp1...", "amount_a": 500000000, "amount_b": 500000000,
-    "asset_b": "<64-hex C960 id>"}
- ],
- "htlcs": [
-   {"sender": "sccp1...", "beneficiary": "sccp1...", "hashlock": "64 hex",
-    "amount": 100000000, "timelock_height": 1000, "status": "claimed",
-    "preimage": "64 hex", "created_at_height": 0, "closed_at_height": 0,
-    "nonce": 1000000}
- ],
+ "pools": [],
+ "htlcs": [],
  "hash": "64 hex chars"}
 ```
 
@@ -1548,15 +1543,19 @@ amount in escrow, `claimed` debits the sender and credits the beneficiary, and
 that opens its hashlock. Genesis pools and HTLCs are limited to height 0 and are
 part of `state_root`.
 
-Mainnet allocates **2 basis points of the ZQWX cap** — 4,200 ZQWX — at genesis as
-a bootstrap grant, and **no custom-token supply**: every C960 in existence is
-mined (or, on testnet only, seeded as demo liquidity). The grant is sized for the
-initial standard-chess k=3 roster and is not a token allocation; C960 remains
-mined-only. The public address and basis points live in
-`genesis/mainnet-premine.json`; the private key is not part of the repository.
-`scripts/make_genesis.py` refuses to generate a document unless the manifest's
-tranches total exactly those two basis points, so neither an accidental mint nor
-a silently dropped grant can change the chain.
+Mainnet allocates **6 basis points of the ZQWX cap** — 12,600 ZQWX in three
+2-basis-point (4,200 ZQWX) tranches — at genesis as bootstrap capital, and **no
+custom-token supply**: every C960 in existence is mined (or, on testnet only,
+seeded as demo liquidity). Each tranche is sized for one initial standard-chess
+k=3 roster and is not a token allocation; C960 remains mined-only. The public
+addresses, keys and basis points live in `genesis/mainnet-premine.json`; private
+keys are not part of the repository. The committed entries are **template keys**:
+three custodians will replace them with their own public wallet data before the
+genesis freeze, which changes the genesis hash. The handoff and disbursement
+policy are in [`BOOTSTRAP.md`](BOOTSTRAP.md). `scripts/make_genesis.py` refuses to
+generate a document unless the manifest's tranches total exactly six basis
+points, so neither an accidental mint nor a silently dropped tranche can change
+the chain.
 
 Testnet also seeds a ZQWX/C960 pool with 5 coins per side and one completed
 1-ZQWX HTLC, using published demo keys, so `GET /v1/pools` and `GET /v1/htlcs`

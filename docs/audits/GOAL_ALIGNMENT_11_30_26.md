@@ -38,9 +38,9 @@ rather than protocol guarantees.
 
 | Goal | Verdict | One-line reason |
 | --- | --- | --- |
-| 1. An ongoing engine arena, open to everyone, with miner incentives | **Partially met** | Any UCI binary can run, winners are paid, and P0 changed the mainnet policy to "any UCI engine; Stockfish is the default reference engine". The shipped relay still admits only addresses in `relay.json`, engine fingerprints and search limits are self-declared, and the derived rating is decisive-only. |
+| 1. An ongoing engine arena, open to everyone, with miner incentives | **Partially met** | Any UCI binary can run, winners are paid, P0 changed the mainnet policy to "any UCI engine; Stockfish is the default reference engine", and P1 added `--roster-source chain` so the relay admits chain-registered miners without a `relay.json` edit. Engine fingerprints and search limits remain self-declared, the arena has not run on mainnet, the derived rating is decisive-only, and a new miner still needs bond capital. |
 | 2. A permanent inventory of well-played games | **Partially met** | Decisive PGNs are archived in block bodies and never pruned, but the goal does not say the archive is decisive-only, quality is not a consensus property, reorgs and testnet resets can drop games, and mainnet has never run. |
-| 3. Completely decentralized and non-custodial | **Partially met** | User keys, the DEX and the HTLC bridge are genuinely non-custodial. "Completely decentralized" is not the current deployment: the relay roster, seed list, explorer, clock-witness quorum and drand all have operator or external trust edges. |
+| 3. Completely decentralized and non-custodial | **Partially met** | User keys, the DEX and the HTLC bridge are genuinely non-custodial. "Completely decentralized" is not the current deployment: the seed list, explorer, clock-witness quorum and drand all have operator or external trust edges. P1 split the genesis grant into three tranches and published the policy; the manifest entries are template keys, not final custody, and must be replaced with three custodians' public wallet data before genesis freeze. |
 | 4. A secure asset to hold long term | **Not yet met** | The 21,000,000 cap and hybrid post-quantum keys are solid foundations, but the project is unaudited, has no finality gadget, has never run mainnet, and its bond/self-play economics are uncalibrated. |
 
 ---
@@ -126,6 +126,15 @@ roster from chain registrations and availability commitments. Keep `relay.json`
 as a static fallback for a deliberately curated private venue, not for the
 public relay.
 
+**Resolved in P1 (11/30/26).** `sccp matchmaker run --roster-source chain --node
+URL` bootstraps from `/v1/status` and `/v1/epochs/{e}`, and `EpochFollower`
+keeps advancing the beacon and roster as the chain opens later epochs
+(`miner/epoch_follower.py`). A miner with an engine fingerprint and positive
+quota is admitted when its availability epoch opens, with no file edit or relay
+restart; `tests/unit/test_epoch_follower.py` covers the no-`relay.json` start.
+The Compose `relay` service now sets `--roster-source chain`. The static document
+remains a curated fallback, as decided.
+
 #### A-03 (Medium) — "same terms" is not enforced
 
 Three separate things can differ between two miners that the protocol does not
@@ -176,9 +185,9 @@ do not present it as a complete chess rating. Draws are not committed (A-07).
 
 The arithmetic in `ECONOMICS.md` is honest and unflattering at the margin:
 
-- mainnet bond 500 ZQWX (`config.py:745`); genesis grant 4,200 ZQWX
-  (`README.md:278`, `genesis/mainnet-premine.json`), so at most **8.4 bonds**
-  exist at height 0;
+- at audit time, mainnet bond 500 ZQWX (`config.py:745`) and genesis grant 4,200
+  ZQWX (`README.md:278`, `genesis/mainnet-premine.json`), so at most **8.4
+  bonds** existed at height 0;
 - `k = 3` over at most 5 games per epoch, so one or two wins pay nothing
   (`ECONOMICS.md:108-115`);
 - draws pay nothing (`ECONOMICS.md:165-170`);
@@ -202,6 +211,12 @@ centralizing bootstrap even though the allocation is public and fixed.
 whitepaper. Calibrate bond and subsidy on the 30-day testnet before claiming the
 incentive works; consider whether the first roster should be funded by a
 vesting/faucet-like path rather than one key.
+
+**P1 update (11/30/26).** The grant is now 6 bps (12,600 ZQWX) in three 2-bps
+tranches, so height 0 has at most **25.2** mainnet bonds rather than 8.4, and
+[`../design/BOOTSTRAP.md`](../design/BOOTSTRAP.md) publishes the bootstrap-roster
+program. The new-miner capital gate remains: a miner still needs 500 ZQWX plus
+fees, and the 30-day soak still has to show whether the incentive works.
 
 #### A-06 (Low) — three anti-collusion sentences overclaim
 
@@ -448,11 +463,11 @@ claim more than it provides.
 
 #### A-14 (Low) — "no operator holds the coins" versus the premine
 
-`genesis/mainnet-premine.json` allocates 2 basis points of ZQWX (4,200) to one
-address labelled `sccp-bootstrap`; `PROTOCOL.md:1551-1556` says the private key
-is not in the repository but does not name the holder; `README.md:278` repeats
-the grant. This is the only source of ZQWX at height 0 and therefore the only
-initial bond capital (8.4 bonds at 500 ZQWX).
+At audit time, `genesis/mainnet-premine.json` allocated 2 basis points of ZQWX
+(4,200) to one address labelled `sccp-bootstrap`; `PROTOCOL.md:1551-1556` said
+the private key was not in the repository but did not name the holder;
+`README.md:278` repeated the grant. That was the only source of ZQWX at height 0
+and therefore the only initial bond capital (8.4 bonds at 500 ZQWX).
 
 **Impact.** The grant is not a custodian of user funds, but it is an
 operator-held coin allocation. The goal's absolute wording ("No operator holds
@@ -462,6 +477,17 @@ the coins") is false at genesis, and the grant holder can seed the first roster.
 renunciation plan in the goal or the genesis docs; consider a public lockup or
 a published disbursement schedule. If the grant is intentionally centralized
 bootstrap capital, say so.
+
+**P1 update (11/30/26).** The grant is now **6 bps (12,600 ZQWX)** in three
+2-bps (4,200 ZQWX) tranches. The committed manifest entries are **template
+keys**, not final custody: they exist to rehearse the split and pin the total.
+The operator intends to recruit two more people, have all three custodians create
+their own mainnet wallets, and replace each address/public key in the manifest
+before launch. The handoff procedure, minimum bootstrap program, no-pre-sale rule
+and renunciation paths are in [`../design/BOOTSTRAP.md`](../design/BOOTSTRAP.md).
+Until the final keys replace the templates and a new genesis hash is published,
+this finding remains open. The improvement is a three-way allocation and a
+written handoff plan, not proof of three independent custodians today.
 
 #### A-15 (Info) — the non-custodial parts are genuinely aligned
 
@@ -568,12 +594,12 @@ external review and soak results before calling it safe to hold.
 
 #### A-18 (Medium) — premine and early concentration
 
-`genesis/mainnet-premine.json` puts 4,200 ZQWX in one key. At a 500 ZQWX bond,
-that is 8.4 bonds, or a roster of eight miners with almost nothing left for
-fees; the grant holder can also fund miners and choose who receives the first
-capital. `ECONOMICS.md:152-161` proposes keeping the 500 bond and requiring the
-30-day testnet to show a self-play return below the cost of capital before
-freezing it.
+At audit time, `genesis/mainnet-premine.json` put 4,200 ZQWX in one key. At a
+500 ZQWX bond, that was 8.4 bonds, or a roster of eight miners with almost
+nothing left for fees; the grant holder could also fund miners and choose who
+received the first capital. `ECONOMICS.md:152-161` proposes keeping the 500 bond
+and requiring the 30-day testnet to show a self-play return below the cost of
+capital before freezing it.
 
 **Impact.** The supply cap is honest (the premine is counted), but the launch
 distribution is concentrated: early issuance accrues to the grant holder and
@@ -583,6 +609,16 @@ issuer allocation, even though there is no ongoing issuer.
 **Recommendation.** Disclose the beneficiary and control; consider a vesting or
 renunciation plan; or broaden the genesis distribution. At minimum, do not use
 "no issuer" without the genesis-grant caveat.
+
+**P1 update (11/30/26).** The allocation is broadened to three 2-bps tranches
+(6 bps total) and the policy is in
+[`../design/BOOTSTRAP.md`](../design/BOOTSTRAP.md). At 500 ZQWX per bond, the
+grant now covers at most 25.2 bonds rather than 8.4, but it is still genesis
+capital held by an operator set. The manifest entries are templates, not final
+custody; they must be replaced by three custodians' public wallet data before
+genesis freeze. The template-key handoff and the policy-only disbursement plan
+remain findings until that replacement is published and the 30-day soak
+calibrates the bond.
 
 #### A-19 (Low) — the long-term security budget is not modelled
 
@@ -643,7 +679,7 @@ two contradictory statements a few screens apart.
 | "a successful collusion fraud proof slashes it" | `README.md:211` | The quality/challenge/panel layer was removed (`PROTOCOL.md:808-870`); there is no collusion or quality slash. `SLASH_EVIDENCE` covers clock witnesses (`chain/tx.py:424`, `:1604-1607`) and `apply_stall_slash` covers a proven stall | Delete or point to the two slashes that exist |
 | "Refusing to co-sign forfeits the match bond" | `README.md:216` | There is no match bond (`BONDS.md:14-22`); the registration bond is not slashed for liveness failures (`BONDS.md:24-29`) | Correct the sentence |
 | "Every settled match is a real ... game" | `README.md:95-96` | Draws never become `WinProof`s (`PROTOCOL.md:185`, `WHITEPAPER.md:624`); only decisive games are archived | Say "every decisive match"; do not add draw attestations |
-| "No operator holds the coins, the keys or the game record" | `README.md:99-100` | A single key holds the 4,200 ZQWX grant (`genesis/mainnet-premine.json`); the relay holds draw transcripts; the relay roster is operator-edited | Qualify the claim |
+| "No operator holds the coins, the keys or the game record" | `README.md:99-100` | At audit time a single key held the 4,200 ZQWX grant (`genesis/mainnet-premine.json`); P1 split it into three template tranches and scheduled the custodian handoff; the relay holds draw transcripts and its roster was operator-edited | Qualify the claim and publish the three-custodian handoff |
 | "nodes_per_move is pinned ... expected work is identical" | `README.md:259` | `--nodes-per-move` and `--depth` override it (`cli/miner.py:214-221`); hardware is unobserved | Say "same rules, not same hardware" |
 | "Completely decentralized" | `README.md:99` | The shipped relay is a roster whitelist (`RUN_A_TESTNET_MINER.md:401-403`); the seed list is one publisher/one peer (`data/seeds.json`); the explorer is one origin | Say "decentralized validation, non-custodial settlement" |
 | Finality checkpoints and `slash_equivocation` exist | `BONDS.md:1-5`, `:50-84` | No header field, no finality tx, not wired (`IMPLEMENTATION_PLAN.md:138-147`); `WHITEPAPER.md:1980-1989` says there is none | Mark §3 as design, not implemented |
@@ -823,6 +859,18 @@ same property. `pytest tests/unit/test_docs_addresses.py` stays green.
 
 ### 11.2 P1 — Open arena and open relay admission (1-2 weeks)
 
+**Status (11/30/26): complete.** The policy table allows any UCI engine with
+Stockfish as the default reference engine; the relay has a `roster_source =
+"chain"` mode that builds `RosterEntry` objects from `/v1/epochs/{e}` and follows
+later epochs; the no-`relay.json` admission test is
+`tests/unit/test_epoch_follower.py::test_a_chain_roster_admits_a_miner_without_a_relay_json_file`;
+and [`../design/BOOTSTRAP.md`](../design/BOOTSTRAP.md) publishes the 6-bps
+three-tranche genesis custody/disbursement/faucet plan. The manifest currently
+holds template keys; replacing them with three custodians' public wallet data is
+a pre-launch gate, not an open P1 code item. The remaining operational gap is
+that a new miner still needs bond capital and two epochs of availability before
+its first match.
+
 **Decision: open arena.** Any UCI engine can play. Stockfish is the default
 reference engine, not an admission requirement, and the engine fingerprint is a
 self-declared label, not a proof of identity.
@@ -842,11 +890,13 @@ self-declared label, not a proof of identity.
 3. **Replace "same terms."** Say "same rules, not same hardware." The protocol
    cannot observe engine identity, search limit or hardware. The fingerprint is
    a label, not a proof.
-4. **Publish the bootstrap plan.** Disclose who controls the 4,200 ZQWX genesis
-   grant, and publish a vesting, disbursement or renunciation plan. For testnet,
-   provide a bond faucet or a public bootstrap-roster program so a new miner is
-   not blocked by 500 ZQWX of initial capital. Calibrate the bond and subsidy
-   only after the 30-day soak.
+4. **Publish the bootstrap plan.** Done: the grant is 6 bps in three 2-bps
+   tranches and [`../design/BOOTSTRAP.md`](../design/BOOTSTRAP.md) discloses the
+   template-key handoff, the minimum bootstrap-roster program, the no-pre-sale
+   rule and the renunciation paths. For testnet, the existing faucet is the bond
+   source; a persistent public quota remains future work. Calibrate the bond and
+   subsidy only after the 30-day soak. The final three custodian keys, manifest,
+   genesis hash and pin are a pre-launch gate.
 
 **Acceptance.** The policy table says "any UCI engine"; no document says pinned
 Stockfish is required; a new miner joins without operator action; the goal no

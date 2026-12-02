@@ -243,7 +243,7 @@ There are three parameter sets:
 | Network | Purpose | Address prefix | Genesis |
 | --- | --- | --- | --- |
 | `testnet` | Public, valueless integration network | `sccpt1...` | Pinned testnet genesis with a faucet allocation, a seeded ZQWX/C960 pool and a completed SCCP HTLC |
-| `mainnet` | Reserved production parameters | `sccp1...` | Pinned mainnet genesis with a 2-basis-point (4,200 ZQWX) bootstrap grant |
+| `mainnet` | Reserved production parameters | `sccp1...` | Pinned mainnet genesis with 6 basis points of ZQWX (12,600) in three 4,200 ZQWX bootstrap tranches |
 | `devnet` | Deterministic in-process tests and demos | `sccpt1...` | Pinned deterministic genesis with a faucet allocation |
 
 The network id is inside transaction hashes, game hashes, certificates,
@@ -1667,13 +1667,17 @@ root. It is loaded from a pinned document; its hash must equal
 `params.genesis_hash`. A network with no pinned hash still parses the document,
 but production callers are expected to pin it.
 
-The genesis state contains the initial allocations. Mainnet allocates 2 basis
-points of the ZQWX cap — 4,200 ZQWX — as a bootstrap grant and no custom-token
-supply; its public address is in `genesis/mainnet-premine.json`. The launch plan
-is standard-chess mining first, and the grant is sized for the initial k=3 roster;
-C960 is a genesis-registered custom token but remains mined-only. Testnet and
-devnet include a faucet allocation under a
-published deterministic key, and testnet also seeds a ZQWX/C960 pool
+The genesis state contains the initial allocations. Mainnet allocates 6 basis
+points of the ZQWX cap — 12,600 ZQWX in three 2-basis-point (4,200 ZQWX)
+tranches — as bootstrap capital and no custom-token supply; the public addresses
+are in `genesis/mainnet-premine.json`. The launch plan is standard-chess mining
+first, each tranche is sized for one initial k=3 roster, and C960 is a
+genesis-registered custom token but remains mined-only. The manifest entries are
+currently template keys; each of three custodians will create a wallet and
+supply only public data before launch, when the addresses, document and pinned
+hash are replaced. The handoff and disbursement/renunciation policy are in
+[`BOOTSTRAP.md`](BOOTSTRAP.md). Testnet and devnet include a faucet allocation
+under a published deterministic key, and testnet also seeds a ZQWX/C960 pool
 and a completed ZQWX bridge HTLC. Mainnet has no faucet. Every later block must
 descend from the genesis block; a document with a different genesis hash is a
 different chain.
@@ -1888,13 +1892,16 @@ A block's cost has three parts:
 
 The reward is the block subsidy plus fees. On mainnet the subsidy starts at 50
 coins and halves every 210,000 blocks, with a 21,000,000-coin cap. Genesis
-allocates 2 basis points of that cap (4,200 ZQWX) as a bootstrap grant and no
-custom-token supply, so every C960 in existence is mined. The grant covers the initial
-standard-chess k=3 roster (2,150 ZQWX) and leaves 2,050 for fees, top-ups and
-additional miners; it is not sized for full target throughput, so the roster is
-expected to grow from mined subsidies. The private key is not in the repository
-and the on-chain grant is auditable in `genesis/mainnet-premine.json`. Testnet
-and devnet rewards are valueless.
+allocates 6 basis points of that cap (12,600 ZQWX) as three 4,200 ZQWX bootstrap
+tranches and no custom-token supply, so every C960 in existence is mined. Each
+tranche covers one initial standard-chess k=3 roster (2,150 ZQWX) and leaves
+2,050 for fees, top-ups and additional miners; the combined grant is not sized
+for full target throughput, so the roster is expected to grow from mined
+subsidies. The private keys are not in the repository; the manifest currently
+carries template addresses and hybrid public keys, and three custodians will
+replace them with their own public wallet data before launch. The custody and
+disbursement plan is in [`BOOTSTRAP.md`](BOOTSTRAP.md). Testnet and devnet rewards
+are valueless.
 
 A stall is the one loss a seat can choose instead of playing on, so it has its
 own price: finalising a `time_forfeit` claim charges the flagged seat 10% of the
@@ -2195,8 +2202,10 @@ sccp --data-dir ./data faucet send --network testnet \
 
 The faucet is a local command that submits a transfer from the published
 deterministic genesis key. It is not a public service and it does not exist on
-mainnet. Mainnet parameters have no faucet; their 2-bps genesis premine is
-described in [section 14.8](#148-genesis) and `genesis/mainnet-premine.json`.
+mainnet. Mainnet parameters have no faucet; the 6-bps, three-tranche genesis
+allocation and bootstrap policy are described in
+[`BOOTSTRAP.md`](BOOTSTRAP.md),
+[section 14.8](#148-genesis) and `genesis/mainnet-premine.json`.
 
 ### 18.5 Register and commit availability
 
@@ -2224,12 +2233,19 @@ beacon. The registration bond must be funded from spendable balance.
 ```bash
 sccp matchmaker run --config relay.json --store ./relay-state.json \
     --witness-key relay.key --round-seconds 900
+
+# The public relay takes its roster from the chain instead of a file.
+sccp matchmaker run --roster-source chain --node http://127.0.0.1:8645 \
+    --store ./relay-state.json --witness-key relay.key --round-seconds 900
 ```
 
 `relay.json` supplies the network, beacon/epoch, roster, engine fingerprints and
-match configuration. `--store` persists sessions and receipts across restarts.
-`--witness-key` makes the relay sign clock receipts. `--round-seconds`
-optionally opens the next round on an interval.
+match configuration. With `--roster-source chain` the node's
+`GET /v1/epochs/{e}` supplies the beacon and roster, and a miner that registers
+and covers an epoch with availability is admitted in that epoch without an
+operator edit; `relay.json` becomes optional policy. `--store` persists sessions
+and receipts across restarts. `--witness-key` makes the relay sign clock
+receipts. `--round-seconds` optionally opens the next round on an interval.
 
 The relay is not a trusted matchmaker. It can refuse service, but it cannot
 change a proof's pairing, colour, opening or result without producing something
