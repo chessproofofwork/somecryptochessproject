@@ -376,7 +376,7 @@ Anvil (chain id `31337`), testnet to Sepolia (`11155111`) and mainnet to Ethereu
 
 ## 5. Repository layout
 
-Every module below ships in the 0.51.1 tree. Comments name the module's main
+Every module below ships in the 0.52.0 tree. Comments name the module's main
 responsibility rather than a construction phase.
 
 ```text

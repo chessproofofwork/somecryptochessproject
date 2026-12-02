@@ -5,6 +5,59 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
+## [0.52.0] - 2026-11-30
+
+The finality release. 0.51.1 treated a decisive game as permanent only as an
+economic claim: a heavier branch could still replace the block that settled it.
+This release adds bonded checkpoint finality and makes wins-only settlement
+explicit. It is a minor release because the block header gains an optional
+finality set and the consensus rule that a conflicting branch must not cross a
+finalised checkpoint. A 0.51.x node does not accept a block that carries a
+finality set, so a fleet upgrades together; blocks with no finality set, and the
+genesis hash, are unchanged.
+
+### Added
+
+- **Bonded checkpoint finality (`chain/finality.py`).** At an epoch boundary a
+  roster miner may sign a checkpoint, and attestations travel in a later block
+  header. The checkpoint is final when signatures cover two thirds of the
+  bonded weight eligible at that height. `State.finalized_height` and
+  `State.finalized_hash` are committed by `state_root` and survive snapshots;
+  `Chain` refuses to adopt a heavier branch whose block at the finalised height
+  differs from the checkpoint. The devnet/testnet rule that a zero `min_bond`
+  counts each eligible seat once keeps finality testable without capital
+  weighting.
+- **Finality collection API.** `GET /v1/finality` returns the pending checkpoint
+  and collected attestations; `POST /v1/finality/attestations` verifies a
+  roster signature and stores it idempotently. `GET /v1/status` reports
+  `finalized_height`, `finalized_hash` and `finality_lag`.
+- **`slash_equivocation`.** A transaction carrying two signed attestations for
+  the same height and different block hashes burns the accused signer's entire
+  bonded balance, removes its witness record, de-registers it and bans it.
+- **Miner and explorer support.** The engine miner signs a new checkpoint once
+  and submits it, the node miner includes collected attestations in the next
+  block, and the explorer status bar shows finalised height and lag.
+
+### Changed
+
+- **Settlement is wins-only.** `SettledGame` no longer has a draw branch, and a
+  drawn PGN cannot become a proof. Ratings replay remains decisive-only, with
+  `draws` retained as an always-zero compatibility field. `GET /v1/games`
+  advertises `wins_only: true`, and the list, detail, ratings and PGN surfaces
+  label the archive as decisive games.
+
+### Notes
+
+- `tests/unit/test_chain_finality.py` covers the 2/3 threshold, 1/3 rejection,
+  non-roster signers, snapshot recovery, conflicting-fork refusal, node
+  collection and equivocation slashing. The miner test proves a checkpoint is
+  signed once and the next checkpoint advances.
+- The full suite passes 1,697 tests; the web app passes 245 tests plus its
+  typecheck and production build.
+- Finality is unaudited and has not run on mainnet. It requires a live bonded
+  quorum; without one the chain keeps cumulative-work fork choice below the
+  latest finalised checkpoint.
+
 ## [0.51.1] - 2026-11-30
 
 The project goals release. The README now states, in one place, what the chain
