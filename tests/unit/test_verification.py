@@ -10,7 +10,7 @@ from sccp.chess.openings import books_from_document
 from sccp.config import TESTNET
 from sccp.errors import ProofVerificationError
 from sccp.protocol.models import GameResult, TimeControl
-from sccp.protocol.pairing import RosterEntry
+from sccp.protocol.pairing import RosterEntry, pair
 from sccp.protocol.transcript import sign_result
 from sccp.protocol.verification import (
     ProofFailure,
@@ -246,3 +246,73 @@ def test_context_roster_members_become_pairing_entries(signed_match) -> None:
         assert isinstance(entry, RosterEntry)
         assert entry.address == address
         assert context.public_keys[address] == signed_match.public_keys[address]
+
+
+def _three_seat_roster(
+    protocol_accounts, *, recent: tuple[str, str] | None = None
+) -> dict[str, RosterEntry]:
+    """Alice, Bob and Carol, three games each, with one recent game marked.
+
+    ``recent`` is the pair the hint says may not meet, written on both seats the
+    way ``State.open_epoch`` writes it from the chain's own counters.
+    """
+    return {
+        account.address: RosterEntry(
+            address=account.address,
+            max_games=3,
+            recent_opponents=(
+                (recent[1],) if recent is not None and account.address == recent[0] else ()
+            ),
+        )
+        for account in protocol_accounts.values()
+    }
+
+
+def test_a_cooldown_hint_the_verifier_cannot_see_is_refused(
+    protocol_params,
+    protocol_accounts,
+    protocol_availability,
+    protocol_book,
+    protocol_beacon,
+    protocol_public_keys,
+    signed_match_builder,
+) -> None:
+    """A pairing needs the hint on the roster, because the verifier re-pairs.
+
+    The relay steers a pair away from a rematch by reading ``recent_opponents``
+    off the epoch record. Consensus recomputes the pairing from the roster the
+    verifier is handed, so a verifier that does not see the hint recomputes the
+    rematch and refuses the game the relay legally played. That is the contract
+    ``State.open_epoch`` (the hint exists on chain) and ``chain/block.py:
+    _proof_context`` (the hint travels) keep, and what this test pins.
+    """
+    params = protocol_params.model_copy(update={"opponent_cooldown": 3})
+    availability = {item.miner: item.commitment for item in protocol_availability.values()}
+    plain = _three_seat_roster(protocol_accounts)
+    paired = pair(
+        list(plain.values()),
+        bytes.fromhex(protocol_beacon.hash),
+        network=params.network_id,
+        epoch=protocol_beacon.epoch,
+        round_number=0,
+        rounds_per_epoch=params.rounds_per_epoch,
+    )
+    assert len(paired) == 1, "three seats pair exactly once"
+    rematch = (paired[0].white, paired[0].black)
+    hinted = _three_seat_roster(protocol_accounts, recent=rematch)
+
+    match = signed_match_builder(
+        params=params,
+        certificate_accounts=protocol_accounts,
+        book=protocol_book,
+        beacon=protocol_beacon,
+        roster=hinted,
+        public_keys=protocol_public_keys,
+        availability=availability,
+        opponent_cooldown=3,
+    )
+
+    assert {match.matchup.white, match.matchup.black} != set(rematch), "the hint steered the pair"
+    verified = verify_win_proof(match.proof, match.context)
+    assert verified.proof.proof_id == match.proof.proof_id
+    _expect_failure(match.proof, replace(match.context, roster=plain), ProofFailure.PAIRING)

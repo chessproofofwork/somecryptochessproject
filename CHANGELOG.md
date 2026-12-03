@@ -5,6 +5,85 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
+## [0.57.0] - 2026-12-03
+
+The pairing-hint release. `RosterMember.recent_opponents` was documented as an
+active soft constraint, read by `pair()`, and never written by anything: the
+roster an epoch opened carried the field empty and every later hop passed the
+emptiness along. That left the opponent cooldown with one working half -- a block
+rejects a rematch the winner's `MinerStats` say happened -- and no pairing hint at
+all, so a mainnet relay paired the rematch, played it, and could not settle it.
+The chain now derives the window from its own counters, which is what makes a
+verifier able to reproduce the pairing. Read the notes before upgrading a relay:
+a hint consensus cannot see is worse than no hint.
+
+### Added
+
+- **`NetworkParams.roster_recency_height`** and `roster_recency_active(height)`:
+  the height from which an epoch roster carries each miner's recent opponents.
+  `None` -- what every chain launched by this tree gets -- means every epoch. It
+  follows `balance_invariant_height`, because the field changes which pairings a
+  proof may carry: a chain that settled proofs before it existed names the height
+  the rule starts at, and its history replays exactly as it validated.
+- **`State.recent_opponents(address, epoch)`**: the opponents a miner played
+  inside `opponent_cooldown`, as a sorted tuple. It is the one definition of the
+  window `chain/block.py: check_proof` enforces, so the hint the relay reads and
+  the rejection a block applies cannot drift apart.
+
+### Changed
+
+- **An epoch roster carries the cooldown window (consensus).** `State.open_epoch`
+  fills `RosterMember.recent_opponents` from `MinerStats.last_opponent_epoch` for
+  every member of a matchable epoch, and `chain/block.py: _proof_context` passes
+  it to `verify_pairing`. The field stays outside `roster_root`, so no header,
+  no state root and no boundary changes -- what changes is the pairing a proof
+  may carry, which is consensus. A relay pairing from `/v1/epochs/{e}` now steers
+  a pair away from a rematch and consensus re-derives the same pairing instead of
+  refusing it. `src/sccp/devnet.py: _relay_for_epoch` and the test fixtures pair
+  from the record for the same reason.
+
+### Fixed
+
+- **The opponent cooldown's pairing half is live.** `pair()` was always handed
+  `opponent_cooldown` and `_violates` always read `recent_opponents`, but every
+  producer of a roster passed the field through empty: the chain record
+  (`State.open_epoch`), the proof context (`chain/block.py`), the node's epoch
+  view and the relay config. The constraint could therefore never fire, and the
+  enforcement half ran against a relay that had no way to avoid the rematch. Both
+  halves are now fed from the same chain state.
+- **`tests/conftest.py: build_signed_match` takes the cooldown it certifies.**
+  The fixture used to pair with a cooldown of `0` whatever the parameters said,
+  which is exactly the mismatch the release fixes; it now pairs with the cooldown
+  the proof is verified under, and `chain_match` pairs from the record's hints.
+
+### Notes
+
+- **Upgrading a chain that already has history.** The hint is consensus, so a
+  chain that settled proofs before it existed sets `roster_recency_height` to the
+  first boundary block under the new rules. Below it a record opens bare and
+  verification recomputes today's pairing; from it the window appears and a node
+  still running 0.56 refuses the pairing -- the usual reason a rule like this
+  names a height instead of applying silently.
+- **What changed on the wire.** No model, field, route or hash domain: a block a
+  0.57 node builds is one a 0.56 node accepts while `roster_recency_height` is
+  `None` and `opponent_cooldown` is `0` (devnet and testnet), and mainnet's
+  `NetworkParams` gains one field. `EpochRecord.roster` in a snapshot now carries
+  windows instead of empty tuples, which is why the version moves.
+- **What it still cannot do.** `funder`, `subnet` and `asn` remain off-chain
+  provenance (`node/provenance.py`): consensus cannot derive them, so a relay
+  that lets them change a pairing still produces a matchup the chain refuses. The
+  hint fixed here is the one the chain can reproduce. `WHITEPAPER.md` and
+  `THREAT_MODEL.md` now say that plainly instead of implying the whole soft
+  constraint set is enforced.
+- Tests: `test_chain_state.py::test_open_epoch_carries_the_cooldown_window`,
+  `::test_a_zero_cooldown_records_no_window`,
+  `::test_the_cooldown_window_switches_on_at_the_height_its_upgrade_names`,
+  `::test_the_cooldown_window_does_not_move_the_roster_root`,
+  `::test_a_snapshot_keeps_the_cooldown_window`;
+  `test_chain_mempool.py::test_a_proof_settles_against_the_cooldown_window_the_record_carries`;
+  `test_verification.py::test_a_cooldown_hint_the_verifier_cannot_see_is_refused`;
+  `test_epoch_follower.py::test_a_chain_roster_carries_the_cooldown_window`.
+
 ## [0.56.0] - 2026-12-03
 
 The ledger-invariant release. Two findings from

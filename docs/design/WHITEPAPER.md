@@ -2,7 +2,7 @@
 
 ## Chess as proof of work
 
-**Whitepaper for protocol v1 · reference implementation 0.56.0 · December 2026**
+**Whitepaper for protocol v1 · reference implementation 0.57.0 · December 2026**
 
 > **Scope.** This document explains how the current reference implementation
 > works end to end: identity, chess proofs, matchmaking, the ledger, consensus,
@@ -878,11 +878,15 @@ violates one, the second seat is swapped with a later candidate that does not.
 If no swap fixes it, the violation is accepted: liveness beats a diversity
 nicety. An odd miner at the end sits the round out.
 
-The soft constraints are only as good as the roster metadata supplied to the
-relay. The on-chain roster commits to each miner's public key and `max_games`
-only; consensus verification therefore cannot enforce funder, subnet, ASN or
-recent-opponent diversity. Those checks are an operator/relay best effort, not a
-consensus guarantee.
+The recent-opponent hint is chain state: the roster an epoch opens carries each
+miner's games inside `opponent_cooldown`, computed from the same counters the
+block rule reads, so a verifier recomputes the pairing the relay produced. Funder,
+subnet and ASN are not: they come from a node's own view of funding transactions
+and endpoints, consensus cannot derive them, and `roster_root` does not commit to
+them. They are therefore a relay best effort in a stricter sense than the others --
+a relay that lets one of them change a pairing, where the chain cannot see why,
+produces a matchup a proof cannot carry, and the game is unplayable rather than
+merely non-diverse.
 
 Match ids are:
 

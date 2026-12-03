@@ -651,12 +651,18 @@ def _proof_context(
         # The variant travels with the seat: a Chess960 proof is checked against
         # the same-variant half of the roster (PROTOCOL.md section 12.1), so
         # dropping it here would fail every C960 seat as "registered for
-        # 'standard'".
+        # 'standard'". ``recent_opponents`` travels for the same reason: the
+        # record carries the cooldown window the roster was opened with, and the
+        # relay pairs from this very record. Dropping it would make verification
+        # recompute a pairing the relay never produced, refusing every match the
+        # cooldown steered away from a rematch (section 7) -- a wasted game turns
+        # into a block that cannot be settled.
         roster={
             address: RosterEntry(
                 address=address,
                 max_games=member.max_games,
                 variant=member.variant,
+                recent_opponents=member.recent_opponents,
             )
             for address, member in record.roster.items()
         },

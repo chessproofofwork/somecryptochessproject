@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+
 import pytest
 
 from sccp.chain.state import (
@@ -16,8 +18,11 @@ from sccp.chain.state import (
 )
 from sccp.chain.state_tree import StateTree
 from sccp.config import DEVNET, MAINNET, NetworkParams, VariantParams, derive_variant_asset_id
+from sccp.crypto.address import encode_address
+from sccp.crypto.pq import hybrid_keypair_from_seed
 from sccp.errors import StateError
-from sccp.protocol.models import RosterMember
+from sccp.protocol.beacon import commitment
+from sccp.protocol.models import Availability, Beacon, RosterMember
 
 ALICE = "sccpt1qz4metcfj6spestnykg7dxh5q95nz70jducmanvg"
 BOB = "sccpt1qzg85eqh9as0t9z86sq02n7k5ug54cd0uu6mkp0s"
@@ -39,8 +44,8 @@ def _cold_root(state: State) -> str:
         leaves[f"pool:{pool_id}"] = state.leaf_value(f"pool:{pool_id}")
     for htlc_id in state.htlcs:
         leaves[f"htlc:{htlc_id}"] = state.leaf_value(f"htlc:{htlc_id}")
-    for commitment in state.swap_commits:
-        leaves[f"swap_commit:{commitment}"] = state.leaf_value(f"swap_commit:{commitment}")
+    for swap_commit in state.swap_commits:
+        leaves[f"swap_commit:{swap_commit}"] = state.leaf_value(f"swap_commit:{swap_commit}")
     for name in state.tokens:
         leaves[f"token:{name}"] = state.leaf_value(f"token:{name}")
     if state.finalized_height > 0:
@@ -49,7 +54,45 @@ def _cold_root(state: State) -> str:
     return StateTree.from_leaves(present).root_hex
 
 
-def test_epoch_arithmetic_uses_floor_division() -> None:
+def _miners(params: NetworkParams, count: int) -> list[str]:
+    """``count`` distinct addresses for ``params``, derived from fixed seeds."""
+    return [
+        encode_address(hybrid_keypair_from_seed(bytes([index]) * 32).public_key_bytes, params)
+        for index in range(1, count + 1)
+    ]
+
+
+def _beacon(params: NetworkParams, epoch: int) -> Beacon:
+    """A beacon for ``epoch``; ``open_epoch`` stores it without checking it."""
+    return Beacon(network=params.network_id, epoch=epoch, hash="11" * 32, block_hash="22" * 32)
+
+
+def _matchable_state(params: NetworkParams, addresses: Sequence[str]) -> State:
+    """A tip state where ``addresses`` are registered, committed and revealed.
+
+    The epoch it sets up is :func:`first_matchable_epoch`, the earliest one a
+    network can pair in, and every miner commits ``rounds_per_epoch`` games.
+    """
+    epoch = first_matchable_epoch(params)
+    state = State(params=params, height=epoch * params.epoch_length, timestamps=[1_700_000_000])
+    state.availability[epoch] = {}
+    state.reveals[epoch] = {}
+    for index, address in enumerate(addresses, start=1):
+        account = state.ensure(address)
+        account.public_key = f"{index:02x}" * 1985
+        account.engine = "mock-v1"
+        account.bonded = params.min_bond
+        account.registered_until_epoch = epoch + 10
+        state.availability[epoch][address] = Availability(
+            network=params.network_id,
+            miner=address,
+            epoch=epoch,
+            max_games=params.rounds_per_epoch,
+            commitment=commitment(address, epoch, f"{index:02x}" * 32),
+        )
+        state.reveals[epoch][address] = f"{index:02x}" * 32
+    return state
+
     assert epoch_of(0, DEVNET) == 0
     assert epoch_of(3, DEVNET) == 3
     assert epoch_of(4, MAINNET) == 0
@@ -170,7 +213,114 @@ def test_open_epoch_closes_the_previous_epoch() -> None:
     assert second.ended_at_height is None
 
 
-def test_matchable_requires_registration_bond_and_key() -> None:
+def test_open_epoch_carries_the_cooldown_window() -> None:
+    """The roster the relay pairs from names who each miner may not face again.
+
+    The window is the rule ``check_proof`` enforces, read off the same
+    ``MinerStats`` counters, so the hint the relay sees and the rule the block
+    applies cannot drift apart.
+    """
+    params = DEVNET.model_copy(update={"opponent_cooldown": 3})
+    epoch = first_matchable_epoch(params)
+    alice, bob, carol = _miners(params, 3)
+    state = _matchable_state(params, (alice, bob, carol))
+    state.stats(alice).last_opponent_epoch = {bob: epoch - 1, carol: epoch - 2}
+    state.stats(bob).last_opponent_epoch = {carol: epoch - 4}
+
+    record = state.open_epoch(epoch, beacon=_beacon(params, epoch), height=state.height)
+
+    assert record.roster[alice].recent_opponents == tuple(sorted((bob, carol)))
+    assert record.roster[bob].recent_opponents == (), "that game is older than the window"
+    assert record.roster[carol].recent_opponents == (), "only alice has history here"
+    assert state.recent_opponents(alice, epoch) == record.roster[alice].recent_opponents
+
+
+def test_a_zero_cooldown_records_no_window() -> None:
+    """Cooldown ``0`` disables the rule, so the hint is empty by definition.
+
+    A test network that recorded history anyway would tell the relay to avoid a
+    rematch the chain does not forbid, and a small roster could then play fewer
+    games than it has to settle.
+    """
+    epoch = first_matchable_epoch(DEVNET)
+    alice, bob = _miners(DEVNET, 2)
+    state = _matchable_state(DEVNET, (alice, bob))
+    state.stats(alice).last_opponent_epoch = {bob: epoch}
+
+    record = state.open_epoch(epoch, beacon=_beacon(DEVNET, epoch), height=state.height)
+
+    assert DEVNET.opponent_cooldown == 0
+    assert all(member.recent_opponents == () for member in record.roster.values())
+    assert state.recent_opponents(alice, epoch) == ()
+
+
+def test_the_cooldown_window_switches_on_at_the_height_its_upgrade_names() -> None:
+    """Replaying an older chain must not retro-fit a hint it never validated.
+
+    Filling the field changes which pairings a proof may carry, so the rule has
+    a height like any other consensus upgrade: below it a record is opened bare,
+    at it the window appears, and every node computes the same answer.
+    """
+    boundary = first_matchable_epoch(DEVNET) * DEVNET.epoch_length
+
+    def window(height_gate: int | None) -> tuple[str, ...]:
+        params = DEVNET.model_copy(
+            update={"opponent_cooldown": 3, "roster_recency_height": height_gate}
+        )
+        epoch = first_matchable_epoch(params)
+        alice, bob = _miners(params, 2)
+        state = _matchable_state(params, (alice, bob))
+        state.stats(alice).last_opponent_epoch = {bob: epoch - 1}
+        record = state.open_epoch(epoch, beacon=_beacon(params, epoch), height=state.height)
+        return record.roster[alice].recent_opponents
+
+    assert len(window(None)) == 1, "no gate means every epoch carries the hint"
+    assert window(boundary + 1) == (), "a later gate leaves the history bare"
+    assert len(window(boundary)) == 1, "the rule starts at the height it names"
+
+
+def test_the_cooldown_window_does_not_move_the_roster_root() -> None:
+    """The hint is outside ``roster_root``, so it can never fork a boundary.
+
+    A boundary block commits the root its header carries; if the hint were
+    committed too, a node upgrading mid-epoch would reject its own history.
+    """
+    params = DEVNET.model_copy(update={"opponent_cooldown": 3})
+    epoch = first_matchable_epoch(params)
+    alice, bob, carol = _miners(params, 3)
+    state = _matchable_state(params, (alice, bob, carol))
+    state.stats(alice).last_opponent_epoch = {bob: epoch - 1}
+
+    record = state.open_epoch(epoch, beacon=_beacon(params, epoch), height=state.height)
+    bare = {
+        address: RosterMember(
+            public_key=member.public_key,
+            engine=member.engine,
+            variant=member.variant,
+            max_games=member.max_games,
+        )
+        for address, member in record.roster.items()
+    }
+
+    assert record.roster[alice].recent_opponents == (bob,)
+    assert State.roster_root_of(bare) == record.roster_root == State.roster_root_of(record.roster)
+
+
+def test_a_snapshot_keeps_the_cooldown_window() -> None:
+    """A restarted node pairs exactly as the one that wrote the snapshot."""
+    params = DEVNET.model_copy(update={"opponent_cooldown": 3})
+    epoch = first_matchable_epoch(params)
+    alice, bob, carol = _miners(params, 3)
+    state = _matchable_state(params, (alice, bob, carol))
+    state.stats(alice).last_opponent_epoch = {bob: epoch - 1}
+    record = state.open_epoch(epoch, beacon=_beacon(params, epoch), height=state.height)
+
+    restored = State.from_snapshot(params, state.snapshot())
+
+    assert restored.epochs[epoch].roster[alice].recent_opponents == (bob,)
+    assert restored.epochs[epoch].roster_root == record.roster_root
+    assert restored.state_root() == state.state_root()
+
     state = _state()
     assert state.matchable(ALICE, 3) is False
     account = state.ensure(ALICE)
