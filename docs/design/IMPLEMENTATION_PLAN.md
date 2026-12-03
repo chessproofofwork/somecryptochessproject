@@ -54,8 +54,10 @@ The reference implementation covers the full wallet-to-block path:
   automated deploy workflow and operator runbooks. The stack still resets on
   every deploy.
 
-The remaining work is operational confidence, audit and measurement, and the
-mainnet decision. It is not a continuation of the protocol build.
+The remaining work is closing the two defects the 2026-12-03 audit found (C-01, a
+fee no validator charges against a covered balance; H-02, a take that locks no
+ETH and never expires), then operational confidence, audit and measurement, and
+the mainnet decision. It is not a continuation of the protocol build.
 
 ### 1.1 Delivered since this page was written
 
@@ -109,10 +111,22 @@ section 1.1. One in-memory limit is left:
 
 ### 2.3 Priority 1 — harden the system
 
-The 0.46.0 hardening rows this table carried -- DEX clearing, engine pins, the
+The 0.46.0 hardening rows this section carried -- DEX clearing, engine pins, the
 storage lifecycle, peer hardening, provenance and relay resilience -- are
-recorded in section 1.1. What is left needs work outside this tree: an external
-audit and the measurement a long testnet run provides.
+recorded in section 1.1. Before anything outside this tree is commissioned, the
+2026-12-03 audit
+([`DEEPSEEK_AUDIT_12_3_26.md`](../audits/DEEPSEEK_AUDIT_12_3_26.md)) has to be
+closed: both of its top findings are in this tree, both have a runnable proof of
+concept, and an external review that rediscovers them is the expensive way to
+learn the same lesson.
+
+| Work | Why it matters | Done when |
+| --- | --- | --- |
+| **Close C-01: charge the fee against a covered balance** | Seven validators accept a transaction whose `fee` the sender cannot pay, and `apply_transaction` debits it anyway (`tx.py:1668-1674`), so one block writes a negative balance that `Account.__post_init__` refuses to load. That state is snapshotted before it is ever read back, so every node that adopts the block fails to restart, and replay reproduces it. The fee is minted to the miner, so the attack costs nothing. | Every transaction type asserts `spendable(sender) >= fee` before the debit, either per validator or once in `validate_transaction` after the dispatch; `apply_transaction` refuses an uncovered debit as a second line; `State.from_snapshot` clamps and logs instead of raising; and one test per type asserts `TxFailure.BALANCE` at balance 0, plus a round-trip test that `apply_block_body` output survives `snapshot`/`from_snapshot`. |
+| **Close H-02: give a take a lifetime** | `OrderBook.takes` has no removal path, so a take naming a bogus `eth_tx_hash` holds its order indefinitely: the maker cannot cancel, no one else can take, and a hundred of them exhaust `MAX_TAKES` and shut the book. Nothing on chain proves the ETH leg exists, so the threat model's "costs the taker real capital" does not hold today. | Takes expire at `eth_timelock` in `_prune`; a take is dropped when its hashlock's HTLC is claimed or refunded; `MAX_TAKES_PER_TAKER` bounds one keypair; and either `submit_take` confirms `eth_tx_hash` is a `Locked` event for this hashlock/amount/beneficiary when `eth_rpc_url` is set, or the take is documented as an unauthenticated hint. Tests cover an aged take no longer blocking `withdraw`/`take`, and `MAX_TAKES` being reached and then recovered without a restart. |
+
+What is left after those two needs work outside this tree: an external audit and
+the measurement a long testnet run provides.
 
 | Work | Why it matters | Done when |
 | --- | --- | --- |

@@ -100,6 +100,7 @@ what to do now, what to do afterwards, and how to prove the fix.
 
 | Page | What it covers |
 | --- | --- |
+| [`DEEPSEEK_AUDIT_12_3_26.md`](audits/DEEPSEEK_AUDIT_12_3_26.md) | review of the transaction/state layer, HTLC escrow, the bridge order book and the node surface at `8c8e058`: one critical (a fee debit no validator checks leaves a state no node can load), one high, three low and two informational findings, with three runnable proofs of concept in Appendix A |
 | [`CODE_REVIEW_12_3_26.md`](audits/CODE_REVIEW_12_3_26.md) | review of the consensus retarget path, the light client and the node routes at `bbbf515`: one high (mainnet never retargets), two medium, four low and seven informational findings, each with a runnable proof of concept in Appendix A; Appendix C records the 0.55.0 remediation |
 | [`GOAL_ALIGNMENT_11_30_26.md`](audits/GOAL_ALIGNMENT_11_30_26.md) | goal-alignment review of the four README goals at `1f072e3`: engine arena, game archive, decentralization/custody and asset security |
 | [`DEEPSEEK_AUDIT_11_29_26.md`](audits/DEEPSEEK_AUDIT_11_29_26.md) | delta review of the node, CLI, protocol, wallet and web/deploy changes at `143ab3e`; Appendix B records the 0.45.0 remediation |
