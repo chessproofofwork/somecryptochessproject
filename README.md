@@ -470,6 +470,7 @@ responsibility rather than a construction phase.
 │   ├── witness/                  # clock witness: observe, audit, co-sign
 │   ├── bridge/                   # ETH↔ZQWX HTLC orders and configuration
 │   ├── wallet/                   # key files and wallet service
+│   ├── light/                    # light client: verified headers, merkle proofs
 │   ├── ratings.py                # Glicko-2 miner ratings
 │   ├── token_notes.py            # local token review notes
 │   ├── transport.py              # synchronous ASGI transport for httpx

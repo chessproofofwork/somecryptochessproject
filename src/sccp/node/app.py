@@ -36,6 +36,7 @@ from sccp.node.api.chain import register as register_chain
 from sccp.node.api.chess import register as register_chess
 from sccp.node.api.defi import register as register_defi
 from sccp.node.api.ledger import register as register_ledger
+from sccp.node.api.light import register as register_light
 from sccp.node.api.node import register as register_node
 from sccp.node.service import NodeService
 from sccp.version import __version__
@@ -258,6 +259,10 @@ OPENAPI_TAGS: Final[tuple[dict[str, str], ...]] = (
         "name": "defi",
         "description": "Liquidity pools, the HTLC bridge and the off-consensus order book.",
     },
+    {
+        "name": "light",
+        "description": "Headers and merkle proofs a client verifies without a ledger.",
+    },
 )
 """Sections of the Swagger UI, in display order. Prose only: not in the contract."""
 
@@ -325,6 +330,7 @@ def create_app(service: NodeService, *, web_root: Path | None = None) -> FastAPI
     register_ledger(app, service, proof_limiter)
     register_chess(app, service)
     register_defi(app, service)
+    register_light(app, service)
 
     if web_root is not None:
         # Mounted last: Starlette matches routes in declaration order, so the

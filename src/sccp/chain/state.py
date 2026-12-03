@@ -26,7 +26,7 @@ from enum import StrEnum
 from typing import Final
 
 from sccp.chain.difficulty import Difficulty, initial_difficulty
-from sccp.chain.state_tree import StateTree
+from sccp.chain.state_tree import StateProof, StateTree
 from sccp.config import NetworkParams, VariantParams
 from sccp.errors import ConfigError, StateError
 from sccp.protocol.models import (
@@ -1223,6 +1223,22 @@ class State:
             self.mark_all_dirty()
             self._flush_dirty()
         return self._tree.root_hex
+
+    def state_proof(self, key: str) -> tuple[bytes | None, StateProof, str]:
+        """The bytes committed for ``key``, a proof for them, and the root.
+
+        The root is returned here rather than left to a second call because a
+        proof is only meaningful against the root of the state it was taken
+        from: a caller that read the root first and the proof afterwards could
+        pair a root with a path from a different moment, and a light client has
+        nothing to compare against except the header it verified.
+
+        An absent key is a proof too: the returned value is ``None`` and the
+        proof walks to an empty subtree, a different leaf or a diverging branch,
+        which is what proves the key is not in the tree at this root.
+        """
+        root = self.state_root()
+        return self._tree.get(key), self._tree.prove(key), root
 
     def _flush_dirty(self) -> None:
         """Bring ``_tree`` up to date with every leaf recorded in ``_dirty``.

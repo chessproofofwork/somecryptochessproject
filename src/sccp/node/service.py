@@ -13,6 +13,7 @@ exercise the real HTTP routes.
 
 from __future__ import annotations
 
+import json
 import os
 import random
 import threading
@@ -35,7 +36,7 @@ from sccp.bridge.orders import (
     WithdrawOutcome,
     take_id,
 )
-from sccp.chain.block import block_hash, checkpoint_hash
+from sccp.chain.block import block_hash, body_merkle_path, body_root, checkpoint_hash
 from sccp.chain.chain import Chain, StoredBlock
 from sccp.chain.finality import (
     FinalityCheckpoint,
@@ -45,7 +46,7 @@ from sccp.chain.finality import (
 )
 from sccp.chain.genesis import load_genesis
 from sccp.chain.mempool import Mempool
-from sccp.chain.state import HtlcRecord, ProofRecord, State, TokenRecord
+from sccp.chain.state import ZERO_HASH, HtlcRecord, ProofRecord, State, TokenRecord
 from sccp.chain.storage import Storage, restore_chain
 from sccp.chain.tx import txid
 from sccp.chess.openings import OpeningBook
@@ -61,6 +62,14 @@ from sccp.errors import (
     NotFoundError,
     ProtocolError,
     SccpError,
+)
+from sccp.light.headers import HeaderPage
+from sccp.light.proofs import (
+    BodyProofView,
+    StateProofBranch,
+    StateProofLeaf,
+    StateProofStep,
+    StateProofView,
 )
 from sccp.node.abuse import MAX_REQUEST_BYTES, WriteGuard
 from sccp.node.drand import DrandFeed
@@ -205,6 +214,16 @@ def _rounded(value: float) -> float:
 def _rounded_volatility(value: float) -> float:
     """Volatility lives near 0.06, so it needs more than two decimals."""
     return round(value, 5)
+
+
+def _body_items(block: Block) -> list[str]:
+    """``[coinbase_txid, txids..., proof_ids...]``, the order ``merkle_root`` commits to."""
+    items: list[str] = []
+    if block.coinbase is not None:
+        items.append(txid(block.coinbase))
+    items.extend(txid(transaction) for transaction in block.transactions)
+    items.extend(proof.proof_id for proof in block.proofs)
+    return items
 
 
 def _block_summary(stored: StoredBlock) -> BlockSummary:
@@ -1606,6 +1625,106 @@ class NodeService:
                         block_hash=stored.block_hash,
                     )
         raise NotFoundError(f"unknown transaction {digest!r}")
+
+    # -- light client -------------------------------------------------------
+
+    def headers(self, *, from_height: int = 0, limit: int = 500) -> HeaderPage:
+        """A contiguous run of headers, lowest first (``GET /v1/headers``).
+
+        This route decides *which* headers to hand over; it does not ask the
+        caller to trust them. The client verifies each one against the network's
+        pinned genesis and the header before it, so a node that serves a wrong
+        header costs the client one refused page, not a wrong answer. A
+        ``from_height`` past the tip is an empty page that still reports the real
+        ``tip_height``, which is how a client learns it is caught up.
+        """
+        main = self.chain.main_chain()
+        window = main[from_height : from_height + limit] if from_height > 0 else main[:limit]
+        return HeaderPage(
+            network=self.params.network_id,
+            genesis_hash=main[0].block_hash if main else ZERO_HASH,
+            tip_height=self.height,
+            headers=tuple(stored.block.header for stored in window),
+        )
+
+    def state_proof(self, key: str) -> StateProofView:
+        """A membership or absence proof for one ledger key.
+
+        Taken against the tip's state root and the tip itself, so the root and
+        the block hash in the document are the pair a client checks against the
+        header it verified. The value is sent as the JSON the leaf commits to,
+        and the client re-canonicalises it before hashing: this route never gets
+        to say what the bytes were.
+        """
+        stored = self.chain.tip
+        value, proof, root = self.chain.state.state_proof(key)
+        if root != stored.block.header.state_root:
+            raise SccpError(
+                f"the state root for {key!r} is {root}, the tip header commits to "
+                f"{stored.block.header.state_root}"
+            )
+        leaf = None
+        if proof.leaf is not None:
+            leaf = StateProofLeaf(
+                key=proof.leaf.key.decode("utf-8"),
+                value=json.loads(proof.leaf.value),
+                path=proof.leaf.path.hex(),
+                digest=proof.leaf.digest.hex(),
+            )
+        branch = None
+        if proof.branch is not None:
+            nbits, prefix, left, right = proof.branch
+            branch = StateProofBranch(
+                nbits=nbits,
+                prefix_hex=prefix.to_bytes((nbits + 7) // 8, "big").hex(),
+                left=left.hex(),
+                right=right.hex(),
+            )
+        return StateProofView(
+            network=self.params.network_id,
+            key=key,
+            height=stored.height,
+            block_hash=stored.block_hash,
+            state_root=root,
+            value=None if value is None else json.loads(value),
+            leaf=leaf,
+            branch=branch,
+            steps=tuple(
+                StateProofStep(nbits=nbits, sibling=sibling.hex()) for nbits, sibling in proof.steps
+            ),
+        )
+
+    def body_proof(self, digest: str) -> BodyProofView:
+        """Where ``digest`` sits in the body of the block that carries it.
+
+        ``digest`` is a transaction id or a proof id; both are body items, in the
+        order ``[coinbase_txid, txids..., proof_ids...]`` that ``merkle_root``
+        commits to. The root is recomputed here and checked against the header
+        before it is sent, so the document cannot disagree with the header the
+        client is about to verify it against.
+        """
+        for stored in reversed(self.chain.main_chain()):
+            items = _body_items(stored.block)
+            if digest not in items:
+                continue
+            index = items.index(digest)
+            root = body_root(items)
+            if root != stored.block.header.merkle_root:
+                raise SccpError(
+                    f"the body of block {stored.height} hashes to {root}, the header "
+                    f"commits to {stored.block.header.merkle_root}"
+                )
+            return BodyProofView(
+                network=self.params.network_id,
+                txid=digest,
+                height=stored.height,
+                block_hash=stored.block_hash,
+                merkle_root=root,
+                index=index,
+                count=len(items),
+                path=body_merkle_path(items, index),
+            )
+        raise NotFoundError(f"unknown transaction or proof {digest!r}")
 
     def peers_view(self) -> tuple[PeerView, ...]:
         """Every known peer, sorted by URL."""

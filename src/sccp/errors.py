@@ -260,6 +260,22 @@ class WalletServiceError(LedgerError):
     """A wallet-service request is malformed or not affordable."""
 
 
+# --- light client ------------------------------------------------------------
+
+
+class LightClientError(SccpError, ValueError):
+    """A header, state proof or body proof failed the client's own checks.
+
+    ``reason`` is a stable machine-readable code from
+    :class:`sccp.light.failures.LightFailure`; callers (and tests) branch on
+    that rather than on the message text.
+    """
+
+    def __init__(self, reason: object, message: str) -> None:
+        super().__init__(message)
+        self.reason = reason
+
+
 # --- ratings -----------------------------------------------------------------
 
 

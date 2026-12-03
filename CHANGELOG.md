@@ -37,6 +37,22 @@ the state root it recorded cannot be reproduced.
   persistence and forged proofs. `tests/unit/test_chain_state.py` asserts after
   every kind of mutation that the cached root equals one rebuilt from scratch,
   and that a copied state shares the tree without sharing its outcome.
+- **`sccp.light`: a client that verifies instead of trusting.** It keeps headers
+  and proofs and no ledger. `HeaderChain` verifies each header against the one
+  before it from the genesis hash its network pins -- linkage, epoch, median time
+  past, the replayed retarget schedule and the seal -- and `LightClient` checks a
+  state or body proof against the roots in a header it verified itself. A node
+  that lies about a balance has to produce a path to a root it never committed
+  to, so `GET /v1/headers`, `GET /v1/state/proof/{key}` and
+  `GET /v1/body/proof/{txid}` answer with a proof and a height rather than a
+  number to be believed (PROTOCOL.md 14.7). What it cannot do is weigh a branch
+  -- the work a block earns comes from its body -- so fork choice stays with full
+  nodes.
+- **`chain/state.py: state_proof` and `chain/block.py: body_merkle_path`.** A
+  state proof returns the committed bytes, the walk and the root it was taken
+  from in one call, so a root and a path from different moments cannot be paired;
+  the body path marks a promoted lone node with `None`, which
+  `verify_body_merkle_path` enforces rather than infers.
 
 ### Changed
 
@@ -54,6 +70,11 @@ the state root it recorded cannot be reproduced.
 - **`PROTOCOL.md` 11** specifies the trie's byte encodings, the compression and
   the proof format; `WHITEPAPER.md` 7.2 summarises it. `scripts/measure_capacity.py`
   measures a block's state cost rather than a root rebuild it no longer performs.
+- **Three routes for light clients.** `node/api/light.py` serves
+  `/v1/headers`, `/v1/state/proof/{key}` and `/v1/body/proof/{txid}` under a
+  `light` Swagger tag, and `tests/fixtures/openapi.json` is regenerated. Header
+  paging is bounded (default 500, max 1,000) and a `from_height` past the tip is
+  an empty page rather than a 404, so a client can ask "am I caught up?".
 
 
 
