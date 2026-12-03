@@ -32,6 +32,7 @@ from sccp.bridge.eth import (
     refund_eth,
     send_transaction,
     verify_lock,
+    verify_lock_receipt,
     wait_for_receipt,
 )
 from sccp.bridge.evm import (
@@ -735,3 +736,87 @@ def test_local_signing_needs_a_hash_back(monkeypatch: pytest.MonkeyPatch) -> Non
             data="0x",
             private_key=key,
         )
+
+
+_TAKE_HASH = "0x" + "ab" * 32
+
+
+def _lock_receipt(*, block: int = 5, sender: str | None = None) -> dict[str, object]:
+    """A receipt for a lock the stored lock's depositor mined at ``block``."""
+    return {
+        "blockNumber": hex(block),
+        "status": "0x1",
+        "transactionHash": _TAKE_HASH,
+        "from": _STORED_LOCK.depositor if sender is None else sender,
+        "to": CONTRACT,
+        "logs": [{"address": CONTRACT, "topics": [LOCKED_TOPIC, "0x" + "cd" * 32]}],
+    }
+
+
+def _verify_stored_take(**overrides: object) -> EthLock:
+    """``verify_lock_receipt`` for the stored lock, with fields overridable."""
+    fields: dict[str, object] = {
+        "confirmations": 2,
+        "depositor": _STORED_LOCK.depositor,
+        "beneficiary": _STORED_LOCK.beneficiary,
+        "hashlock": HASHLOCK,
+        "timelock": _STORED_LOCK.timelock,
+        "amount": _STORED_LOCK.amount,
+    }
+    fields.update(overrides)
+    return verify_lock_receipt("http://anvil", CONTRACT, _TAKE_HASH, **fields)  # type: ignore[arg-type]
+
+
+def test_verify_lock_receipt_admits_an_eth_leg_that_is_funded_and_deep_enough(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Admission is ``wait_for_receipt`` without the waiting, then the lock read back."""
+    monkeypatch.setattr("sccp.bridge.eth.get_lock", lambda *args, **kwargs: _STORED_LOCK)
+    monkeypatch.setattr("sccp.bridge.eth.receipt", lambda *args, **kwargs: _lock_receipt(block=10))
+    monkeypatch.setattr("sccp.bridge.eth.block_number", lambda url: 11)
+    assert _verify_stored_take() == _STORED_LOCK
+    # The sender is compared case-insensitively, exactly as the take carries it.
+    sponsor = _STORED_LOCK.depositor.upper().replace("0X", "0x")
+    assert _verify_stored_take(depositor=sponsor) == _STORED_LOCK
+
+
+def test_verify_lock_receipt_refuses_an_eth_leg_that_is_too_shallow_to_be_final(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("sccp.bridge.eth.get_lock", lambda *args, **kwargs: _STORED_LOCK)
+    monkeypatch.setattr("sccp.bridge.eth.receipt", lambda *args, **kwargs: _lock_receipt(block=10))
+    monkeypatch.setattr("sccp.bridge.eth.block_number", lambda url: 10)
+    with pytest.raises(EthBridgeError, match="not yet 2 confirmations deep"):
+        _verify_stored_take()
+    monkeypatch.setattr("sccp.bridge.eth.receipt", lambda *args, **kwargs: None)
+    with pytest.raises(EthBridgeError, match="not yet 2 confirmations deep"):
+        _verify_stored_take()
+
+
+def test_verify_lock_receipt_refuses_a_leg_that_is_not_the_takes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A taker may name any hash; the lock behind it must be the one it named."""
+    with pytest.raises(EthBridgeError, match="positive"):
+        _verify_stored_take(confirmations=0)
+
+    monkeypatch.setattr("sccp.bridge.eth.get_lock", lambda *args, **kwargs: _STORED_LOCK)
+    monkeypatch.setattr("sccp.bridge.eth.block_number", lambda url: 9)
+    monkeypatch.setattr(
+        "sccp.bridge.eth.receipt",
+        lambda *args, **kwargs: _lock_receipt(sender="0x" + "33" * 20),
+    )
+    with pytest.raises(EthBridgeError, match="came from"):
+        _verify_stored_take()
+
+    monkeypatch.setattr("sccp.bridge.eth.receipt", lambda *args, **kwargs: _lock_receipt())
+    monkeypatch.setattr(
+        "sccp.bridge.eth.get_lock",
+        lambda *args, **kwargs: replace(_STORED_LOCK, beneficiary="0x" + "44" * 20),
+    )
+    with pytest.raises(EthBridgeError, match="different beneficiary"):
+        _verify_stored_take()
+
+    monkeypatch.setattr("sccp.bridge.eth.get_lock", lambda *args, **kwargs: _STORED_LOCK)
+    with pytest.raises(EthBridgeError, match="different hashlock"):
+        _verify_stored_take(hashlock="ef" * 32)

@@ -1133,3 +1133,47 @@ Every step uses the real `OrderBook` and real hybrid signatures: no monkey
 patching, no forged state, and the only thing the script does that a wallet does
 not is pass an `eth_tx_hash` nobody ever locked against.
 
+## Appendix B — Remediation (0.56.0)
+
+This appendix is the project's, not the auditor's: the findings above are
+reproduced unedited, and this is what shipped against them in 0.56.0. Four are
+closed -- C-01, H-02, L-05 and I-06 -- and three are open on purpose, with the
+reason each was left.
+
+| Finding | Status | What changed | Test that pins it |
+| --- | --- | --- | --- |
+| C-01 | Closed | `validate_transaction` requires the sender's spendable balance to cover `tx.fee` for every type except the two that close a hash lock, and `apply_transaction` raises `StateError` rather than debiting an uncovered fee. `State.repair_negative_balances()` and `NetworkParams.balance_invariant_height` give a chain that already holds a debt a coordinated height at which every node forgets it, as part of applying that block. `restore_chain` treats a state snapshot as a cache and replays when it will not load. | `test_chain_tx.py::test_a_fee_the_sender_cannot_cover_is_refused_and_never_recorded_as_debt`, `::test_the_fee_rule_switches_on_at_the_height_its_upgrade_names`; `test_chain_state.py::test_a_debt_is_repaired_to_zero_and_then_round_trips`; `test_chain_block.py::test_the_fee_upgrade_forgets_a_debt_at_the_height_it_names`; `test_chain_storage.py::test_a_tampered_snapshot_is_ignored`, `::test_a_snapshot_holding_a_debt_is_dropped_and_the_blocks_still_load` |
+| H-02 | Closed | `OrderBook._prune` drops a take once `eth_timelock` passes, `retire_swaps` drops one whose hash lock a block claimed or refunded, `MAX_TAKES_PER_TAKER` bounds one keypair at three, and `NodeService.submit_take` verifies the Ethereum leg through `verify_lock_receipt` when an endpoint is configured -- fail-closed, and skipped (with the relay documented as unverified) when it is not. | `test_bridge_orders.py::test_a_take_lapses_with_its_eth_leg_and_frees_the_order`, `::test_one_taker_cannot_hold_the_whole_book_hostage`, `::test_a_closed_htlc_retires_the_take_and_a_fill_retires_the_order`, `::test_a_block_that_settles_an_htlc_retires_the_take_it_filled`, `::test_the_node_refuses_a_take_whose_eth_leg_does_not_check_out`, `::test_a_node_without_an_eth_endpoint_relays_a_take_it_cannot_check`; `test_bridge_eth.py::test_verify_lock_receipt_admits_an_eth_leg_that_is_funded_and_deep_enough`, `::test_verify_lock_receipt_refuses_an_eth_leg_that_is_too_shallow_to_be_final`, `::test_verify_lock_receipt_refuses_a_leg_that_is_not_the_takes` |
+| L-05 | Closed | `OrderBook` guards every mutation with its own re-entrant lock, so a FastAPI worker thread and block ingestion cannot interleave a read-modify-write on the book. It is a separate lock from the node's, because the node already holds its own when it calls in, and the order must not invert. | No test: an in-process race is not reproducible on demand. What the suite does cover is re-entrancy -- `take` calls `_prune` while holding the lock, so every take in `test_bridge_orders.py` would hang if the lock were not an `RLock`. |
+| I-06 | Closed | The two order routes now say what the book can check: `POST /v1/orders` cannot verify a balance, and `POST /v1/orders/{order_id}/takes` cannot verify funding without an endpoint. | No test: `scripts/make_openapi_fixture.py` drops prose, so the contract fixture is byte-identical. The prose is reviewed in `docs/design/PROTOCOL.md`'s order-book section instead. |
+| L-03 | Open | A slippage bound on a liquidity deposit changes what a deposited amount means, so it belongs with the DEX's next breaking change rather than a hardening release. Protection is unchanged: `added_shares` still credits the scarcer side at the pool's ratio in the block the deposit lands in, so an excess is the depositor's donation. | -- |
+| L-04 | Open | Pruning a settled HTLC record changes the state trie, so it is a scheduled upgrade with a height gate, exactly like C-01's repair, and it needs its own archival story: a proof about a closed lock has to keep verifying for whoever still needs it. | -- |
+| I-07 | Open | Naming yourself as beneficiary is a lock nobody can claim but you, and the amount it strands is the maker's or taker's own; it is a footgun, not a lever. It wants a wallet-side refusal, not a consensus rule. | -- |
+
+### Why C-01 was not fixed the way this report proposed
+
+The finding suggests `State.from_snapshot` clamp negative balances and log. That
+was rejected, because clamping at load is a per-node repair: it changes the
+ledger without a block, so a node that loaded the snapshot and a node that
+replayed the blocks would derive different state roots from the same history, and
+whichever one mined next would fork the chain.
+
+The repair is therefore a consensus event with a height. `NetworkParams`
+carries `balance_invariant_height`; `None` -- what every chain launched by this
+tree gets -- means the fee rule has held since genesis, which is true for them
+because the rule is the code that built the genesis state. A chain with real
+history from before the rule names the first block under it, and that block
+applies `repair_negative_balances` before its transactions, so every node books
+the same root at the same height. Below the height, both versions validate
+identically and old blocks replay to the roots they were built with.
+
+`Account` still refuses a negative balance. Making it accept one would have
+removed the loudest symptom of the bug while leaving the debt in the ledger --
+`apply_transaction` raising `StateError` instead is the check that matters. What
+the report is right about is the consequence: the debt made a node unstartable,
+because the snapshot had already been written before anything read it back. That
+is why the snapshot is now a cache: `restore_chain` logs an unusable snapshot and
+replays the blocks, and every block it replays is still checked against the
+`state_root` in its own header, so nothing is trusted that was not proved.
+
+

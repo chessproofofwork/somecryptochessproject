@@ -2,7 +2,7 @@
 
 ## Chess as proof of work
 
-**Whitepaper for protocol v1 · reference implementation 0.55.0 · November 2026**
+**Whitepaper for protocol v1 · reference implementation 0.56.0 · December 2026**
 
 > **Scope.** This document explains how the current reference implementation
 > works end to end: identity, chess proofs, matchmaking, the ledger, consensus,
@@ -1504,10 +1504,18 @@ sell-ZQWX promises and takers' signed takes in node memory: it holds no funds,
 any node can mirror it, and losing it costs a re-post. Signatures are the
 ledger's hybrid scheme over canonical domain hashes, so an order cannot be forged
 or redirected to another beneficiary, and expiry is evaluated against the node's
-injected clock rather than a browser's. Verification of the ETH leg stays with
-the party that cares: the maker reads `getLock` through `sccp bridge
-eth-lock-info` before locking ZQWX, and a node never fetches a third-party RPC to
-decide consensus.
+injected clock rather than a browser's. A take is a record with a lifetime rather
+than a permanent claim: it lapses with the ETH leg it names (by which point the
+SCCP leg has expired too, `sccp_margin` blocks earlier) and is retired the moment
+a block claims or refunds its hash lock, so a settled swap frees the maker's
+order immediately instead of after a week, and one keypair may hold at most
+`MAX_TAKES_PER_TAKER` live takes. Verification of the ETH leg stays with the
+party that cares: the maker reads `getLock` through `sccp bridge eth-lock-info`
+before locking ZQWX. A node with `SCCP_ETH_RPC_URL` and
+`SCCP_ETH_HTLC_CONTRACT` set repeats that check when it admits a take and refuses
+one the endpoint cannot confirm, but no consensus rule depends on a third-party
+RPC — a node without an endpoint relays the take unverified, which is why the
+maker's own check is still the one that protects its coins.
 
 `sccp dex` and `sccp bridge` drive all of this from a terminal, the web wallet
 has DeFi pages that sign the same transactions, and
@@ -1862,8 +1870,13 @@ bound to one network id and refuses to open under another.
 A snapshot is a cache, never a trusted state. On restart the node rebuilds the
 chain by replaying every stored block through validation, then loads the latest
 snapshot and checks that its state root agrees with the replayed state at that
-hash. A mismatch is a storage error, not a reason to trust the snapshot. Replay
-is the authority.
+hash. A snapshot that will not load at all — a corrupt row, or one holding an
+account this build refuses to construct — is logged and ignored, and so is one
+whose root disagrees with the replay: either way the node replays, because replay
+is the authority and a cache must never be the reason a node cannot start. A
+stored tip that disagrees with the block table is the exception and stays a hard
+error, because that is the database contradicting itself rather than a stale
+cache.
 
 The snapshot interval comes from the network's `snapshot_interval`: 100 blocks by
 default, 200 on testnet, because halving the block time doubled every
@@ -1991,7 +2004,8 @@ claim otherwise.
 | Quantum key recovery | One scheme: hybrid Ed25519 + ML-DSA-65 (6.5). Every account is a version-1 address over the full 32-byte digest, every spend carries both signatures, and certificates, results and evidence checkpoints are hybrid-signed | Breaking ML-DSA-65 is the only path; the scheme is younger than Ed25519 and its implementation surface is larger |
 | Weak engine / thrown game | Only a winner's proof is paid, so a bad engine loses and earns nothing | A colluding pair can trade legal wins; that is self-play, priced by the bond and pairing diversity |
 | Pool price manipulation (sandwich) | Every swap for a pool clears at one price per block, and `min_amount_out` cancels an order below its floor, so ordering inside the block buys nothing | A miner can still choose which orders to include and can trade around the block; the mempool is public (section 13.7) |
-| Fake bridge order or take | Both are hybrid-signed over canonical domain hashes and the book holds no funds; the counterparty verifies the ETH leg before moving its own coins | A maker must read `getLock` itself; the node never calls a third-party RPC |
+| Fake bridge order or take | Both are hybrid-signed over canonical domain hashes and the book holds no funds; the counterparty verifies the ETH leg before moving its own coins, and a node with an Ethereum endpoint configured checks the receipt too and refuses a take it cannot confirm | A node without an endpoint relays a take it cannot disprove, and no consensus rule depends on a third-party RPC, so the maker must still read `getLock` itself before locking ZQWX |
+| Take flood or a take that outlives its swap | A take lapses with its ETH leg, is retired the moment a block claims or refunds its hash lock, and one keypair may hold at most `MAX_TAKES_PER_TAKER`; the book also caps its total at `MAX_TAKES` | A stuck take costs the maker time, not the order: it expires, and a settlement frees it sooner. Until then the order cannot be withdrawn |
 | Bridge leg griefing | Both legs are hash-locked under the same secret and the SCCP leg always expires first by `sccp_margin`, which exceeds `reorg_depth` | The ETH leg is only as safe as the deployed contract and the confirmation depth an operator configures; no protocol-owned deployment exists |
 
 ### 16.5 Finality

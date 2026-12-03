@@ -5,6 +5,101 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
+## [0.56.0] - 2026-12-03
+
+The ledger-invariant release. Two findings from
+`docs/audits/DEEPSEEK_AUDIT_12_3_26.md` close here: **C-01**, where seven
+transaction types debited a fee the sender never had to cover and left a balance
+no node could load, and **H-02**, where a take that locked no ETH could hold a
+maker's order open forever and a hundred of them could stop a node's order book.
+The fee rule is consensus, so read the notes before upgrading a chain that already
+has history.
+
+### Added
+
+- **`NetworkParams.balance_invariant_height`** and
+  `balance_invariant_active(height)`: the height from which a fee must be covered
+  by the sender's balance. `None` -- what every chain launched by this tree gets
+  -- means every block, because the rule is the protocol and not a flag.
+- **`State.repair_negative_balances()`**: clamps any account's debt to zero and
+  returns how many it repaired. A block applies it before its transactions when
+  `balance_invariant_height` names that block, so the repair is a consensus event
+  every node books at the same height rather than a load-time fixup that would
+  leave two nodes with two state roots.
+- **`NodeService` verifies a take's Ethereum leg when it can.** With
+  `SCCP_ETH_RPC_URL` and `SCCP_ETH_HTLC_CONTRACT` set, `submit_take` reads the
+  lock back through `verify_lock_receipt`: the receipt must be deep enough, come
+  from the taker's address, and name the maker's beneficiary, hash lock, timelock
+  and amount. An unreachable endpoint or an unexpected answer refuses the take --
+  fail-closed, because the alternative is a maker locking ZQWX against a hash lock
+  nobody funded. A node without an endpoint goes on relaying what it cannot
+  disprove: consensus must not depend on a third-party RPC.
+- **`OrderBook.retire_swaps(claimed=..., refunded=...)`**, called from
+  `_retire_settled_takes` after every block: a take whose hash lock a block
+  claimed or refunded leaves the book immediately, so a maker can withdraw or
+  re-post as soon as the swap settles instead of waiting out the ETH timelock.
+- **`MAX_TAKES_PER_TAKER`** (three): one keypair can no longer spend a node's
+  whole take budget, and the refusal names the limit. It sits beside the existing
+  one-take-per-order rule, so a take flood now needs several identities rather
+  than one.
+
+### Changed
+
+- **A fee is covered, never overdrawn (C-01, consensus).** `validate_transaction`
+  now requires the sender's spendable balance to cover `tx.fee` for every type the
+  applier debits it for, in one place instead of seven: `unregister`,
+  `availability`, `reveal`, `remove_liquidity`, `timeout_dispute`,
+  `slash_evidence` and `slash_equivocation` used to debit a fee nobody checked, so
+  an account at balance 0 ended at `-fee`. `Account` then refused the state, which
+  is what made the bug fatal -- a node that had written that snapshot could not
+  load it again. `apply_transaction` repeats the check and raises `StateError`
+  rather than debiting, so a caller that skipped validation gets an error instead
+  of a debt. An `htlc_claim` or `htlc_refund` keeps its own rule: its fee may come
+  out of the escrow it releases.
+- **A take expires with its ETH leg, and a block retires it (H-02).**
+  `OrderBook._prune` drops a take once `eth_timelock` passes -- by then the SCCP
+  leg has expired too, `sccp_margin` blocks earlier -- which frees the order for
+  the maker's next cancel and the next taker's attempt. A take is also capped per
+  taker, and `withdraw`/`take` see the freed order the moment the record lapses.
+- **`OrderBook` guards its own state with a re-entrant lock**, so FastAPI worker
+  threads and block ingestion can no longer interleave a read-modify-write on the
+  book (audit L-05).
+- **A state snapshot is a cache, not an input.** `restore_chain` logs and ignores
+  a snapshot that will not load and replays the blocks instead; a *stored tip*
+  that disagrees with the block table is still a hard error. Replay was already
+  authoritative -- every block is checked against its own header `state_root` --
+  so this only removes the case where the cache made the node unstartable.
+- **The two order-route docstrings say what the book can actually check** (audit
+  I-06): `POST /v1/orders` cannot verify a balance, and
+  `POST /v1/orders/{order_id}/takes` cannot verify funding without an endpoint.
+  The published OpenAPI description now matches the code.
+
+### Notes
+
+- **Upgrading a chain that already has history.** The fee rule is consensus. A
+  chain launched by this tree has it from genesis. A chain carrying a debt from
+  the old rule sets `balance_invariant_height` in its `NetworkParams` -- the
+  network constant in `sccp/config.py`, not a genesis document the chain carries
+  -- to the first block under the new rules, and that block repairs the debt
+  before applying its transactions. Below the height both versions validate
+  identically; from it, a node still running 0.55 books the block without the
+  repair, derives a different `state_root` and rejects it, which is the point of
+  a height rather than a silent clamp. Testnet and devnet are recreated with every
+  release candidate, so nothing needs migrating there.
+- **What changed on the wire.** No model, route, field, hash domain or state root:
+  a block a 0.56 node builds is one a 0.55 node accepts, and
+  `tests/fixtures/openapi.json` is byte-identical, because the projection drops
+  prose and the two rewritten descriptions are prose. The one asymmetry is C-01's
+  and it is deliberate: a 0.56 validator also refuses a block whose fee is not
+  covered, which 0.55 accepted on the way to a debt the chain could not load. The
+  `NetworkParams` field is the one addition, and a genesis that omits it behaves
+  exactly as 0.55 did.
+- **One behaviour change no version flag gates.** A take now lapses at its ETH
+  timelock, which is local bookkeeping and not consensus -- nodes already
+  disagreed about their own books.
+- `docs/audits/DEEPSEEK_AUDIT_12_3_26.md` gains an appendix mapping every finding
+  to the change and the test that pins it.
+
 ## [0.55.0] - 2026-12-03
 
 The audit release. Every finding in `docs/audits/CODE_REVIEW_12_3_26.md` is

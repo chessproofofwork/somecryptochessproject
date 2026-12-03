@@ -883,7 +883,7 @@ block body and on the wire. `src/sccp/chain/tx.py` is the only validator, and
 | `type` | string | one of the twelve values in 10.2 |
 | `from` | address | the sender; the Python attribute is `sender` |
 | `nonce` | int ≥ 0 | equals the sender's current nonce; a gap is a rejection |
-| `fee` | int ≥ 0 | at least `min_fee`, debited from spendable balance, never from a bond |
+| `fee` | int ≥ 0 | at least `min_fee`, and covered by the sender's spendable balance; debited from that balance, never from a bond |
 | `payload` | object | type-specific; unknown keys are rejected |
 | `signature` | 6748 hex chars | hybrid Ed25519 + ML-DSA-65 over the txid (section 10.5); `null` only for a coinbase |
 
@@ -899,6 +899,25 @@ Blocks rerun the whole checklist from scratch, so a mempool bug cannot make an
 invalid block valid. Failures carry a stable reason: `schema`, `network`,
 `signature`, `nonce`, `balance`, `fee`, `type`, `size`, `duplicate`, `window`,
 `bond`, `registration`.
+
+The fee is covered, never overdrawn. The balance rule lives in the validator and
+not in each type, because the applier debits the fee for every type it does not
+close a hash lock for: an `unregister`, `availability`, `reveal`,
+`remove_liquidity`, `timeout_dispute`, `slash_evidence` or `slash_equivocation`
+whose sender cannot pay is a `balance` rejection, exactly like a transfer's.
+`apply_transaction` repeats the check and raises rather than debit, so a caller
+that skipped validation gets an error instead of a debt. An `htlc_claim` or
+`htlc_refund` is the exception: its fee may come out of the native amount the
+escrow releases, which is what lets a taker with no ZQWX claim at all.
+
+A balance is never negative. `Account` refuses to construct one, so a snapshot
+written by this build cannot hold a debt; one written before the rule could, and
+it is then a cache miss rather than a fork (section 11). A chain that ran before
+this rule names `balance_invariant_height` in its `NetworkParams`, and applies
+`State.repair_negative_balances` at the start of that block, before its
+transactions. The repair clamps a debt to zero and is a no-op on a clean ledger,
+so every node books it at the same height and derives the same state root. `None`
+-- every chain launched by this tree -- means the rule holds from genesis.
 
 ### 10.1 Sender keys
 
@@ -1358,7 +1377,13 @@ Snapshots are JSON with the top-level keys `network`, `height`, `tip_hash`,
 `last_k_change_height`, `timestamps`, `minted` and, when non-empty, `pools`,
 `htlcs` and `swap_commits`. A
 snapshot is a cache: a node replaying blocks checks the snapshot's `state_root`
-against the state it rebuilds, so a corrupted snapshot cannot become consensus.
+against the state it rebuilds, so a corrupted snapshot cannot become consensus. A
+snapshot that will not load at all -- malformed JSON, an account the ledger
+refuses to construct, a height the block table does not know -- is logged and
+ignored, and the node replays from the oldest block it has. That is why a state
+this build refuses to construct is never fatal to a node that can still read its
+blocks; what is *not* a cache miss is a stored tip that disagrees with the block
+table, which is an error rather than a replay.
 `timestamps` carries `max(MTP_WINDOW, retarget_interval)` entries (section 12.1),
 which is the whole window the retarget rule reads. A restart never takes that list
 on trust: `restore_chain` replays every block through validation and only compares
@@ -1766,6 +1791,26 @@ blocks between that height and the ETH unlock. The bounds are what keep a take
 from locking the maker's ZQWX past the point where the taker's ETH is at risk;
 the same week is enforced by `EthHtlc.lock` and by both clients before a lock is
 submitted.
+
+A take is also a record with a lifetime, because the book is what keeps a maker's
+order open. It lapses with the ETH leg it names: once `eth_timelock` is past, the
+taker can refund that ETH and the SCCP side can no longer be claimed either (the
+SCCP leg expires `sccp_margin` blocks earlier), so the swap is over rather than
+merely stuck and the record is dropped. It is retired earlier when a block claims
+or refunds the lock it belongs to, which is what lets a maker re-post or withdraw
+the moment the swap settles instead of waiting out the week. A taker may hold at
+most `MAX_TAKES_PER_TAKER` (three) live takes at once.
+
+None of that is consensus, and neither is the strongest check available: a node
+with `SCCP_ETH_RPC_URL` and `SCCP_ETH_HTLC_CONTRACT` set reads the ETH leg back
+before admitting a take and refuses a receipt that is too shallow, not from the
+taker's address, or not the maker's funded terms -- `eth_tx_hash` is otherwise
+only the taker's word, and a maker who locks ZQWX against a hash lock nobody
+funded has given the ZQWX away. A node without an endpoint admits the take it
+cannot disprove, because consensus must not depend on a third-party RPC; the
+maker's wallet repeats the same check before it locks. The refusal is
+fail-closed, so an unreachable endpoint costs a taker a retry rather than costing
+a maker the swap.
 
 **What a node will hold is policy, not consensus.** The ledger decides whether a
 transaction or proof is valid; a node decides how much unconfirmed work it keeps

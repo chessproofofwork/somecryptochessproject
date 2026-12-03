@@ -67,6 +67,7 @@ from sccp.errors import (
     ConfigError,
     KeyEncodingError,
     SerializationError,
+    StateError,
     TxValidationError,
 )
 from sccp.protocol.beacon import commitment
@@ -91,6 +92,16 @@ never saw.
 
 TOKEN_NAME_PATTERN = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}\Z")
 """Variant and ruleset names are lowercase slugs; they appear in URLs and CLIs."""
+
+CLOSES_HTLC: frozenset[TxType] = frozenset({TxType.HTLC_CLAIM, TxType.HTLC_REFUND})
+"""The two types that move a hash lock's escrow and may pay the fee from it.
+
+Their applier skips the up-front fee debit and takes the fee out of the amount
+the close releases, so the balance-coverage rule that every other type must
+satisfy does not apply to them: a taker who holds no ZQWX at all still has to be
+able to claim. The set is shared by the validator and the applier so the two can
+never disagree about which types pay the fee up front.
+"""
 
 
 class TxFailure(StrEnum):
@@ -1579,6 +1590,12 @@ def validate_transaction(
     admitted (the transaction is frozen and its txid is unchanged). ``size``
     likewise lets the pool reuse the canonical size it measured at admission
     instead of serializing a multi-kilobyte transaction again.
+
+    The fee is checked here rather than in each type's validator: the applier
+    debits it for every type it does not close a hash lock for, so the rule that
+    the balance must cover it belongs in one place (audit C-01). Networks with a
+    ``balance_invariant_height`` apply it only from that height, so their
+    history replays under the rules it was built with.
     """
     if not isinstance(tx, Transaction):
         _fail(TxFailure.SCHEMA, f"expected a Transaction, got {type(tx).__name__}")
@@ -1640,6 +1657,16 @@ def validate_transaction(
     else:  # pragma: no cover - the enum is exhaustive
         _fail(TxFailure.TYPE, f"unsupported transaction type {tx.type!r}")
 
+    # The fee is debited from the sender's spendable balance by the applier, so
+    # the balance has to cover it before the transaction is applied. This is the
+    # one place the rule lives: a type's own validator may check its amount, but
+    # none of them is responsible for the fee (audit C-01). An HTLC claim or
+    # refund is exempt because its fee comes out of the escrow it releases --
+    # ``_validate_htlc_claim``/``_validate_htlc_refund`` already apply the
+    # proceeds-plus-balance rule.
+    if params.balance_invariant_active(height) and tx.type not in CLOSES_HTLC:
+        _require_balance(state, tx.sender, tx.fee, "the fee")
+
     actual_size = tx_size(tx) if size is None else size
     if actual_size > params.max_tx_bytes:
         _fail(TxFailure.SIZE, f"transaction is {actual_size} bytes, cap is {params.max_tx_bytes}")
@@ -1658,7 +1685,10 @@ def apply_transaction(
     """Apply a validated transaction to ``state``.
 
     Callers must have run :func:`validate_transaction` against the same state and
-    height; this function assumes every check passed and only mutates.
+    height; this function assumes every check passed and only mutates, with one
+    exception: it refuses to debit a fee the sender cannot cover, so a caller
+    that skipped validation gets a :class:`~sccp.errors.StateError` instead of a
+    negative balance.
 
     ``swap_plan`` is the block's clearing result (:func:`plan_swaps`). A block
     passes it so every swap for a pool is filled at that block's single price;
@@ -1666,12 +1696,24 @@ def apply_transaction(
     selected block has no auction yet.
     """
     account = state.ensure(tx.sender)
-    closes_htlc = tx.type in (TxType.HTLC_CLAIM, TxType.HTLC_REFUND)
+    closes_htlc = tx.type in CLOSES_HTLC
     if not closes_htlc:
         # An HTLC close may pay its fee from the native amount it releases; the
         # applier debits it after crediting the escrow, so a taker who started
         # with no ZQWX can still claim. Every other type pays the fee up front.
+        #
+        # The balance check is repeated here on purpose. ``validate_transaction``
+        # is the rule, but this is the line that would record the debt: if the
+        # two ever disagree -- a caller that skipped validation, a rule changed
+        # on one side only -- the ledger must fail loudly instead of writing a
+        # negative balance that no snapshot can load (audit C-01).
+        if state.params.balance_invariant_active(height) and account.balance < tx.fee:
+            raise StateError(
+                f"{tx.sender} cannot cover the {tx.fee}-unit fee with a balance of "
+                f"{account.balance}; the transaction should not have been applied"
+            )
         account.balance -= tx.fee
+
     account.nonce += 1
     if account.public_key is None:
         account.public_key = resolve_public_key(state, tx)

@@ -1,6 +1,6 @@
 # The big picture: a wallet, a bridge and a DEX
 
-> **Status (tree at 0.55.0).** Implemented except for the optional `wETH`
+> **Status (tree at 0.56.0).** Implemented except for the optional `wETH`
 > federation and the items marked **not built**. The browser wallet (section 4),
 > variant assets (section 5), the native DEX (section 6) and the trustless
 > ETH<->SCCP HTLC bridge (section 7) are in the tree; the bridge contract is
@@ -42,7 +42,7 @@ That gives four deliverables, in dependency order:
 | Native DEX | pools, LP positions and swaps between on-chain assets | new transaction types, `pools` in state | 0.24.0, shipped |
 | ETH<->ZQWX bridge | HTLC atomic swaps; no custodian, no wrapped peg | new transaction types, `htlcs` in state, one Ethereum contract | 0.24.0, shipped |
 
-All four shipped between 0.22.0 and 0.24.0, and the tree is at 0.55.0. The
+All four shipped between 0.22.0 and 0.24.0, and the tree is at 0.56.0. The
 `sccp/v2` fork this document assumed did not happen: `PROTOCOL_VERSION` is still
 1, the domains stayed `sccp/v1/...`, and `PROTOCOL.md` documents the new
 transaction types as part of v1 (section 5.1).
@@ -825,7 +825,12 @@ hybrid key** over `H("sccp/v1/order-cancel", {network, order_id, maker_sccp})`,
 so withdrawing needs no operator credential and no unlocked node account:
 whoever holds the order's key can withdraw it, and nobody else can. A cancel is
 refused once a take is attached, because the taker's ETH is already locked
-against that order; that swap runs to its claim or its timelock. A cancel
+against that order; that swap runs to its claim or its timelock. The record is
+what blocks the cancel, not a permanent claim: a take lapses at its `eth_timelock`
+and is retired as soon as a block claims or refunds the hash lock it names, so a
+settled swap frees the order for a re-post or a cancel immediately instead of
+after a week, and one keypair may hold at most `MAX_TAKES_PER_TAKER` live takes.
+A cancel
 against an order this node does not hold is still a success (`removed: false`),
 so a retry or a relayed copy is idempotent, and the cancel id the gossip cache
 keys on hashes the signature too, so a relayer cannot burn the id with a garbage
@@ -915,7 +920,7 @@ mainnet rather than testnet. Page-reload recovery is manual, not Playwright.
 ## 8. Release train
 
 The train below is history through 0.30.0, plus the milestones still open.
-`CHANGELOG.md` carries the itemised history from 0.31.0 to 0.55.0, where the
+`CHANGELOG.md` carries the itemised history from 0.31.0 to 0.56.0, where the
 patch cadence outgrew this table; the rows here remain the plan's original
 checkpoints.
 

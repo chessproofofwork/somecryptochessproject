@@ -22,7 +22,7 @@ from sccp.config import (
     derive_token_asset_id,
     token_variant_name,
 )
-from sccp.errors import TxValidationError
+from sccp.errors import StateError, TxValidationError
 from sccp.protocol.models import Transaction, TxType
 from sccp.wallet.service import WalletService
 
@@ -108,6 +108,74 @@ def test_transfer_requires_funds(ledger: State, protocol_accounts: Mapping[str, 
     tx = _wallet(ledger).build_transfer(alice.keypair, bob.address, 1)
     huge = _resigned(tx.model_copy(update={"payload": {**tx.payload, "amount": 10**15}}), alice)
     assert _reason(huge, ledger) is TxFailure.BALANCE
+
+
+def _unregister(ledger: State, account: Any, *, to: str) -> Transaction:
+    """An ``UNREGISTER``: it moves no amount, so only its fee can overdraw."""
+    seed = _wallet(ledger).build_transfer(account.keypair, to, 1)
+    return _resigned(
+        seed.model_copy(
+            update={
+                "type": TxType.UNREGISTER,
+                "payload": {"public_key": account.keypair.public_key_hex},
+            }
+        ),
+        account,
+    )
+
+
+def test_a_fee_the_sender_cannot_cover_is_refused_and_never_recorded_as_debt(
+    ledger: State, protocol_accounts: Mapping[str, Any]
+) -> None:
+    """The fee is a charge like any other: it must fit inside the balance (C-01).
+
+    Before the rule was centralized, each type's validator checked only its own
+    amount, and a type like ``UNREGISTER`` moves none at all. Such a transaction
+    from an account holding less than the fee therefore passed validation, and
+    the applier wrote a negative balance -- a debt no snapshot can load, which
+    left the node unable to restart from its own state.
+    """
+    alice, bob = protocol_accounts["alice"], protocol_accounts["bob"]
+    tx = _unregister(ledger, alice, to=bob.address)
+    ledger.accounts[alice.address].balance = tx.fee - 1
+    assert _reason(tx, ledger) is TxFailure.BALANCE
+
+    # The applier repeats the check, because it is the code that would write the
+    # debt: a caller that skipped validation fails loudly instead, and mutates
+    # nothing -- no fee, no nonce, no unbonding window.
+    with pytest.raises(StateError, match="cannot cover the"):
+        apply_transaction(ledger, tx, height=HEIGHT)
+    account = ledger.account(alice.address)
+    assert account.balance == tx.fee - 1
+    assert account.nonce == 0
+    assert account.unbonding_height is None
+    assert ledger.account(bob.address).balance == 1_000 * COINS
+
+
+def test_the_fee_rule_switches_on_at_the_height_its_upgrade_names(
+    protocol_accounts: Mapping[str, Any],
+) -> None:
+    """A coordinated upgrade replays old blocks under the rule they were built with."""
+    params = _params(balance_invariant_height=HEIGHT)
+    state = _ledger(params, protocol_accounts)
+    alice = protocol_accounts["alice"]
+    tx = _unregister(state, alice, to=protocol_accounts["bob"].address)
+    state.accounts[alice.address].balance = tx.fee - 1
+
+    # Before the named height the old behaviour stands, so existing blocks
+    # replay to the roots they were built with.
+    assert params.balance_invariant_active(HEIGHT - 1) is False
+    validate_transaction(tx, params, state, height=HEIGHT - 1)
+
+    assert params.balance_invariant_active(HEIGHT) is True
+    with pytest.raises(TxValidationError) as excinfo:
+        validate_transaction(tx, params, state, height=HEIGHT)
+    assert excinfo.value.reason is TxFailure.BALANCE
+
+    # ``None`` means "from genesis", which is what a chain launched by this tree
+    # gets: the rule is part of the protocol, not an operator's flag.
+    assert DEVNET.balance_invariant_height is None
+    assert DEVNET.balance_invariant_active(0) is True
 
 
 def test_immature_coinbase_is_unspendable_until_its_exact_maturity(

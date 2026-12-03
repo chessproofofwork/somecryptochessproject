@@ -13,6 +13,7 @@ instead of being misread.
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -21,11 +22,13 @@ from pathlib import Path
 from sccp.chain.chain import Chain, StoredBlock
 from sccp.chain.state import State
 from sccp.config import NetworkParams
-from sccp.errors import StorageError
+from sccp.errors import StateError, StorageError
 from sccp.protocol.models import Block
 
 SCHEMA_VERSION = 1
 """Bumped whenever the on-disk layout changes incompatibly."""
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -297,7 +300,7 @@ class Storage:
         try:
             document = json.loads(state_json)
             state = State.from_snapshot(params, document)
-        except (ValueError, KeyError) as exc:
+        except (ValueError, KeyError, StateError) as exc:
             raise StorageError(f"stored snapshot at height {height} is corrupt: {exc}") from exc
         block_row = self._connection.execute(
             "SELECT block_json, parent_hash, chain_work FROM blocks WHERE hash = ?",
@@ -334,6 +337,23 @@ def persist_chain(chain: Chain, storage: Storage, *, tip: StoredBlock | None = N
     return written
 
 
+def _cached_state(storage: Storage, params: NetworkParams) -> StoredBlock | None:
+    """The latest snapshot, or ``None`` when the cache cannot be used.
+
+    A snapshot is a cache: :func:`restore_chain` re-derives the state from the
+    blocks in either case, and every block it replays is checked against its own
+    header ``state_root``. So a snapshot that will not load -- a corrupt row, or
+    one written by a build whose ledger arithmetic differed, such as the balance
+    bug in audit C-01 -- is a cache miss, not a reason to refuse to start. The
+    node logs it and replays, which is what an operator needs to be able to do.
+    """
+    try:
+        return storage.latest_snapshot(params)
+    except StorageError as exc:
+        logger.warning("ignoring an unusable state snapshot: %s", exc)
+        return None
+
+
 def restore_chain(
     params: NetworkParams,
     genesis_block: Block,
@@ -342,22 +362,35 @@ def restore_chain(
 ) -> Chain:
     """Rebuild a chain from ``storage`` by replaying blocks through validation.
 
-    The latest snapshot is loaded first as a cache, then checked: the replayed
+    The latest snapshot is loaded as a cache and then checked: the replayed
     state's root must match the snapshot's. A mismatch means the cache is stale
-    or corrupt and the snapshot is discarded rather than trusted.
+    or corrupt, so the snapshot is discarded and logged rather than trusted --
+    the replay is authoritative either way, because ``Chain.add_block`` checks
+    each header's ``state_root`` against the state that block actually produces.
+
+    The stored tip is *not* a cache. A tip that disagrees with the heaviest block
+    the store holds means the block table itself is inconsistent, and that stays
+    a hard error.
     """
     storage.bind_network(params)
     chain = Chain(params=params, genesis_block=genesis_block, genesis_state=genesis_state)
-    snapshot = storage.latest_snapshot(params)
+    snapshot = _cached_state(storage, params)
     for block in storage.iter_blocks():
         chain.add_block(block)
     if snapshot is not None:
         replayed = chain.get(snapshot.block_hash)
         if replayed is None:
-            raise StorageError(f"snapshot at height {snapshot.height} is not on a known branch")
-        if replayed.state.state_root() != snapshot.state.state_root():
-            raise StorageError(
-                f"snapshot at height {snapshot.height} disagrees with the replayed state"
+            logger.warning(
+                "ignoring a state snapshot at height %d: its block is not on a known branch",
+                snapshot.height,
+            )
+        elif replayed.state.state_root() != snapshot.state.state_root():
+            logger.warning(
+                "ignoring a state snapshot at height %d: it disagrees with the replayed state "
+                "(snapshot %s, replay %s)",
+                snapshot.height,
+                snapshot.state.state_root(),
+                replayed.state.state_root(),
             )
     stored_tip = storage.tip_hash()
     if stored_tip is not None and stored_tip != chain.tip_hash:
