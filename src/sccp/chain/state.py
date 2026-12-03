@@ -19,12 +19,14 @@ transfers verifiable without a separate key registry.
 
 from __future__ import annotations
 
+import copy as _copy
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from typing import Final
 
 from sccp.chain.difficulty import Difficulty, initial_difficulty
+from sccp.chain.state_tree import StateTree
 from sccp.config import NetworkParams, VariantParams
 from sccp.errors import ConfigError, StateError
 from sccp.protocol.models import (
@@ -35,13 +37,22 @@ from sccp.protocol.models import (
     RosterMember,
     SignedMove,
 )
-from sccp.serialization import merkle_root_hex
+from sccp.serialization import canonical_json, merkle_root_hex
 
 ZERO_HASH: Final = "00" * 32
 """Parent of the genesis block: a digest of 32 zero bytes."""
 
 MAX_RECENT_TIMESTAMPS: Final = 11
 """Median-time-past window (PROTOCOL.md sections 12-13)."""
+
+FINALITY_LEAF: Final = "finality"
+"""Leaf key holding the finalised checkpoint; present only once one is final."""
+
+POOL_LEAF: Final = "pool:"
+HTLC_LEAF: Final = "htlc:"
+SWAP_COMMIT_LEAF: Final = "swap_commit:"
+TOKEN_LEAF: Final = "token:"
+"""Namespace prefixes keeping each kind of leaf from colliding with an address."""
 
 
 def epoch_of(height: int, params: NetworkParams) -> int:
@@ -138,6 +149,36 @@ class Account:
     def total(self) -> int:
         """Everything the account owns: spendable, immature and bonded."""
         return self.balance + self.immature + self.bonded
+
+    def clone(self) -> Account:
+        """A copy that shares nothing mutable with this account.
+
+        ``State.copy`` needs every account to be independent of the state it
+        came from, and this is the hot path: at 50,000 accounts the snapshot
+        round-trip costs ~290 ms per connected block and ``deepcopy`` is slower
+        still, while assigning the fifteen fields directly costs ~78 ms. Going
+        through ``__init__`` is what makes the naive version slow, and
+        re-validating a value that was already validated buys nothing, so the
+        clone is built empty and filled. Every mutable field -- the asset maps
+        and both coinbase queues -- is copied, or two states would share one.
+        """
+        cloned = object.__new__(Account)
+        cloned.balance = self.balance
+        cloned.immature = self.immature
+        cloned.assets = dict(self.assets)
+        cloned.immature_assets = dict(self.immature_assets)
+        cloned.bonded = self.bonded
+        cloned.unbonding_height = self.unbonding_height
+        cloned.nonce = self.nonce
+        cloned.registered_until_epoch = self.registered_until_epoch
+        cloned.endpoint = self.endpoint
+        cloned.engine = self.engine
+        cloned.variant = self.variant
+        cloned.public_key = self.public_key
+        cloned.banned_until = self.banned_until
+        cloned.coinbase_queue = list(self.coinbase_queue)
+        cloned.asset_coinbase_queue = list(self.asset_coinbase_queue)
+        return cloned
 
     def as_dict(self) -> dict[str, object]:
         """Canonical mapping used by ``state_root`` and snapshots.
@@ -934,6 +975,19 @@ class State:
     The internal name is ``token-<ticket>`` and is unique; user-facing display
     names and tickers may repeat. Balances and pools use the token id.
     """
+    _tree: StateTree = field(default_factory=StateTree, repr=False, compare=False)
+    """The committed leaves. Immutable, so copies share it (see :meth:`copy`)."""
+
+    _dirty: set[str] = field(default_factory=set, repr=False, compare=False)
+    """Leaf keys changed since ``_tree`` was last brought up to date.
+
+    Every mutation of a committed leaf must record its key here: that is what
+    turns ``state_root`` from "re-serialise the ledger" into "re-serialise what
+    changed". :meth:`state_root` flushes the set, so the root is always exact
+    when it is read, and a missed key would leave a stale root behind -- which
+    the tests in ``tests/unit/test_chain_state.py`` check by rebuilding the root
+    from scratch after every transaction type.
+    """
 
     def __post_init__(self) -> None:
         if self.difficulty is None:
@@ -988,11 +1042,20 @@ class State:
         return self.accounts.get(address, Account())
 
     def ensure(self, address: str) -> Account:
-        """The stored account at ``address``, created on first use."""
+        """The stored account at ``address``, created on first use.
+
+        The leaf is marked dirty whether or not the account existed, because
+        this is the one door every balance, bond and registration change comes
+        through: creating an account is itself a state change, and a caller that
+        takes the returned object almost always writes to it. Marking
+        unconditionally is what makes a missed hook impossible here, at the cost
+        of re-serialising an unchanged leaf, which produces the same bytes.
+        """
         existing = self.accounts.get(address)
         if existing is None:
             existing = Account()
             self.accounts[address] = existing
+        self._dirty.add(address)
         return existing
 
     def variant(self, name: str) -> VariantParams:
@@ -1140,26 +1203,114 @@ class State:
         Account keys are bech32 addresses; pools, hash locks, commit-reveal
         records, registered tokens and the finalised checkpoint are prefixed with
         ``pool:``, ``htlc:``, ``swap_commit:``, ``token:`` and ``finality`` so the
-        namespaces cannot collide. A chain with none of those produces the same
-        all-account root as before they existed.
+        namespaces cannot collide.
+
+        The root is a binary radix trie over ``sha256(key)``
+        (:mod:`sccp.chain.state_tree`), so this costs one leaf serialisation per
+        *changed* key rather than one per ledger entry: the trie is carried
+        across blocks and across :meth:`copy`, and only the dirty set has to be
+        re-hashed. Reading the root is therefore exact at any moment.
         """
-        leaves: dict[str, object] = {
-            address: account.as_dict() for address, account in self.accounts.items()
-        }
-        for pool_id, pool in self.pools.items():
-            leaves[f"pool:{pool_id}"] = pool.as_dict()
-        for htlc_id, htlc in self.htlcs.items():
-            leaves[f"htlc:{htlc_id}"] = htlc.as_dict()
-        for commitment, record in self.swap_commits.items():
-            leaves[f"swap_commit:{commitment}"] = record.as_dict()
-        for name, token in self.tokens.items():
-            leaves[f"token:{name}"] = token.as_dict()
+        self._flush_dirty()
+        if len(self._tree) != self.leaf_count():
+            # A leaf was added or removed without going through the door that
+            # marks it -- a direct ``state.tokens[...] = record`` in a test, say.
+            # Counting is O(1) and the count cannot lie, so rather than commit a
+            # stale root we rebuild from the leaves that exist. This is the slow
+            # path and it never runs for code that uses ``ensure`` and the
+            # ``mark_*`` methods, but a wrong root is a consensus failure while a
+            # rebuild is only slow.
+            self.mark_all_dirty()
+            self._flush_dirty()
+        return self._tree.root_hex
+
+    def _flush_dirty(self) -> None:
+        """Bring ``_tree`` up to date with every leaf recorded in ``_dirty``.
+
+        The finalised checkpoint is always included: it is two scalars with no
+        record object to hang a hook on, and re-deriving it costs one tree read
+        and one two-field serialisation per block. Re-committing a key whose
+        bytes have not changed is skipped, which is what makes ``ensure``'s
+        unconditional marking free.
+        """
+        self._dirty.add(FINALITY_LEAF)
+        tree = self._tree
+        for key in self._dirty:
+            value = self.leaf_value(key)
+            if tree.get(key) == value:
+                continue
+            tree = tree.delete(key) if value is None else tree.set(key, value)
+        self._tree = tree
+        self._dirty.clear()
+
+    def leaf_count(self) -> int:
+        """How many leaves this state should commit to."""
+        return (
+            len(self.accounts)
+            + len(self.pools)
+            + len(self.htlcs)
+            + len(self.swap_commits)
+            + len(self.tokens)
+            + (1 if self.finalized_height > 0 else 0)
+        )
+
+    def leaf_value(self, key: str) -> bytes | None:
+        """The canonical JSON bytes committed for one leaf, or ``None`` if absent."""
+        if key == FINALITY_LEAF:
+            if self.finalized_height <= 0:
+                return None
+            return canonical_json(
+                {"block_hash": self.finalized_hash, "height": self.finalized_height}
+            )
+        namespace, _, name = key.partition(":")
+        if namespace == "pool":
+            pool = self.pools.get(name)
+            return None if pool is None else canonical_json(pool.as_dict())
+        if namespace == "htlc":
+            htlc = self.htlcs.get(name)
+            return None if htlc is None else canonical_json(htlc.as_dict())
+        if namespace == "swap_commit":
+            record = self.swap_commits.get(name)
+            return None if record is None else canonical_json(record.as_dict())
+        if namespace == "token":
+            token = self.tokens.get(name)
+            return None if token is None else canonical_json(token.as_dict())
+        account = self.accounts.get(key)
+        return None if account is None else canonical_json(account.as_dict())
+
+    def mark_dirty(self, *keys: str) -> None:
+        """Record that these leaves changed and must be re-committed."""
+        self._dirty.update(keys)
+
+    def mark_all_dirty(self) -> None:
+        """Record every leaf the state currently holds (used after a bulk load)."""
+        self._dirty.update(self.accounts)
+        self._dirty.update(f"{POOL_LEAF}{pool_id}" for pool_id in self.pools)
+        self._dirty.update(f"{HTLC_LEAF}{htlc_id}" for htlc_id in self.htlcs)
+        self._dirty.update(f"{SWAP_COMMIT_LEAF}{commitment}" for commitment in self.swap_commits)
+        self._dirty.update(f"{TOKEN_LEAF}{name}" for name in self.tokens)
         if self.finalized_height > 0:
-            leaves["finality"] = {
-                "block_hash": self.finalized_hash,
-                "height": self.finalized_height,
-            }
-        return merkle_root_hex(leaves)
+            self._dirty.add(FINALITY_LEAF)
+
+    def mark_pool(self, pool_id: str) -> None:
+        """Record a pool leaf as changed (creating, editing or removing it)."""
+        self._dirty.add(f"{POOL_LEAF}{pool_id}")
+
+    def mark_htlc(self, htlc_id: str) -> None:
+        """Record a hash-lock leaf as changed."""
+        self._dirty.add(f"{HTLC_LEAF}{htlc_id}")
+
+    def mark_swap_commit(self, commitment: str) -> None:
+        """Record a commit-reveal leaf as changed, including when it expires."""
+        self._dirty.add(f"{SWAP_COMMIT_LEAF}{commitment}")
+
+    def mark_token(self, name: str) -> None:
+        """Record a registered-token leaf as changed."""
+        self._dirty.add(f"{TOKEN_LEAF}{name}")
+
+    def mark_finality(self) -> None:
+        """Record the finalised-checkpoint leaf as changed."""
+        self._dirty.add(FINALITY_LEAF)
 
     @staticmethod
     def roster_root_of(roster: Mapping[str, RosterMember]) -> str:
@@ -1220,13 +1371,14 @@ class State:
         ]
         for commitment in stale:
             del self.swap_commits[commitment]
+            self._dirty.add(f"{SWAP_COMMIT_LEAF}{commitment}")
         return len(stale)
 
     def release_matured(self, height: int) -> int:
         """Move matured coinbase value into spendable balances; return the native total."""
         maturity = self.params.coinbase_maturity
         total = 0
-        for account in self.accounts.values():
+        for address, account in self.accounts.items():
             if account.coinbase_queue:
                 released = 0
                 pending: list[tuple[int, int]] = []
@@ -1240,17 +1392,22 @@ class State:
                     account.immature -= released
                     account.balance += released
                     total += released
+                    self._dirty.add(address)
             if account.asset_coinbase_queue:
                 asset_pending: list[tuple[int, int, str]] = []
+                moved = False
                 for credit_height, amount, asset in account.asset_coinbase_queue:
                     if credit_height + maturity <= height:
                         account.assets[asset] = account.assets.get(asset, 0) + amount
                         account.immature_assets[asset] = max(
                             0, account.immature_assets.get(asset, 0) - amount
                         )
+                        moved = True
                     else:
                         asset_pending.append((credit_height, amount, asset))
                 account.asset_coinbase_queue = asset_pending
+                if moved:
+                    self._dirty.add(address)
         return total
 
     def spendable(self, address: str) -> int:
@@ -1597,8 +1754,40 @@ class State:
         )
 
     def copy(self) -> State:
-        """A deep, independent copy via the snapshot round-trip."""
-        return State.from_snapshot(self.params, self.snapshot())
+        """A deep, independent copy that shares the state tree.
+
+        The trie is immutable, so both states hold the same tree object and a
+        mutation in either one rewrites only its own path and gives that state a
+        new root; nothing has to be rebuilt. Everything mutable is copied, one
+        level deep where that is enough (accounts get their own asset maps and
+        coinbase queues) and by value where records are edited in place (pools,
+        hash locks, claims, epoch records).
+
+        This replaced a ``snapshot()``/``from_snapshot()`` round-trip, which cost
+        ~290 ms per connected block at 50,000 accounts and rebuilt the whole root
+        as a side effect -- the copy alone could undo the incremental tree.
+        """
+        return replace(
+            self,
+            accounts={address: account.clone() for address, account in self.accounts.items()},
+            proofs=dict(self.proofs),
+            proof_ids=dict(self.proof_ids),
+            matches=dict(self.matches),
+            miner_stats=_copy.deepcopy(self.miner_stats),
+            epochs=_copy.deepcopy(self.epochs),
+            availability=_copy.deepcopy(self.availability),
+            reveals={epoch: dict(entries) for epoch, entries in self.reveals.items()},
+            witnesses=dict(self.witnesses),
+            timeout_claims=_copy.deepcopy(self.timeout_claims),
+            timestamps=list(self.timestamps),
+            minted_assets=dict(self.minted_assets),
+            pools=_copy.deepcopy(self.pools),
+            htlcs=_copy.deepcopy(self.htlcs),
+            swap_commits=dict(self.swap_commits),
+            tokens=dict(self.tokens),
+            _tree=self._tree,
+            _dirty=set(self._dirty),
+        )
 
 
 def _as_mapping(value: object, name: str) -> Mapping[str, object]:

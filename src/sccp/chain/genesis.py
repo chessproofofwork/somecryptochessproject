@@ -594,6 +594,7 @@ def _apply_genesis_pool(state: State, entry: GenesisPool) -> None:
         )
     except StateError as exc:
         raise GenesisError(f"invalid genesis pool {identifier}: {exc}") from None
+    state.mark_pool(identifier)
 
 
 def _apply_genesis_htlc(state: State, entry: GenesisHtlc) -> None:
@@ -650,6 +651,7 @@ def _apply_genesis_htlc(state: State, entry: GenesisHtlc) -> None:
         )
     except StateError as exc:
         raise GenesisError(f"invalid genesis htlc {identifier}: {exc}") from None
+    state.mark_htlc(identifier)
 
 
 def build_genesis(
@@ -720,6 +722,7 @@ def build_genesis(
             account.assets[entry.asset] = account.assets.get(entry.asset, 0) + entry.amount
         else:
             account.balance += entry.amount
+        state.mark_dirty(entry.address)
     state.minted = native_total
     state.minted_assets = dict(sorted(variant_totals.items()))
     for pool in tuple(pools):

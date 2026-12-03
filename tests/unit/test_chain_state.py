@@ -7,12 +7,14 @@ import pytest
 from sccp.chain.state import (
     Account,
     State,
+    SwapCommitment,
     TokenRecord,
     epoch_end_height,
     epoch_of,
     epoch_start_height,
     first_matchable_epoch,
 )
+from sccp.chain.state_tree import StateTree
 from sccp.config import DEVNET, MAINNET, NetworkParams, VariantParams, derive_variant_asset_id
 from sccp.errors import StateError
 from sccp.protocol.models import RosterMember
@@ -23,6 +25,28 @@ BOB = "sccpt1qzg85eqh9as0t9z86sq02n7k5ug54cd0uu6mkp0s"
 
 def _state() -> State:
     return State(params=DEVNET, height=0, timestamps=[1_700_000_000])
+
+
+def _cold_root(state: State) -> str:
+    """The root rebuilt from the leaves that exist, ignoring the cached tree.
+
+    This is the invariant the incremental tree has to satisfy: whatever the
+    dirty set says, the committed root must be the one a fresh tree over the
+    current ledger produces. Every mutation test compares against it.
+    """
+    leaves = {address: state.leaf_value(address) for address in state.accounts}
+    for pool_id in state.pools:
+        leaves[f"pool:{pool_id}"] = state.leaf_value(f"pool:{pool_id}")
+    for htlc_id in state.htlcs:
+        leaves[f"htlc:{htlc_id}"] = state.leaf_value(f"htlc:{htlc_id}")
+    for commitment in state.swap_commits:
+        leaves[f"swap_commit:{commitment}"] = state.leaf_value(f"swap_commit:{commitment}")
+    for name in state.tokens:
+        leaves[f"token:{name}"] = state.leaf_value(f"token:{name}")
+    if state.finalized_height > 0:
+        leaves["finality"] = state.leaf_value("finality")
+    present = {key: value for key, value in leaves.items() if value is not None}
+    return StateTree.from_leaves(present).root_hex
 
 
 def test_epoch_arithmetic_uses_floor_division() -> None:
@@ -72,9 +96,12 @@ def test_state_root_tracks_balances() -> None:
     assert first != empty
     state.ensure(BOB).balance = 1
     assert state.state_root() != first
-    state.accounts[ALICE].balance = 0
-    state.accounts[BOB].balance = 0
+    alice = state.ensure(ALICE)
+    alice.balance = 0
+    bob = state.ensure(BOB)
+    bob.balance = 0
     assert state.state_root() != empty, "a zeroed leaf is still a leaf"
+    assert state.state_root() == _cold_root(state)
 
 
 def test_credit_coinbase_matures_after_the_configured_delay() -> None:
@@ -190,6 +217,10 @@ def test_the_burn_counter_is_not_a_state_root_leaf() -> None:
     before = state.state_root()
     state.burned = 9
     assert state.state_root() == before
+
+
+def _swap_commitment(*, expires_at_height: int) -> SwapCommitment:
+    return SwapCommitment(sender=ALICE, expires_at_height=expires_at_height, committed_at_height=0)
 
 
 def _token_record() -> TokenRecord:
@@ -320,3 +351,80 @@ def test_from_snapshot_rejects_a_foreign_network() -> None:
     state = _state()
     with pytest.raises(StateError, match="snapshot is for 'devnet'"):
         State.from_snapshot(MAINNET, state.snapshot())
+
+
+def test_the_incremental_root_always_matches_a_cold_rebuild() -> None:
+    """Every leaf kind: the cached tree must equal a tree built from the leaves."""
+    state = _state()
+    assert state.state_root() == _cold_root(state) == State(params=DEVNET).state_root()
+
+    steps = [
+        lambda: setattr(state.ensure(ALICE), "balance", 100),
+        lambda: setattr(state.ensure(BOB), "balance", 40),
+        lambda: state.credit_coinbase(ALICE, 60, 0),
+        lambda: state.release_matured(DEVNET.coinbase_maturity),
+        lambda: state.credit_asset(ALICE, "ab" * 32, 7),
+        lambda: state.debit_asset(ALICE, "ab" * 32, 3),
+        lambda: state.swap_commits.__setitem__("cd" * 32, _swap_commitment(expires_at_height=5)),
+        lambda: state.mark_swap_commit("cd" * 32),
+        lambda: state.tokens.__setitem__(_token_record().name, _token_record()),
+        lambda: state.mark_token(_token_record().name),
+        lambda: state.expire_swap_commits(6),
+        lambda: setattr(state, "height", 3),
+        lambda: setattr(state, "finalized_height", 3),
+        lambda: setattr(state, "finalized_hash", "ef" * 32),
+        lambda: state.mark_finality(),
+    ]
+    for index, step in enumerate(steps):
+        step()
+        assert state.state_root() == _cold_root(state), f"step {index} diverged from a cold rebuild"
+
+
+def test_reading_the_root_twice_changes_nothing() -> None:
+    state = _state()
+    state.ensure(ALICE).balance = 5
+    first = state.state_root()
+    assert state.state_root() == first
+    assert state.leaf_count() == 1
+    assert len(state._tree) == 1
+
+
+def test_a_copy_shares_the_tree_without_sharing_its_outcome() -> None:
+    state = _state()
+    state.ensure(ALICE).balance = 10
+    parent_root = state.state_root()
+    child = state.copy()
+    assert child._tree is state._tree, "an immutable tree should be shared, not rebuilt"
+    child.ensure(ALICE).balance = 999
+    child.ensure(BOB).balance = 1
+    assert child.state_root() != parent_root
+    assert state.state_root() == parent_root, "the child must not touch its parent"
+    assert state.account(ALICE).balance == 10
+    assert child.state_root() == _cold_root(child)
+
+
+def test_a_restored_snapshot_reaches_the_same_cold_root() -> None:
+    state = _state()
+    state.ensure(ALICE).balance = 10
+    state.credit_coinbase(ALICE, 5, 0)
+    state.tokens[_token_record().name] = _token_record()
+    state.mark_token(_token_record().name)
+    state.height = 2
+    state.finalized_height = 2
+    state.finalized_hash = "ab" * 32
+    state.mark_finality()
+    root = state.state_root()
+    restored = State.from_snapshot(DEVNET, state.snapshot())
+    assert restored.state_root() == root
+    assert restored.state_root() == _cold_root(restored)
+    assert restored.leaf_count() == state.leaf_count()
+
+
+def test_a_leaf_added_behind_the_dirty_set_still_reaches_the_root() -> None:
+    """The count guard: a direct registry write must not leave a stale root."""
+    state = _state()
+    state.ensure(ALICE).balance = 1
+    state.state_root()
+    record = _token_record()
+    state.tokens[record.name] = record
+    assert state.state_root() == _cold_root(state)

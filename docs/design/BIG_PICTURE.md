@@ -1,6 +1,6 @@
 # The big picture: a wallet, a bridge and a DEX
 
-> **Status (tree at 0.52.0).** Implemented except for the optional `wETH`
+> **Status (tree at 0.53.0).** Implemented except for the optional `wETH`
 > federation and the items marked **not built**. The browser wallet (section 4),
 > variant assets (section 5), the native DEX (section 6) and the trustless
 > ETH<->SCCP HTLC bridge (section 7) are in the tree; the bridge contract is
@@ -42,7 +42,7 @@ That gives four deliverables, in dependency order:
 | Native DEX | pools, LP positions and swaps between on-chain assets | new transaction types, `pools` in state | 0.24.0, shipped |
 | ETH<->ZQWX bridge | HTLC atomic swaps; no custodian, no wrapped peg | new transaction types, `htlcs` in state, one Ethereum contract | 0.24.0, shipped |
 
-All four shipped between 0.22.0 and 0.24.0, and the tree is at 0.52.0. The
+All four shipped between 0.22.0 and 0.24.0, and the tree is at 0.53.0. The
 `sccp/v2` fork this document assumed did not happen: `PROTOCOL_VERSION` is still
 1, the domains stayed `sccp/v1/...`, and `PROTOCOL.md` documents the new
 transaction types as part of v1 (section 5.1).
@@ -915,7 +915,7 @@ mainnet rather than testnet. Page-reload recovery is manual, not Playwright.
 ## 8. Release train
 
 The train below is history through 0.30.0, plus the milestones still open.
-`CHANGELOG.md` carries the itemised history from 0.31.0 to 0.52.0, where the
+`CHANGELOG.md` carries the itemised history from 0.31.0 to 0.53.0, where the
 patch cadence outgrew this table; the rows here remain the plan's original
 checkpoints.
 

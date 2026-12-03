@@ -1,6 +1,6 @@
 # Next steps and improvement areas
 
-> Status: protocol v1 through release 0.52.0 is implemented -- the chain, the
+> Status: protocol v1 through release 0.53.0 is implemented -- the chain, the
 > relay, the engine miner, the hybrid wallet, the browser wallet and explorer,
 > variant assets, the native DEX and the HTLC bridge. This is a forward-looking
 > engineering document. It lists the work still needed, in priority order, and
@@ -148,18 +148,25 @@ audit and the measurement a long testnet run provides.
   bump means, the devnet → testnet → mainnet rehearsal, moving the pinned hashes
   in the same commit, the field-removal pattern, and why rollback is only safe
   before the activation height.
-- **Light clients.** `state_root` and `roster_root` are committed, but there is
-  no SPV or light-client verifier.
+- **Light clients.** `state_root` and `roster_root` are committed, the state root
+  is now a radix trie whose leaves can be proven individually
+  (`chain/state_tree.py: StateTree.prove`, `verify`), and there is still no SPV
+  client, no headers feed and no proof endpoint. The proof primitive and the test
+  vectors that pin its encoding are the prerequisite; the client itself is the
+  next piece of work, and it can verify balances and inclusion but not chess
+  legality without replaying the PGN.
 - **Block and fee policy.** [`CAPACITY.md`](CAPACITY.md) records what has been
-  measured: `state_root` costs ~10 µs per ledger leaf and is rebuilt every block
-  (0.5 s at 50,000 accounts), a real bootstrap block connects in well under a
-  millisecond, and the block-size cap has 23× headroom. That measurement is why
-  `MAINNET.k_max` is *not* capped in this pass: the binding limit is
-  `max_pgn_bytes`, and capping `k` would remove the retarget's only lever.
-  `max_games_per_block` is gone -- declared, validated, served, and read by
-  nothing -- so the payload now rejects it (`PROTOCOL.md` 10.2). The next piece
-  of work is an incremental `state_root`, which the account-growth table makes
-  the first thing that will hurt.
+  measured: `state_root` costs one leaf per *changed* key (~10 ms for a
+  200-account block at 50,000 accounts) instead of 514.7 ms to rebuild every
+  leaf, a real bootstrap block connects in well under a millisecond, and the
+  block-size cap has 23× headroom. That measurement is why `MAINNET.k_max` is
+  *not* capped in this pass: the binding limit is `max_pgn_bytes`, and capping `k`
+  would remove the retarget's only lever. `max_games_per_block` is gone --
+  declared, validated, served, and read by nothing -- so the payload now rejects
+  it (`PROTOCOL.md` 10.2). The incremental `state_root` is done (0.53.0); the
+  remaining linear term is `State.copy()`, which still clones every account per
+  connected block (129.8 ms at 50,000), and that is what the capacity table now
+  points at.
 - **Drand-attested beacons.** Done: `drand_chain` is a network parameter, so a
   drand network's opening block carries the round its own median time past
   derives and the signature is checked against the pinned quicknet key before it
@@ -251,7 +258,7 @@ audit and the measurement a long testnet run provides.
 - **Load and soak testing.** The default suite is fast and deterministic but
   does not measure throughput, latency or long-run memory use.
 - **Browser UI assurance.** `src/web` is covered by vitest (26 files, 245 tests
-  at 0.52.0) with a stub DOM, which catches builder and rendering regressions
+  at 0.53.0) with a stub DOM, which catches builder and rendering regressions
   but never opens a real file dialog or talks to a live node. There is no
   Playwright or devnet end-to-end run, so "create a wallet, fund it, send,
   export the keyfile, open it with the CLI" is exercised by hand (see

@@ -13,8 +13,14 @@ block's ``k`` multiplies. The numbers land in ``docs/design/CAPACITY.md``.
 from __future__ import annotations
 
 import statistics
+import sys
 import time
 from pathlib import Path
+
+# The script is documented as ``python scripts/measure_capacity.py``, which puts
+# ``scripts/`` on the path rather than the repository root, so ``deploy`` is not
+# importable without this.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from deploy import bootstrap_testnet_stack as bootstrap
 from deploy.init_testnet_stack import write_stack
@@ -31,7 +37,7 @@ def _devnet_with_drand_off() -> NetworkParams:
     return NetworkParams.model_validate(document)
 
 
-def _populated_state(accounts: int) -> State:
+def _populated_state(accounts: int, *, flush: bool = True) -> State:
     """A state with ``accounts`` funded accounts and one proof-free history."""
     params = _devnet_with_drand_off()
     from sccp.chain.genesis import build_genesis
@@ -39,19 +45,47 @@ def _populated_state(accounts: int) -> State:
     _, state = build_genesis(params, timestamp=1_700_000_000)
     for index in range(accounts):
         state.credit_coinbase(f"nobody{index:08d}", 1_000, 1)
+    if flush:
+        # A connected block always leaves an exact root behind, so the state a
+        # block starts from has nothing pending; copying one that does would
+        # measure the backlog instead of the block.
+        state.state_root()
     return state
 
 
 def measure_state_root(sizes: tuple[int, ...] = (1_000, 10_000, 50_000)) -> None:
-    print("state_root rebuild (one call per connected block)")
+    """Cost of the per-block state bookkeeping, and of the one-off rebuild.
+
+    Since the root is a persistent trie, ``state_root()`` after the first call
+    is O(1) and measuring it twice would measure nothing. What a block pays is
+    the copy plus one leaf per touched key, so that is what is timed: 200
+    funded accounts are mutated and the root is read, which is a heavy block.
+    """
+    touched = 200
+    print(f"per-block state cost ({touched} touched accounts)")
     for size in sizes:
         state = _populated_state(size)
-        runs = []
-        for _ in range(5):
+        addresses = [f"nobody{index:08d}" for index in range(touched)]
+        copies: list[float] = []
+        blocks: list[float] = []
+        for _ in range(3):
             start = time.perf_counter()
-            state.state_root()
-            runs.append(time.perf_counter() - start)
-        print(f"  {size:>7} accounts: {statistics.median(runs) * 1e3:8.2f} ms")
+            state.copy()
+            copies.append(time.perf_counter() - start)
+            start = time.perf_counter()
+            work = state.copy()
+            for address in addresses:
+                work.ensure(address).balance += 1
+            work.state_root()
+            blocks.append(time.perf_counter() - start)
+        cold = time.perf_counter()
+        _populated_state(size, flush=False).state_root()
+        cold_seconds = time.perf_counter() - cold
+        print(
+            f"  {size:>7} accounts: copy {statistics.median(copies) * 1e3:8.2f} ms"
+            f" | copy+{touched} leaves+root {statistics.median(blocks) * 1e3:8.2f} ms"
+            f" | one-off rebuild {cold_seconds * 1e3:8.2f} ms"
+        )
 
 
 def measure_bootstrap(tmp_path: Path) -> None:

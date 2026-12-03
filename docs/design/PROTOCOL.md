@@ -1305,17 +1305,52 @@ witness registry, open/closed timeout claims, the DEX pools
 the live commit-reveal records
 (`commitment -> {sender, expires_at_height, committed_at_height}`, 10.8).
 
-`state_root` is the merkle root (section 1) over `address -> account` leaves,
-where an account leaf commits to every field of the table above. When the chain
-has DEX pools, hash locks or unrevealed swap commitments, it also commits one
-leaf per pool under the key `pool:<pool_id>`, one per hash lock under
-`htlc:<htlc_id>` and one per commitment under `swap_commit:<commitment>`, so
+`state_root` commits to a `key -> canonical JSON value` map. Account keys are
+bech32 addresses, and an account leaf commits to every field of the table above.
+When the chain has DEX pools, hash locks, unrevealed swap commitments or
+registered tokens, it also commits one leaf per pool under the key
+`pool:<pool_id>`, one per hash lock under `htlc:<htlc_id>`, one per commitment
+under `swap_commit:<commitment>` and one per token under `token:<name>`, so
 reserves, LP positions, escrowed secrets and the right to reveal an order are as
-authenticated as balances and the namespaces cannot collide with an address.
-`roster_root` is
-the same construction over the epoch's roster, committing only
-`{public_key, max_games}` per member plus `variant` for non-standard members.
-Both are recomputed rather than trusted.
+authenticated as balances, and no namespace can collide with an address. The
+finalised checkpoint (section 12.6) is one leaf under the key `finality`,
+present only once a checkpoint is final.
+
+The map is committed by a **binary radix trie**: the shape of the tree follows
+from each key's own hash, never from which other keys happen to exist.
+
+| Element | Bytes committed |
+| --- | --- |
+| path | `sha256("sccp/v1/state-key" + 0x00 + utf8(key))`, 256 bits |
+| leaf | `sha256(0x00 + utf8(key) + 0x00 + canonical_json(value))` |
+| branch | `sha256(0x01 + depth:2 + nbits:2 + prefix + left + right)` |
+| empty subtree | 32 zero bytes |
+
+`depth` is the number of path bits consumed before the branch, `nbits` the
+number of bits it skips and `prefix` those bits left-aligned and zero-padded to
+`ceil(nbits / 8)` bytes. Every one of them is hashed, so nothing about a node's
+position is implied by the walk and a proof cannot move a subtree by lying about
+how many bits it skipped.
+
+Unary paths are compressed into the prefix: a branch always has two non-empty
+children, and a branch that would be left with one is replaced by its survivor
+with the two prefixes joined. An update therefore rewrites only the branches on
+that key's path -- at most 256, and 18 at 50,000 leaves -- which is why a node
+can carry the tree across blocks and across speculative copies instead of
+re-deriving the root from the whole ledger (docs/design/CAPACITY.md section 1).
+Two distinct keys whose paths are identical would have to share a leaf; that is
+refused rather than merged.
+
+A membership proof is the leaf plus the `(nbits, sibling digest)` pair of every
+branch on the way down; an absence proof ends either at an empty subtree, at a
+leaf whose key differs, or at a branch whose prefix contradicts the query's own
+bits, which is supplied in full so the verifier can recompute it. The verifier
+re-derives each prefix from the key's path, folds the siblings back up and
+compares the result with the header's `state_root`.
+
+`roster_root` is the sorted fold of section 1 over the epoch's roster,
+committing only `{public_key, max_games}` per member plus `variant` for
+non-standard members. Both roots are recomputed rather than trusted.
 
 Snapshots are JSON with the top-level keys `network`, `height`, `tip_hash`,
 `accounts`, `proofs`, `proof_ids`, `matches`, `miner_stats`, `epochs`,

@@ -237,6 +237,7 @@ def apply_finality_set(
         return result
     state.finalized_height = finality.height
     state.finalized_hash = finality.block_hash
+    state.mark_finality()
     return result
 
 
