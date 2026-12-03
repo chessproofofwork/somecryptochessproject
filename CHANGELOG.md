@@ -5,6 +5,58 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
+## [0.54.0] - 2026-12-02
+
+The light-client release. Until now a wallet either ran a node or believed one.
+`sccp.light` keeps headers and proofs and no ledger: it is given one trusted
+value -- the genesis hash its network pins -- verifies every header after that
+against the header before it, and then checks a state or body merkle proof
+against the roots of a header it verified itself. A node that lies about a
+balance has to produce a path to a root it never committed to, which it cannot
+do. This is a minor release because the package is new and the three routes it
+reads are read-only: no wire format, no genesis and no consensus rule changed,
+so a 0.53.0 node and a 0.54.0 node accept the same blocks.
+
+### Added
+
+- **`sccp.light`: a client that verifies instead of trusting.** It keeps headers
+  and proofs and no ledger. `HeaderChain` verifies each header against the one
+  before it from the genesis hash its network pins -- linkage, epoch, median time
+  past, the replayed retarget schedule and the seal -- and `LightClient` checks a
+  state or body proof against the roots in a header it verified itself. A node
+  that lies about a balance has to produce a path to a root it never committed
+  to, so `GET /v1/headers`, `GET /v1/state/proof/{key}` and
+  `GET /v1/body/proof/{txid}` answer with a proof and a height rather than a
+  number to be believed (PROTOCOL.md 14.7). What it cannot do is weigh a branch
+  -- the work a block earns comes from its body -- so fork choice stays with full
+  nodes.
+- **`chain/state.py: state_proof` and `chain/block.py: body_merkle_path`.** A
+  state proof returns the committed bytes, the walk and the root it was taken
+  from in one call, so a root and a path from different moments cannot be paired;
+  the body path marks a promoted lone node with `None`, which
+  `verify_body_merkle_path` enforces rather than infers.
+
+### Changed
+
+- **Three routes for light clients.** `node/api/light.py` serves
+  `/v1/headers`, `/v1/state/proof/{key}` and `/v1/body/proof/{txid}` under a
+  `light` Swagger tag, and `tests/fixtures/openapi.json` is regenerated. Header
+  paging is bounded (default 500, max 1,000) and a `from_height` past the tip is
+  an empty page rather than a 404, so a client can ask "am I caught up?".
+
+### Notes
+
+- `tests/unit/test_light.py` is deliberately two layers -- `HeaderChain` with no
+  node at all, one refusal per `LightFailure`, and `LightClient` end to end
+  against an in-process app whose answers a `Rewrite` transport corrupts. The
+  second layer proves the client recomputes what it checks by breaking the answer
+  rather than by reading a flag.
+- The full suite passes 1,748 tests; the web app is unchanged.
+- Light clients are unaudited and were never run against a public network. The
+  header chain is a signature-free proof-of-work check: it verifies that every
+  header is internally consistent and correctly sealed, not that it is the
+  heaviest branch.
+
 ## [0.53.0] - 2026-12-02
 
 The incremental-state-root release. 0.52.0's `state_root` re-serialised every
@@ -37,22 +89,6 @@ the state root it recorded cannot be reproduced.
   persistence and forged proofs. `tests/unit/test_chain_state.py` asserts after
   every kind of mutation that the cached root equals one rebuilt from scratch,
   and that a copied state shares the tree without sharing its outcome.
-- **`sccp.light`: a client that verifies instead of trusting.** It keeps headers
-  and proofs and no ledger. `HeaderChain` verifies each header against the one
-  before it from the genesis hash its network pins -- linkage, epoch, median time
-  past, the replayed retarget schedule and the seal -- and `LightClient` checks a
-  state or body proof against the roots in a header it verified itself. A node
-  that lies about a balance has to produce a path to a root it never committed
-  to, so `GET /v1/headers`, `GET /v1/state/proof/{key}` and
-  `GET /v1/body/proof/{txid}` answer with a proof and a height rather than a
-  number to be believed (PROTOCOL.md 14.7). What it cannot do is weigh a branch
-  -- the work a block earns comes from its body -- so fork choice stays with full
-  nodes.
-- **`chain/state.py: state_proof` and `chain/block.py: body_merkle_path`.** A
-  state proof returns the committed bytes, the walk and the root it was taken
-  from in one call, so a root and a path from different moments cannot be paired;
-  the body path marks a promoted lone node with `None`, which
-  `verify_body_merkle_path` enforces rather than infers.
 
 ### Changed
 
@@ -70,13 +106,8 @@ the state root it recorded cannot be reproduced.
 - **`PROTOCOL.md` 11** specifies the trie's byte encodings, the compression and
   the proof format; `WHITEPAPER.md` 7.2 summarises it. `scripts/measure_capacity.py`
   measures a block's state cost rather than a root rebuild it no longer performs.
-- **Three routes for light clients.** `node/api/light.py` serves
-  `/v1/headers`, `/v1/state/proof/{key}` and `/v1/body/proof/{txid}` under a
-  `light` Swagger tag, and `tests/fixtures/openapi.json` is regenerated. Header
-  paging is bounded (default 500, max 1,000) and a `from_height` past the tip is
-  an empty page rather than a 404, so a client can ask "am I caught up?".
 
-
+## [0.52.0] - 2026-11-30
 
 The finality release. 0.51.1 treated a decisive game as permanent only as an
 economic claim: a heavier branch could still replace the block that settled it.
