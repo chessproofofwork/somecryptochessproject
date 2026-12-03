@@ -5,6 +5,33 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
+## [0.54.1] - 2026-12-02
+
+The release-notes patch. The 0.53.0 bump rewrote this file's `## [0.52.0]`
+heading in place instead of adding a section above it, so the finality release --
+which had shipped, `pyproject.toml` said `0.52.0` before that commit -- lost its
+version line and read as the tail of the incremental-state-root notes: a reader
+scrolling down met "The finality release." with no heading above it. The heading
+and its date are restored from `1e60460^:CHANGELOG.md`, and the light-client
+notes are filed under 0.54.0, the release that carries them.
+
+### Fixed
+
+- **A shipped section's heading, restored from git history.** Renaming the top
+  heading is the right move while that section is unreleased -- `7655a34` and
+  `599b374` did exactly that, 0.46.0 -> 0.47.0 -> 0.48.0 -- but `1e60460` did it
+  after 0.52.0 had shipped, which left the heading gone and the body behind. The
+  headings now run 0.54.1, 0.54.0, 0.53.0, 0.52.0, 0.51.1 with no untitled body
+  between them.
+
+### Notes
+
+- No code, wire format, consensus rule or hash domain changes. This is a
+  documentation patch; a 0.54.0 node and a 0.54.1 node agree on every block.
+- `tests/unit/test_version.py` only checks that the *current* release has a
+  heading, so a heading dropped from an older section is invisible to the suite:
+  the 0.52.0 gap survived a full green run.
+
 ## [0.54.0] - 2026-12-02
 
 The light-client release. Until now a wallet either ran a node or believed one.
