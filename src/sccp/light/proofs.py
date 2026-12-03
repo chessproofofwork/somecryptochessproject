@@ -41,8 +41,16 @@ HexPrefix = Annotated[str, StringConstraints(pattern=r"^([0-9a-f]{2})*$")]
 class StateProofStep(ProtocolModel):
     """One level of the walk: the sibling digest that was *not* taken."""
 
-    nbits: int = Field(ge=0, le=PATH_BITS)
-    """How many bits the branch at this level skipped before splitting."""
+    nbits: int = Field(ge=0, le=PATH_BITS - 1)
+    """How many bits the branch at this level skipped before splitting.
+
+    At most ``PATH_BITS - 1``: the branch sits at ``depth + nbits`` inside a
+    256-bit path and the walk still needs the one bit that turns, so a step
+    declaring the whole path leaves no bit to turn on and cannot be honest.
+    ``sccp.chain.state_tree.verify`` refuses the same condition; the bound here
+    is the one the wire document is parsed against, so an over-long prefix is
+    a malformed document rather than a proof that fails to verify.
+    """
     sibling: DigestHex
 
 
@@ -139,7 +147,10 @@ def verify_state_proof(document: StateProofView, *, state_root: str) -> object |
     )
     try:
         committed = verify_state_trie(bytes.fromhex(state_root), document.key, proof)
-    except (StateError, SerializationError) as exc:
+    except (StateError, SerializationError, IndexError) as exc:
+        # ``IndexError`` is belt and braces: the trie verifier bounds every step
+        # before it indexes the path, but a refusal must never depend on that
+        # arithmetic staying right, so a slip surfaces as a rejected proof.
         _fail(LightFailure.PROOF, f"state proof does not verify: {exc}")
     if committed is None:
         if document.value is not None:

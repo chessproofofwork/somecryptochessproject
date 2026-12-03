@@ -349,6 +349,10 @@ class NodePolicy(ProtocolModel):
     """Sustained writes per second per client on the expensive routes."""
     write_burst: int = Field(ge=0)
     """Writes one client may make back-to-back before the rate applies."""
+    read_rate_per_second: float = Field(ge=0)
+    """Sustained proof reads per second per client on the light-client routes."""
+    read_burst: int = Field(ge=0)
+    """Proof reads one client may make back-to-back before the rate applies."""
 
 
 class GameView(ProtocolModel):
@@ -466,6 +470,13 @@ class TransactionRecord(ProtocolModel):
     height: int | None = Field(default=None, ge=0)
     in_mempool: bool = False
     block_hash: str | None = None
+    body: dict[str, object] | None = None
+    """The transaction's decoded payload, or ``None`` for a record built without one.
+
+    Same shape as :attr:`~sccp.protocol.models.Transaction.payload` and not a
+    re-encoding of the signed bytes: it is what a wallet needs to show a movement
+    (asset, amount, recipient) without fetching the whole block.
+    """
 
 
 class FaucetRequest(ProtocolModel):

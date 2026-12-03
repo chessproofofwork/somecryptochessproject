@@ -21,6 +21,7 @@ from typing import Final, NoReturn, Protocol
 from urllib.parse import quote
 
 import httpx
+from pydantic import ValidationError
 
 from sccp.config import NetworkParams
 from sccp.crypto.address import validate_address
@@ -119,14 +120,19 @@ class LightClient:
         )
 
     def _page(self, from_height: int) -> HeaderPage:
-        """Fetch and parse one header page."""
+        """Fetch and parse one header page.
+
+        Only the *parse* is this method's to report: a transport that cannot
+        answer has already raised with its own reason, so a failure here means
+        the node sent something that is not a header page (audit L-04).
+        """
         try:
             return HeaderPage.model_validate(
                 self.transport.headers(from_height=from_height, limit=self.page)
             )
         except LightClientError:
             raise
-        except ValueError as exc:
+        except ValidationError as exc:
             _fail(LightFailure.TRANSPORT, f"malformed header page: {exc}")
 
     # -- proofs -------------------------------------------------------------
@@ -237,9 +243,14 @@ class HttpLightTransport:
         try:
             response = self._client.get(f"{self.base_url}{path}", params=params)
             response.raise_for_status()
+            document = response.json()
         except httpx.HTTPError as exc:
             _fail(LightFailure.TRANSPORT, f"cannot fetch {path} from {self.base_url}: {exc}")
-        document = response.json()
+        except ValueError as exc:
+            # A ``200`` whose body is not JSON is this transport failing, not a
+            # caller's parse problem: reading the body inside the ``try`` keeps
+            # it from being relabelled further up (audit L-04).
+            _fail(LightFailure.TRANSPORT, f"{path} did not return JSON: {exc}")
         if not isinstance(document, Mapping):
             _fail(LightFailure.TRANSPORT, f"{path} did not return a JSON object")
         return document

@@ -2257,6 +2257,14 @@
             "minLength": 1,
             "type": "string"
           },
+          "read_burst": {
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "read_rate_per_second": {
+            "minimum": 0.0,
+            "type": "number"
+          },
           "write_burst": {
             "minimum": 0.0,
             "type": "integer"
@@ -2275,7 +2283,9 @@
           "max_pending_per_sender",
           "max_request_bytes",
           "write_rate_per_second",
-          "write_burst"
+          "write_burst",
+          "read_rate_per_second",
+          "read_burst"
         ],
         "type": "object"
       },
@@ -3095,7 +3105,7 @@
         "additionalProperties": false,
         "properties": {
           "nbits": {
-            "maximum": 256.0,
+            "maximum": 255.0,
             "minimum": 0.0,
             "type": "integer"
           },
@@ -3846,6 +3856,17 @@
             "anyOf": [
               {
                 "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "body": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
               },
               {
                 "type": "null"

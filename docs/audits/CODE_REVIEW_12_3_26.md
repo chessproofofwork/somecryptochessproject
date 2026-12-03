@@ -829,6 +829,14 @@ suite.
 Run from the repository root with `.venv/bin/python`. None of them touches the
 network, a fixture or a repository file.
 
+Every script here is written against `bbbf515`, the commit this report reviews, and
+is kept verbatim as the evidence for its finding. On 0.55.0, which fixes them: A.1
+and A.2 import `MAX_RECENT_TIMESTAMPS`, a constant that release deleted along with
+the bug, so they now fail at import rather than at an assertion, and the scripts
+that drove the unfixed paths -- A.1, A.2 and A.3's `IndexError` -- can no longer
+reproduce one, because the fix is exactly what Appendix C maps. The tests named in
+Appendix C are the maintained, runnable form of these scripts.
+
 ### A.1 `poc_light_sync_mainnet.py` — H-01, end to end
 
 ```python
@@ -1292,6 +1300,53 @@ parse step running outside the `try` that exists for exactly this case.
 Nothing outside this list was changed. `ruff check src tests`, `mypy src` and the
 full suite were run before and after; all three are unchanged and green (Section
 5).
+
+---
+
+## Appendix C — Remediation (0.55.0)
+
+Every finding above is fixed in 0.55.0 (`CHANGELOG.md` carries the user-facing
+notes). This appendix maps each one to the change that answers it and the test
+that pins it, so a later reader can check the fix rather than the intention.
+
+| Finding | Change | Pinned by |
+| --- | --- | --- |
+| **H-01** | `chain/difficulty.py` gains `recent_timestamp_window(params)` = `max(MTP_WINDOW, retarget_interval)`; `chain/block.py:1103`, `miner/block_builder.py:271` and `light/headers.py:298` all truncate to it; `MAX_RECENT_TIMESTAMPS` is deleted; `next_difficulty` raises `StateError` at a retarget height whose window it cannot fill. | `tests/unit/test_chain_difficulty.py::test_a_retarget_without_its_window_is_an_error`, `::test_every_shipped_network_retains_a_full_retarget_window`, `::test_mainnet_retargets_on_the_window_it_now_retains`; `tests/unit/test_light.py::test_mainnet_retargets_and_a_light_client_replays_it` -- 201 synthetic mainnet headers through `HeaderChain.add`, five retargets, the cross-implementation replay this finding was raised from |
+| **M-02** | `state_tree.verify` bounds `depth + nbits < PATH_BITS` before `_bit`, refuses a non-UTF-8 leaf key, and `light/proofs.py` bounds `StateProofStep.nbits` at `PATH_BITS - 1` and treats a stray `IndexError` as a rejected proof. | `tests/unit/test_state_tree.py::test_an_over_long_proof_step_is_refused_not_crashed`, `::test_a_leaf_key_that_is_not_utf8_is_refused`; `tests/unit/test_light.py::test_a_proof_step_that_leaves_no_bit_to_turn_on_is_refused` |
+| **M-03** | `service._body_index` resolves the position item by item and `body_proof` builds one body per request (the matching block); `transaction()` compares ids the same way; the two proof reads spend a token from `NodeService.read_guard`, published on `/v1/policy` as `read_rate_per_second`/`read_burst`. | `tests/unit/test_api.py::test_a_body_proof_hashes_one_body_per_request` (counts `_body_items` calls), `::test_the_proof_routes_are_rate_limited_per_client` |
+| **L-04** | `HttpLightTransport._get_json` reads `response.json()` inside its `try`; `LightClient._page` catches `ValidationError` only, so a transport's own failure is never relabelled a page parse. | `tests/unit/test_light.py::test_a_body_that_is_not_json_is_reported_by_the_transport`, `::test_a_page_that_is_not_a_header_page_is_the_transports_failure` |
+| **I-05** | PROTOCOL.md 14.7 now states what the client checks and that it reads no clock; the node's `MAX_FUTURE_SECONDS` rule is named as the node's own. Documentation only -- no behaviour changed, because the code was right and the prose was wrong. | Reading; the code claim is the existing `light/headers.py::_check_timestamp`, exercised by `test_light.py::test_a_timestamp_the_median_time_past_forbids_is_refused` |
+| **I-06** | Not a defect, not changed: `HeaderChain` still keeps every header. Section 14.7 explains why a client that forgot headers could neither replay a retarget nor answer `header_at`. | -- |
+| **I-07** | The two dead branches in `service.headers` are gone (one slice expression now); `HeaderPage.genesis_hash` is kept and documented as informational, because it is already on the wire and removing a field would break the schema for no gain. | `tests/unit/test_light.py::test_a_light_client_syncs_a_live_node` (pages from 0 and from a mid height); the OpenAPI fixture covers the model |
+| **I-08** | `TransactionRecord.body` is added and populated from the transaction's payload on both the mempool and the mined path; the route and service docstrings now describe what the route actually does. | `tests/unit/test_api.py::test_transaction_lifecycle_through_the_api`, `::test_a_confirmed_transaction_records_its_block_and_body` |
+
+Decisions taken while fixing:
+
+- **No migration path for an existing testnet.** Testnets are recreated with every
+  release candidate, so the retarget fix needs no compatibility shim. On a mainnet
+  it is a hard fork at height 40: until then a 0.54 and a 0.55 node agree block
+  for block, and from there the 0.55 chain moves and the 0.54 one does not, so the
+  upgrade has to be coordinated (CHANGELOG, Notes).
+- **A short window raises rather than degrades.** Keeping the silent carry-over and
+  merely retaining more samples would leave the same trap for the next caller that
+  rebuilds a `State` by hand -- a snapshot, a test fixture, a future import.
+- **The retention function lives next to the rule that reads it**, and `state.py`
+  exports no window constant at all: the constant was the bug's shape, not just
+  its value.
+- **M-02 is bounded twice on purpose.** Tightening `StateProofStep.nbits` makes an
+  over-long step a parse failure, but `StateProof` can be constructed without the
+  wire model, so the verifier keeps its own bound. The regenerated
+  `tests/fixtures/openapi.json` records the schema change, which is what its test
+  exists to demand.
+- **`WriteGuard` became `RequestGuard`** rather than gaining a second class: one
+  token bucket, two instances (`guard`, `read_guard`), so a write flood and a
+  proof flood cannot starve each other and the name no longer claims writes only.
+
+Re-verified after the fixes: `ruff check` and `ruff format --check` clean over
+`src`, `tests`, `scripts` and `deploy`; `mypy` clean in strict mode over
+`src/sccp`; and the suite green -- 1759 tests collected under the default marker
+filter (the 1748 of Section 5 plus the eleven named above) with exit code 0. The
+web suite (`npm test`) is green at 245 tests, and `tsc --noEmit` is clean.
 
 ---
 

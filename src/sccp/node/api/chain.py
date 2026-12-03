@@ -150,10 +150,12 @@ def register(app: FastAPI, service: NodeService) -> None:
 
     @app.get("/v1/transactions/{txid}", response_model=TransactionRecord, tags=["chain"])
     def transaction(txid: str) -> TransactionRecord:
-        """Return one confirmed transaction by its 32-byte hex id.
+        """Return one transaction by its 32-byte hex id.
 
-        The record includes the block that carries it and the canonical body, so
-        a wallet can reconcile its history against the chain. Unknown ids are a
-        ``404``; a mempool-only transaction is not found here.
+        The record says where the transaction is -- ``in_mempool``, or the
+        ``height`` and ``block_hash`` of the block that carries it -- and
+        includes its decoded ``body``, so a wallet can reconcile its history
+        against the chain without a second request. A transaction the pool still
+        holds is answered from the pool; unknown ids are a ``404``.
         """
         return service.transaction(txid)

@@ -417,6 +417,8 @@ def test_node_policy_prints_what_this_node_holds(
         "max_request_bytes": 2 * 1024 * 1024,
         "write_rate_per_second": 20.0,
         "write_burst": 100,
+        "read_rate_per_second": 50.0,
+        "read_burst": 200,
     }
     asked: list[str] = []
 
@@ -431,6 +433,7 @@ def test_node_policy_prints_what_this_node_holds(
     assert "proof bytes:         4194304" in result.stdout
     assert "pending per sender:  128" in result.stdout
     assert "writes per second:   20" in result.stdout
+    assert "proofs per second:   50" in result.stdout
 
     machine = runner.invoke(app, ["--json", "node", "policy"], env=env)
     assert machine.exit_code == 0, machine.output

@@ -21,6 +21,7 @@ from typing import Final
 
 from sccp.config import NetworkParams
 from sccp.errors import StateError
+from sccp.protocol.beacon import MTP_WINDOW
 
 WIN_UNIT: Final = 1 << 16
 """Work credited per required win; one unit of ``k`` (PROTOCOL.md sections 12-13)."""
@@ -111,6 +112,23 @@ def expected_interval_seconds(params: NetworkParams) -> int:
     return params.target_block_seconds * (params.retarget_interval - 1)
 
 
+def recent_timestamp_window(params: NetworkParams) -> int:
+    """How many block timestamps a chain must keep to enforce its own rules.
+
+    Two rules read the retained list: the median-time-past check needs
+    :data:`~sccp.protocol.beacon.MTP_WINDOW` entries, and a retarget needs one
+    per ``retarget_interval`` block. Retention is therefore the larger of the
+    two, derived from the network parameters rather than fixed by a constant:
+    mainnet retargets every 40 blocks, so a chain that remembered only the 11
+    timestamps the median needs could never supply a retarget window, and its
+    difficulty would silently freeze while a light client -- which keeps its
+    own window -- moved. Every writer of ``State.timestamps`` and every reader
+    of a reconstructed chain uses this one function, so the ledger and the
+    header chain cannot disagree about how much history a retarget sees.
+    """
+    return max(MTP_WINDOW, params.retarget_interval)
+
+
 def next_difficulty(
     params: NetworkParams,
     current: Difficulty,
@@ -122,9 +140,16 @@ def next_difficulty(
     """The difficulty a block at ``height`` must declare.
 
     ``timestamps`` is the tail of the parent chain's block timestamps, oldest
-    first. A retarget is evaluated only when ``height`` is a multiple of
-    ``retarget_interval`` and there are enough samples; otherwise the parent's
-    difficulty carries forward unchanged.
+    first, held to at least :func:`recent_timestamp_window` entries by every
+    writer. A retarget is evaluated only when ``height`` is a multiple of
+    ``retarget_interval``; anywhere else the parent's difficulty carries
+    forward unchanged.
+
+    A retarget height handed fewer than ``retarget_interval`` samples raises:
+    the caller cannot evaluate the schedule, and carrying the parent's
+    difficulty forward would be a *different* schedule, not a weaker check of
+    the same one. That silent carry-over is exactly what froze mainnet's
+    difficulty when the retained window (11) was shorter than its interval (40).
 
     ``k`` moves at most once per epoch (``height % epoch_length == 0``) and never
     within ``epoch_length`` blocks of the previous ``k`` change, which is the
@@ -134,10 +159,14 @@ def next_difficulty(
         return current
     if height <= 0 or height % params.retarget_interval != 0:
         return current
-    if len(timestamps) < params.retarget_interval:
-        return current
 
     window = list(timestamps)[-params.retarget_interval :]
+    if len(window) < params.retarget_interval:
+        raise StateError(
+            f"a retarget at height {height} needs {params.retarget_interval} block "
+            f"timestamps, got {len(window)}; a chain retains "
+            f"{recent_timestamp_window(params)}"
+        )
     expected = expected_interval_seconds(params)
     actual = window[-1] - window[0]
     if actual < 0:
@@ -205,5 +234,6 @@ __all__ = [
     "expected_interval_seconds",
     "initial_difficulty",
     "next_difficulty",
+    "recent_timestamp_window",
     "seal_valid",
 ]

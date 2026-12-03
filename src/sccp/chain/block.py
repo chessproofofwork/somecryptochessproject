@@ -29,11 +29,11 @@ from sccp.chain.difficulty import (
     Difficulty,
     earned_block_work,
     next_difficulty,
+    recent_timestamp_window,
     seal_valid,
 )
 from sccp.chain.finality import FinalityCheckpoint, apply_finality_set
 from sccp.chain.state import (
-    MAX_RECENT_TIMESTAMPS,
     ZERO_HASH,
     EpochRecord,
     MatchRecord,
@@ -1100,7 +1100,7 @@ def connect_block(
 
     work.height = header.height
     work.tip_hash = hash_hex
-    work.timestamps = [*work.timestamps, header.timestamp][-MAX_RECENT_TIMESTAMPS:]
+    work.timestamps = [*work.timestamps, header.timestamp][-recent_timestamp_window(params) :]
     fees = apply_block_body(work, params, header, block.transactions, block.proofs, book=book)
     _check_variant_rewards(work, params, block)
 

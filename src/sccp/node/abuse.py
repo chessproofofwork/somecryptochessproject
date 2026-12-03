@@ -1,12 +1,19 @@
-"""Per-client write limits for the node's expensive routes.
+"""Per-client request limits for the node's expensive routes.
 
 Every write route runs real work before it can say no: a transaction signature
 check, a block replay, a proof's chess replay. The faucet already limits grants
 per client, but nothing limited ``POST /v1/tx`` or ``POST /v1/proofs``, so one
-caller could queue an unbounded number of them. A :class:`WriteGuard` is a token
-bucket per client in front of those routes, and ``client_identity`` decides what
-"per client" means: the peer address, or the address a trusted reverse proxy
-appends to ``X-Forwarded-For``.
+caller could queue an unbounded number of them. A :class:`RequestGuard` is a
+token bucket per client in front of those routes, and ``client_identity`` decides
+what "per client" means: the peer address, or the address a trusted reverse
+proxy appends to ``X-Forwarded-For``.
+
+The same bucket shape limits the light-client proof reads. They are ``GET``s but
+not cheap: a state proof walks the radix trie and a body proof hashes a block
+body, so a caller that is not made to wait can pin a CPU. A node keeps two
+buckets per client -- :attr:`~sccp.node.service.NodeService.guard` for writes and
+:attr:`~sccp.node.service.NodeService.read_guard` for proofs -- because a client
+streaming headers should never be starved by its own writes, and vice versa.
 
 Neither is consensus. A node behind a proxy must opt in with
 ``SCCP_TRUST_PROXY=1`` (``sccp node run --trust-proxy``), because the header is
@@ -39,6 +46,18 @@ DEFAULT_WRITE_RATE = 20.0
 
 DEFAULT_WRITE_BURST = 100
 """How many writes one client may make back-to-back before the rate applies."""
+
+DEFAULT_READ_RATE = 50.0
+"""Sustained proof reads per second, per client."""
+
+DEFAULT_READ_BURST = 200
+"""How many proof reads one client may make back-to-back before the rate applies.
+
+Generous for the reason the routes exist: a syncing client pages headers and then
+asks for proofs in a loop, so a limit tight enough to be felt by an honest wallet
+would simply break it. It still bounds a caller that would otherwise hash block
+bodies as fast as the node can answer.
+"""
 
 MAX_TRACKED_CLIENTS = 4_096
 """How many client buckets are kept; the least recently seen are dropped."""
@@ -93,7 +112,7 @@ def client_identity(request: Request) -> str:
 
 
 @dataclass(slots=True)
-class WriteGuard:
+class RequestGuard:
     """A token bucket per client for the routes that cost real CPU."""
 
     rate: float = DEFAULT_WRITE_RATE
@@ -115,7 +134,7 @@ class WriteGuard:
         if replenished < 1.0:
             wait = max(1, int((1.0 - replenished) / self.rate) + 1)
             raise RateLimitError(
-                f"too many writes from {client}; this node accepts "
+                f"too many requests from {client}; this node accepts "
                 f"{self.rate:g} per second, try again in {wait} seconds",
                 retry_after=wait,
             )
@@ -138,7 +157,18 @@ class WriteGuard:
             del self.buckets[oldest]
 
 
+def default_read_guard() -> RequestGuard:
+    """The guard in front of the light-client proof routes.
+
+    A separate instance from the write guard so a wallet syncing headers and then
+    asking for proofs cannot spend its own write budget on reads.
+    """
+    return RequestGuard(rate=DEFAULT_READ_RATE, burst=DEFAULT_READ_BURST)
+
+
 __all__ = [
+    "DEFAULT_READ_BURST",
+    "DEFAULT_READ_RATE",
     "DEFAULT_TRUSTED_PROXIES",
     "DEFAULT_WRITE_BURST",
     "DEFAULT_WRITE_RATE",
@@ -146,8 +176,9 @@ __all__ = [
     "MAX_REQUEST_BYTES",
     "MAX_TRACKED_CLIENTS",
     "TRUST_PROXY_ENV",
-    "WriteGuard",
+    "RequestGuard",
     "client_identity",
+    "default_read_guard",
     "forwarded_allow_ips",
     "trust_proxy_enabled",
 ]

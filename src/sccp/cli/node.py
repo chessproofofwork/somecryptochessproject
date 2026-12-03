@@ -750,6 +750,9 @@ def node_policy(
     typer.echo(f"largest body:        {_document_int(document, 'max_request_bytes')} bytes")
     typer.echo(f"writes per second:   {rate:g}")
     typer.echo(f"write burst:         {_document_int(document, 'write_burst')}")
+    reads = _document_number(document, "read_rate_per_second")
+    typer.echo(f"proofs per second:   {reads:g}")
+    typer.echo(f"proof burst:         {_document_int(document, 'read_burst')}")
 
 
 @node_app.command("status")

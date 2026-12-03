@@ -16,6 +16,7 @@ import pytest
 from fastapi import Request
 from fastapi.routing import APIRoute
 
+from sccp.chain.block import block_hash
 from sccp.chain.dex import NATIVE_ASSET
 from sccp.chain.dex import pool_id as derive_pool_id
 from sccp.chain.genesis import faucet_keypair
@@ -33,7 +34,8 @@ from sccp.config import (
 )
 from sccp.crypto.address import encode_address
 from sccp.crypto.pq import hybrid_keypair_from_seed
-from sccp.errors import MempoolError, ProtocolError
+from sccp.errors import MempoolError, NotFoundError, ProtocolError
+from sccp.node import service as node_service
 from sccp.node.app import OPENAPI_TAGS, create_app, openapi_contract
 from sccp.node.models import DrandRound
 from sccp.node.service import NodeService
@@ -431,7 +433,64 @@ def test_transaction_lifecycle_through_the_api() -> None:
     assert pool["transactions"] == [txid(tx)]
     assert record["in_mempool"] is True
     assert record["type"] == "transfer"
+    # The body travels with the record, so a wallet can show the movement.
+    assert record["body"]["amount"] == 5_000
+    assert record["body"]["to"] == MINER_ADDRESS
     assert unknown.status_code == 404
+
+
+def test_a_confirmed_transaction_records_its_block_and_body(
+    devnet_chain: Any, mine_block: Any
+) -> None:
+    """A mined transaction is answered with its height, block hash and body."""
+    pool = Mempool(params=DEVNET, tip_state=devnet_chain.state, book=devnet_chain.book)
+    wallet = WalletService(DEVNET, pool.projection)
+    transfer = wallet.build_transfer(FAUCET, MINER_ADDRESS, 4_000)
+    pool.add_transaction(transfer)
+    block = mine_block(devnet_chain, MINER, mempool=pool)
+    service = NodeService(
+        params=DEVNET,
+        chain=devnet_chain,
+        mempool=Mempool(params=DEVNET, tip_state=devnet_chain.state, book=devnet_chain.book),
+    )
+    record = service.transaction(txid(transfer))
+    service.close()
+
+    assert record.in_mempool is False
+    assert record.height == block.header.height
+    assert record.block_hash == block_hash(block.header)
+    assert record.body is not None
+    assert record.body["amount"] == 4_000
+    assert record.body["to"] == MINER_ADDRESS
+
+
+def test_a_body_proof_hashes_one_body_per_request(
+    devnet_chain: Any, mine_block: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A miss is a scan, not one hashed body per block (audit M-03)."""
+    blocks = [mine_block(devnet_chain, MINER) for _ in range(2)]
+    service = NodeService(
+        params=DEVNET,
+        chain=devnet_chain,
+        mempool=Mempool(params=DEVNET, tip_state=devnet_chain.state, book=devnet_chain.book),
+    )
+    hashed: list[int] = []
+    original = node_service._body_items
+
+    def counting(block: Any) -> list[str]:
+        hashed.append(1)
+        return original(block)
+
+    monkeypatch.setattr(node_service, "_body_items", counting)
+    coinbase = blocks[-1].coinbase
+    assert coinbase is not None
+    proof = service.body_proof(txid(coinbase))
+    assert (proof.index, proof.height) == (0, blocks[-1].header.height)
+    assert len(hashed) == 1, "only the block that carries the id needs its body hashed"
+    with pytest.raises(NotFoundError):
+        service.body_proof("00" * 32)
+    assert len(hashed) == 1, "a miss must not hash a body at all"
+    service.close()
 
 
 def test_invalid_and_foreign_transactions_are_refused() -> None:
@@ -828,6 +887,7 @@ def test_policy_route_reports_node_limits_separately_from_consensus() -> None:
     assert payload["fee_per_byte"] == service.mempool.fee_per_byte
     assert payload["max_request_bytes"] >= params["max_block_bytes"]
     assert payload["write_rate_per_second"] > 0 and payload["write_burst"] > 0
+    assert payload["read_rate_per_second"] > 0 and payload["read_burst"] > 0
     # These knobs are policy, so they must not have leaked into /v1/params.
     for key in (
         "max_mempool_bytes",
@@ -835,6 +895,7 @@ def test_policy_route_reports_node_limits_separately_from_consensus() -> None:
         "max_pending_per_sender",
         "fee_per_byte",
         "write_rate_per_second",
+        "read_rate_per_second",
     ):
         assert key not in params
     service.close()
@@ -862,8 +923,32 @@ def test_an_oversized_request_body_is_refused_before_it_is_parsed() -> None:
             headers={"content-type": "application/json"},
         )
         assert streamed.status_code == 413
-        # Reads are never capped by the write-route limits.
+        # Cheap reads stay uncapped by either guard, even after that flood.
         assert client.get("/v1/status").status_code == 200
+        assert client.get("/v1/headers").status_code == 200
+    service.close()
+
+
+def test_the_proof_routes_are_rate_limited_per_client() -> None:
+    """Proof reads cost CPU, so they spend their own tokens (audit M-03).
+
+    A proof walks the trie or hashes a body, which is work a caller can ask for
+    faster than the node can answer. The budget is separate from the write
+    guard's, so a wallet syncing and proving does not spend both on the same
+    requests, and the headers route keeps paging freely.
+    """
+    service = _node()
+    service.read_guard.burst = 2
+    service.read_guard.rate = 0.001
+    with _client(service) as client:
+        for _ in range(2):
+            assert client.get(f"/v1/state/proof/{FAUCET_ADDRESS}").status_code == 200
+        refused = client.get(f"/v1/body/proof/{'00' * 32}")
+        headers = client.get("/v1/headers")
+    assert refused.status_code == 429
+    assert "too many requests" in refused.json()["detail"]
+    assert int(refused.headers["retry-after"]) >= 1
+    assert headers.status_code == 200, "paging must not be charged to the proof budget"
     service.close()
 
 
@@ -881,7 +966,7 @@ def test_the_write_routes_are_rate_limited_per_client() -> None:
             assert granted.status_code == 200, granted.text
         refused = client.post("/v1/faucet", json={"address": addresses[2]})
     assert refused.status_code == 429
-    assert "too many writes" in refused.json()["detail"]
+    assert "too many requests" in refused.json()["detail"]
     assert int(refused.headers["retry-after"]) >= 1
     service.close()
 
@@ -889,7 +974,7 @@ def test_the_write_routes_are_rate_limited_per_client() -> None:
 def test_a_trusted_proxy_header_is_ignored_unless_it_is_opted_into(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from sccp.node.abuse import TRUST_PROXY_ENV, WriteGuard, client_identity
+    from sccp.node.abuse import TRUST_PROXY_ENV, RequestGuard, client_identity
 
     monkeypatch.delenv(TRUST_PROXY_ENV, raising=False)
 
@@ -912,30 +997,30 @@ def test_a_trusted_proxy_header_is_ignored_unless_it_is_opted_into(
     assert client_identity(proxied("127.0.0.1")) == "5.6.7.8"
     # A caller that reaches the port directly still cannot choose its bucket.
     assert client_identity(proxied("10.0.0.9")) == "10.0.0.9"
-    guard = WriteGuard(rate=1.0, burst=1)
+    guard = RequestGuard(rate=1.0, burst=1)
     guard.take("1.2.3.4", now=0)
     assert guard.buckets["1.2.3.4"][0] == 0.0
-    with pytest.raises(Exception, match="too many writes"):
+    with pytest.raises(Exception, match="too many requests"):
         guard.take("1.2.3.4", now=0)
     guard.take("1.2.3.4", now=2)
 
 
-def test_the_write_guard_forgets_clients_and_can_be_disabled() -> None:
-    from sccp.node.abuse import WriteGuard
+def test_the_request_guard_forgets_clients_and_can_be_disabled() -> None:
+    from sccp.node.abuse import RequestGuard
 
-    guard = WriteGuard(rate=1.0, burst=2, max_clients=2)
+    guard = RequestGuard(rate=1.0, burst=2, max_clients=2)
     for client in ("a", "b", "c"):
         guard.take(client, now=0)
     # The table of buckets is bounded too: the least recently seen client goes.
     assert set(guard.buckets) == {"b", "c"}
     # A bucket that has refilled and sat still for a minute is dropped first.
-    stale = WriteGuard(rate=1.0, burst=1, max_clients=1)
+    stale = RequestGuard(rate=1.0, burst=1, max_clients=1)
     stale.take("old", now=0)
     stale.buckets["old"] = (1.0, 0.0)
     stale.take("new", now=120)
     assert set(stale.buckets) == {"new"}
     # rate 0 disables the guard entirely, which is what a private node may want.
-    off = WriteGuard(rate=0.0, burst=0)
+    off = RequestGuard(rate=0.0, burst=0)
     for _ in range(5):
         off.take("anyone", now=0)
     assert off.buckets == {}

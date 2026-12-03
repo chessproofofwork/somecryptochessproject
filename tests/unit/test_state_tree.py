@@ -129,6 +129,37 @@ def test_a_proof_against_another_root_is_rejected() -> None:
         verify(other.root, "alice", tree.prove("alice"))
 
 
+def test_an_over_long_proof_step_is_refused_not_crashed() -> None:
+    """A step that leaves no bit to turn on is a refusal, not an ``IndexError``.
+
+    A key's path is exactly ``PATH_BITS`` bits long, so a step declaring a
+    prefix of the whole path -- or a second step after one -- has nowhere to
+    index. The verifier bounds each step before it reads the path, because the
+    walk runs on a document a stranger wrote (audit M-02).
+    """
+    tree = _build({"alice": b"1", "bob": b"2"})
+    sibling = bytes(32)
+    shapes: list[tuple[tuple[int, bytes], ...]] = [
+        ((256, sibling),),
+        ((255, sibling), (1, sibling)),
+        ((-1, sibling),),
+    ]
+    for steps in shapes:
+        with pytest.raises(StateError, match="walks past the end"):
+            verify(tree.root, "alice", StateProof(steps=steps))
+
+
+def test_a_leaf_key_that_is_not_utf8_is_refused() -> None:
+    """Leaf keys arrive as bytes, so decoding them is part of the check."""
+    key = b"\xff\xfe"
+    tampered = StateProof(
+        steps=(),
+        leaf=Leaf(path=path_of("alice"), key=key, value=b"1", digest=leaf_digest(key, b"1")),
+    )
+    with pytest.raises(StateError, match="not UTF-8"):
+        verify(leaf_digest(key, b"1"), "alice", tampered)
+
+
 def test_a_key_added_behind_the_proof_is_not_hidden() -> None:
     """An absence proof cannot be reused after the key appears."""
     tree = _build({"alice": b"1"})

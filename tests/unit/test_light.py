@@ -12,6 +12,7 @@ the answer rather than by reading the code.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -19,16 +20,23 @@ from dataclasses import dataclass, field
 import pytest
 
 from sccp.chain.block import HEADER_VERSION, block_hash, merkle_leaf
-from sccp.chain.difficulty import seal_valid
+from sccp.chain.difficulty import (
+    initial_difficulty,
+    next_difficulty,
+    recent_timestamp_window,
+    seal_valid,
+)
 from sccp.chain.genesis import faucet_keypair
 from sccp.chain.mempool import Mempool
-from sccp.chain.state import epoch_of
+from sccp.chain.state import ZERO_HASH, epoch_of
+from sccp.chain.state_tree import PATH_BITS
 from sccp.chain.tx import txid
-from sccp.config import DEVNET
+from sccp.config import DEVNET, MAINNET
 from sccp.crypto.address import encode_address
 from sccp.crypto.pq import hybrid_keypair_from_seed
 from sccp.errors import LightClientError
 from sccp.light import HeaderChain, HttpLightTransport, LightClient, LightFailure
+from sccp.light.proofs import state_proof_from, verify_state_proof
 from sccp.node.app import create_app
 from sccp.node.service import NodeService
 from sccp.protocol.models import BlockHeader, FinalityAttestation, FinalitySet
@@ -283,6 +291,64 @@ def test_a_seal_is_accepted_only_if_the_hash_meets_its_target(devnet_chain: obje
     assert refused.height == 0
 
 
+def _sealed(header: BlockHeader) -> BlockHeader:
+    """The same header with the lowest nonce that meets its own seal target."""
+    for nonce in range(1 << 20):
+        candidate = header.model_copy(update={"seal_nonce": nonce})
+        if seal_valid(block_hash(candidate), header.seal_bits):
+            return candidate
+    raise AssertionError("no nonce met the seal target")  # pragma: no cover
+
+
+def test_mainnet_retargets_and_a_light_client_replays_it() -> None:
+    """The ledger's window and a client's window are the same size (audit H-01).
+
+    Mainnet retargets every 40 blocks, so its schedule needs 40 timestamps. The
+    ledger used to keep 11 -- the median-time-past window -- and hand
+    ``next_difficulty`` a list too short to retarget, which it silently ignored:
+    the node's difficulty froze while a light client, keeping its own 40, moved
+    at height 40 and refused the node's next header. This replays the difficulty
+    a node now derives, block by block, into a :class:`HeaderChain` and asserts
+    the client accepts every header through the first five mainnet retargets.
+    """
+    params = MAINNET.model_copy(update={"genesis_hash": None, "seal_bits": 0})
+    miner = encode_address(MINER.public_key_bytes, MAINNET)
+    chain = HeaderChain(params=params)
+    keep = recent_timestamp_window(params)
+    timestamps: list[int] = []
+    parent_hash = ZERO_HASH
+    difficulty = initial_difficulty(params)
+    stamp = 1_700_000_000
+    for height in range(0, 201):
+        if height:
+            stamp += 1
+            difficulty = next_difficulty(params, difficulty, height=height, timestamps=timestamps)
+        header = BlockHeader(
+            version=HEADER_VERSION,
+            network=params.network_id,
+            height=height,
+            prev_hash=parent_hash,
+            merkle_root=ZERO_HASH,
+            state_root=ZERO_HASH,
+            roster_root=ZERO_HASH,
+            timestamp=stamp,
+            epoch=epoch_of(height, params),
+            beacon_hash=ZERO_HASH,
+            wins_required=difficulty.wins_required,
+            seal_bits=difficulty.seal_bits,
+            seal_nonce=0,
+            miner=miner,
+        )
+        sealed = _sealed(header)
+        chain.add(sealed)
+        parent_hash = block_hash(sealed)
+        timestamps = [*timestamps, stamp][-keep:]
+
+    assert chain.height == 200
+    assert chain.tip.seal_bits > initial_difficulty(params).seal_bits, "no retarget happened"
+    assert chain.tip.wins_required > MAINNET.wins_required, "k never moved"
+
+
 # --- the client against a live node -------------------------------------------
 
 
@@ -528,6 +594,39 @@ def test_a_key_that_is_not_an_address_on_this_network_is_refused(mined: object) 
         service.close()
 
 
+def test_a_proof_step_that_leaves_no_bit_to_turn_on_is_refused(mined: object) -> None:
+    """An over-long prefix is a refusal, never a crash (audit M-02).
+
+    A step's branch sits at ``depth + nbits`` and the walk still needs the one
+    bit that turns, so a single step may skip at most ``PATH_BITS - 1`` bits and
+    two steps may not add up to the whole path. The wire model refuses the first
+    at parse time; the trie verifier refuses the running total, which the model
+    cannot see.
+    """
+    service = _node(mined)
+    try:
+        with _light(service) as (client, _wire):
+            client.sync()
+            document = dict(client.transport.state_proof(FAUCET_ADDRESS))
+            malformed = dict(document)
+            malformed["steps"] = [{"nbits": PATH_BITS, "sibling": "00" * 32}]
+            with pytest.raises(LightClientError) as caught:
+                state_proof_from(malformed)
+            assert _reason(caught) is LightFailure.TRANSPORT
+
+            overflow = dict(document)
+            overflow["steps"] = [
+                {"nbits": PATH_BITS - 1, "sibling": "00" * 32},
+                {"nbits": 1, "sibling": "00" * 32},
+            ]
+            proof = state_proof_from(overflow)
+            with pytest.raises(LightClientError) as caught:
+                verify_state_proof(proof, state_root=client.chain.tip.state_root)
+            assert _reason(caught) is LightFailure.PROOF
+    finally:
+        service.close()
+
+
 # --- body proofs --------------------------------------------------------------
 
 
@@ -648,3 +747,61 @@ def test_the_transport_keeps_a_key_inside_one_path_segment() -> None:
         "http://example.test/v1/state/proof/pool%3Aaa%2Fbb",
         "http://example.test/v1/body/proof/..%2Fv1%2Fstatus",
     ]
+
+
+class _HtmlAnswer:
+    """A response whose status is fine and whose body is not JSON."""
+
+    def raise_for_status(self) -> None:
+        """The status was fine; the body is what is wrong."""
+
+    def json(self) -> object:
+        """Fail the way ``httpx``'s ``json()`` fails on an HTML error page."""
+        raise json.JSONDecodeError("Expecting value", "<html>", 0)
+
+
+class _Html:
+    """An ``httpx.Client`` stand-in for a proxy that answers ``200`` with HTML."""
+
+    def get(self, url: str, params: object = None) -> _HtmlAnswer:
+        """Answer every request with the same non-JSON body."""
+        return _HtmlAnswer()
+
+
+class _WrongShape:
+    """A transport that answers the headers route with the wrong document."""
+
+    def headers(self, *, from_height: int, limit: int) -> Mapping[str, object]:
+        """Return a page that is missing every field :class:`HeaderPage` needs."""
+        return {"hello": "world"}
+
+    def state_proof(self, key: str) -> Mapping[str, object]:
+        raise AssertionError("this test never asks for a state proof")
+
+    def body_proof(self, txid: str) -> Mapping[str, object]:
+        raise AssertionError("this test never asks for a body proof")
+
+
+def test_a_body_that_is_not_json_is_reported_by_the_transport() -> None:
+    """A ``200`` with HTML is the node's failure, and says so (audit L-04).
+
+    ``response.json()`` raises ``json.JSONDecodeError``, a ``ValueError``, which
+    used to escape this transport and be relabelled a "malformed header page" by
+    :meth:`LightClient._page`. Reading the body inside the ``try`` keeps the
+    failure where it belongs.
+    """
+    transport = HttpLightTransport("http://example.test", client=_Html())  # type: ignore[arg-type]
+    with pytest.raises(LightClientError) as caught:
+        transport.headers(from_height=0, limit=1)
+    assert _reason(caught) is LightFailure.TRANSPORT
+    assert "did not return JSON" in str(caught.value)
+
+
+def test_a_page_that_is_not_a_header_page_is_the_transports_failure() -> None:
+    """A wrong shape is parsed where it arrives: ``_page`` only reports parsing."""
+    client = LightClient(params=DEVNET, transport=_WrongShape(), page=1)
+    with pytest.raises(LightClientError) as caught:
+        client.sync()
+    assert _reason(caught) is LightFailure.TRANSPORT
+    assert "malformed header page" in str(caught.value)
+    assert client.chain.height == -1
