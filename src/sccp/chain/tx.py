@@ -1180,6 +1180,7 @@ def _apply_register_token(state: State, tx: Transaction, height: int) -> None:
         initial_supply=initial_supply,
     )
     state.tokens[token.name] = record
+    state.mark_token(token.name)
     if initial_supply:
         assert token.asset is not None
         state.credit_asset(tx.sender, token.asset, initial_supply)
@@ -1308,6 +1309,7 @@ def _apply_create_pool(state: State, tx: Transaction, height: int) -> None:
         total_shares=shares,
         shares={tx.sender: shares},
     )
+    state.mark_pool(pool_id)
 
 
 def _apply_add_liquidity(state: State, tx: Transaction, height: int) -> None:
@@ -1322,6 +1324,7 @@ def _apply_add_liquidity(state: State, tx: Transaction, height: int) -> None:
     pool.reserve_b += amount_b
     pool.total_shares += shares
     pool.shares[tx.sender] = pool.shares.get(tx.sender, 0) + shares
+    state.mark_pool(pool_id)
 
 
 def _apply_remove_liquidity(state: State, tx: Transaction, height: int) -> None:
@@ -1339,10 +1342,12 @@ def _apply_remove_liquidity(state: State, tx: Transaction, height: int) -> None:
     pool.reserve_a -= amount_a
     pool.reserve_b -= amount_b
     pool.total_shares -= shares
+    state.mark_pool(pool_id)
     _credit_trade_asset(state, tx.sender, pool.asset_a, amount_a)
     _credit_trade_asset(state, tx.sender, pool.asset_b, amount_b)
     if pool.total_shares == 0:
         del state.pools[pool_id]
+        state.mark_pool(pool_id)
 
 
 def _apply_swap(
@@ -1380,6 +1385,7 @@ def _apply_swap(
             salt=_field_digest(tx.payload, "salt"),
         )
         state.swap_commits.pop(revealed, None)
+        state.mark_swap_commit(revealed)
     if asset_in == pool.asset_a:
         reserve_in, reserve_out, asset_out = pool.reserve_a, pool.reserve_b, pool.asset_b
     else:
@@ -1403,6 +1409,7 @@ def _apply_swap(
     else:
         pool.reserve_b += fill.amount_in
         pool.reserve_a -= fill.amount_out
+    state.mark_pool(pool_id)
     _credit_trade_asset(state, tx.sender, asset_out, fill.amount_out)
 
 
@@ -1421,6 +1428,7 @@ def _apply_swap_commit(state: State, tx: Transaction, height: int) -> None:
         expires_at_height=_field_int(tx.payload, "expires_at_height"),
         committed_at_height=height,
     )
+    state.mark_swap_commit(_field_digest(tx.payload, "commitment"))
 
 
 def plan_swaps(
@@ -1500,6 +1508,7 @@ def _apply_htlc_lock(state: State, tx: Transaction, height: int) -> None:
         created_at_height=height,
         asset=asset,
     )
+    state.mark_htlc(lock_id)
 
 
 def _apply_htlc_claim(state: State, tx: Transaction, height: int) -> None:
@@ -1509,6 +1518,7 @@ def _apply_htlc_claim(state: State, tx: Transaction, height: int) -> None:
     record.status = HtlcStatus.CLAIMED
     record.closed_at_height = height
     record.preimage = _field_preimage(tx.payload, "preimage")
+    state.mark_htlc(record.htlc_id)
 
 
 def _apply_htlc_refund(state: State, tx: Transaction, height: int) -> None:
@@ -1517,6 +1527,7 @@ def _apply_htlc_refund(state: State, tx: Transaction, height: int) -> None:
     state.ensure(tx.sender).balance -= tx.fee
     record.status = HtlcStatus.REFUNDED
     record.closed_at_height = height
+    state.mark_htlc(record.htlc_id)
 
 
 APPLIERS = {

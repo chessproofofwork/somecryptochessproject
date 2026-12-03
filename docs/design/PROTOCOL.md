@@ -1305,17 +1305,52 @@ witness registry, open/closed timeout claims, the DEX pools
 the live commit-reveal records
 (`commitment -> {sender, expires_at_height, committed_at_height}`, 10.8).
 
-`state_root` is the merkle root (section 1) over `address -> account` leaves,
-where an account leaf commits to every field of the table above. When the chain
-has DEX pools, hash locks or unrevealed swap commitments, it also commits one
-leaf per pool under the key `pool:<pool_id>`, one per hash lock under
-`htlc:<htlc_id>` and one per commitment under `swap_commit:<commitment>`, so
+`state_root` commits to a `key -> canonical JSON value` map. Account keys are
+bech32 addresses, and an account leaf commits to every field of the table above.
+When the chain has DEX pools, hash locks, unrevealed swap commitments or
+registered tokens, it also commits one leaf per pool under the key
+`pool:<pool_id>`, one per hash lock under `htlc:<htlc_id>`, one per commitment
+under `swap_commit:<commitment>` and one per token under `token:<name>`, so
 reserves, LP positions, escrowed secrets and the right to reveal an order are as
-authenticated as balances and the namespaces cannot collide with an address.
-`roster_root` is
-the same construction over the epoch's roster, committing only
-`{public_key, max_games}` per member plus `variant` for non-standard members.
-Both are recomputed rather than trusted.
+authenticated as balances, and no namespace can collide with an address. The
+finalised checkpoint (section 12.6) is one leaf under the key `finality`,
+present only once a checkpoint is final.
+
+The map is committed by a **binary radix trie**: the shape of the tree follows
+from each key's own hash, never from which other keys happen to exist.
+
+| Element | Bytes committed |
+| --- | --- |
+| path | `sha256("sccp/v1/state-key" + 0x00 + utf8(key))`, 256 bits |
+| leaf | `sha256(0x00 + utf8(key) + 0x00 + canonical_json(value))` |
+| branch | `sha256(0x01 + depth:2 + nbits:2 + prefix + left + right)` |
+| empty subtree | 32 zero bytes |
+
+`depth` is the number of path bits consumed before the branch, `nbits` the
+number of bits it skips and `prefix` those bits left-aligned and zero-padded to
+`ceil(nbits / 8)` bytes. Every one of them is hashed, so nothing about a node's
+position is implied by the walk and a proof cannot move a subtree by lying about
+how many bits it skipped.
+
+Unary paths are compressed into the prefix: a branch always has two non-empty
+children, and a branch that would be left with one is replaced by its survivor
+with the two prefixes joined. An update therefore rewrites only the branches on
+that key's path -- at most 256, and 18 at 50,000 leaves -- which is why a node
+can carry the tree across blocks and across speculative copies instead of
+re-deriving the root from the whole ledger (docs/design/CAPACITY.md section 1).
+Two distinct keys whose paths are identical would have to share a leaf; that is
+refused rather than merged.
+
+A membership proof is the leaf plus the `(nbits, sibling digest)` pair of every
+branch on the way down; an absence proof ends either at an empty subtree, at a
+leaf whose key differs, or at a branch whose prefix contradicts the query's own
+bits, which is supplied in full so the verifier can recompute it. The verifier
+re-derives each prefix from the key's path, folds the siblings back up and
+compares the result with the header's `state_root`.
+
+`roster_root` is the sorted fold of section 1 over the epoch's roster,
+committing only `{public_key, max_games}` per member plus `variant` for
+non-standard members. Both roots are recomputed rather than trusted.
 
 Snapshots are JSON with the top-level keys `network`, `height`, `tip_hash`,
 `accounts`, `proofs`, `proof_ids`, `matches`, `miner_stats`, `epochs`,
@@ -1655,6 +1690,9 @@ an orphan block on `POST /v1/blocks` → 202.
 | GET | `/v1/blocks/bodies` | `BlockBodyList`: whole blocks newest first with the same paging, for pull-sync (`node/p2p.py: fetch_blocks`); a syncing peer pages this instead of one request per block |
 | GET | `/v1/blocks/{reference}` | `BlockView`: network, hash, parent, height, work, main-chain flag, block |
 | POST | `/v1/blocks` | `BlockView`, or 202 when the parent is unknown |
+| GET | `/v1/headers` | `HeaderPage`: a contiguous run of headers lowest height first (`?from_height=`, default 0; `?limit=`, default 500, max 1000) with `tip_height`, for a light client that verifies the chain itself (section 14.7). A `from_height` past the tip is an empty page, not a 404 |
+| GET | `/v1/state/proof/{key}` | `StateProofView`: one ledger leaf at the tip's `state_root` with the sibling path that commits it, or the path that proves it absent -- an absent key is a proof, not a 404 |
+| GET | `/v1/body/proof/{txid}` | `BodyProofView`: where a transaction id or proof id sits in its block body, with the path up to the header's `merkle_root` (404 when no block or mempool entry carries it) |
 | GET | `/v1/accounts/{address}` | `AccountView`: network, native and per-asset balances, immature queues, bonded, nonce, registration variant, endpoint, engine, key, ban height |
 | GET | `/v1/faucet` | the faucet's public policy: network, the published faucet address, the grant amount and maximum, the per-address cooldown and the per-client grant window (404 when the network has no faucet) |
 | POST | `/v1/faucet` | `FaucetRequest {address, amount?}` → `FaucetView {network, address, amount, txid}`: the node spends from the published faucet key and admits the transfer; 429 when the address or client is over a limit |
@@ -1984,6 +2022,61 @@ Three limits are worth stating plainly:
 - Like `GET /v1/games`, the replay reads proof bodies. This implementation keeps
   every block, including after a snapshot; a future pruning mode would shorten
   the history rather than change a settled game.
+
+### 14.7 Light clients
+
+`sccp.light` is a client that keeps headers and proofs and no ledger. It is
+given one trusted value -- the genesis hash of its network, from the static
+parameters, not from the node it talks to -- and it verifies every header after
+that against the header before it:
+
+- the height is the parent's plus one and `prev_hash` names the parent it
+  verified, so a node cannot splice in a header from somewhere else;
+- the hash it computed from the fields is what it links the next header to, so a
+  flipped bit in any field (root, timestamp, seal, miner) is caught before the
+  next header arrives;
+- `epoch_of(height)` matches, the timestamp is above the median of the previous
+  `median_time_span` and no further than `future_drift` ahead of the wall clock,
+  and `wins_required`/`seal_bits` are the ones `next_difficulty` derives from the
+  heights it already holds -- a retarget is replayed, not taken on faith;
+- `seal_valid` holds for the claimed miner, which is the whole of the work
+  question a header can answer.
+
+What a header cannot answer is how much work it took to *earn* the seal: that is
+a property of the body (`wins_required` distinct winning proofs), so
+`chain_work` is recorded as the node declared it and never weighed for fork
+choice. A light client therefore cannot reorg, rank two branches or decide
+between them; it follows the first chain that verifies and defers to full nodes
+for the adopted branch. Two more consequences are worth stating: an adversary
+who serves a valid but *abandoned* branch is indistinguishable from an honest
+one until it diverges from the chain the client already has (which it reports as
+a link failure rather than silently following), and a client that has synced to
+a height cannot be tricked into accepting a proof at another height, because it
+states the height and the block hash its own header gives and compares both.
+
+`StateProofView` and `BodyProofView` carry `height`, `block_hash` and the root
+they were built against, plus the leaf and its siblings. The client:
+
+1. refuses a document whose `block_hash` is not the hash of its own verified
+   header at that height (a node at another tip can answer, and the client says
+   so instead of verifying a proof against a root it has not seen);
+2. re-canonicalises the value with `canonical_json` and hashes the path itself,
+   with `verify_state_path` or `verify_body_path`, against *its* root -- the
+   node's claimed root is only ever a cross-check;
+3. reads the value only after both hold, so a flipped balance is a refused
+   proof rather than a wrong number.
+
+`body_merkle_path` promotes a lone node at a level unchanged instead of hashing
+it with itself; the light verifier enforces exactly that rule and the expected
+number of levels, so a node cannot substitute the other convention to make a
+proof fit.
+
+What this buys: a wallet can ask "what does this address hold, and prove it" and
+"is this payment in the chain, and prove it" against any node, including one it
+does not trust, at the cost of a few hundred bytes of headers per epoch. What it
+does not buy: it cannot see a transaction before it is mined (no mempool), it
+cannot validate a block body's games (that needs a ledger), and it must re-sync
+from the point of divergence when the network reorgs.
 
 ## 15. Devnet parameters and policy
 

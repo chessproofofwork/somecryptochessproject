@@ -59,6 +59,7 @@ from sccp.errors import (
     OpeningBookError,
     ProofVerificationError,
     SerializationError,
+    StateError,
     TimeoutClaimError,
     TxValidationError,
 )
@@ -79,7 +80,14 @@ from sccp.protocol.models import (
 )
 from sccp.protocol.pairing import RosterEntry
 from sccp.protocol.verification import ProofContext, verify_win_proof
-from sccp.serialization import Domain, canonical_json, domain_hex, merkle_leaf, merkle_node
+from sccp.serialization import (
+    DIGEST_SIZE,
+    Domain,
+    canonical_json,
+    domain_hex,
+    merkle_leaf,
+    merkle_node,
+)
 
 HEADER_VERSION: Final = 1
 """The only block header version this implementation accepts."""
@@ -180,6 +188,78 @@ def body_root(items: list[str] | tuple[str, ...]) -> str:
             for i in range(0, len(level), 2)
         ]
     return level[0].hex()
+
+
+def body_merkle_path(items: Sequence[str], index: int) -> tuple[str | None, ...]:
+    """The sibling digests proving ``items[index]`` is committed by :func:`body_root`.
+
+    One entry per level, leaf first. ``None`` marks a level where the node had
+    no sibling, because :func:`body_root` promotes an odd last node unchanged:
+    there is nothing to multiply by. A verifier that does not hold the whole
+    body therefore needs only ``index``, ``count`` and this path to check that
+    one transaction or proof is in a block it has a header for.
+    """
+    if not 0 <= index < len(items):
+        raise StateError(f"index {index} is outside the {len(items)} body items")
+    level = [merkle_leaf(str(at), item) for at, item in enumerate(items)]
+    at = index
+    path: list[str | None] = []
+    while len(level) > 1:
+        sibling = at ^ 1
+        path.append(level[sibling].hex() if sibling < len(level) else None)
+        level = [
+            merkle_node(level[i], level[i + 1]) if i + 1 < len(level) else level[i]
+            for i in range(0, len(level), 2)
+        ]
+        at //= 2
+    return tuple(path)
+
+
+def verify_body_merkle_path(
+    root: str,
+    *,
+    index: int,
+    count: int,
+    item: str,
+    path: Sequence[str | None],
+) -> bool:
+    """Whether ``item`` at ``index`` of ``count`` folds to ``root``.
+
+    The promotion rule is checked rather than assumed: a level of odd width has
+    no sibling for its last node, so a path that supplies one is refused, and a
+    node in the middle of a level may not be promoted either. ``count`` is part
+    of the proof even though it is not hashed on its own -- a different count
+    gives a different tree, so a lie about it cannot reproduce the root.
+    """
+    if count < 1 or not 0 <= index < count or not isinstance(root, str):
+        return False
+    width = count
+    levels = 0
+    while width > 1:
+        width = (width + 1) // 2
+        levels += 1
+    if len(path) != levels:
+        return False
+    digest = merkle_leaf(str(index), item)
+    at = index
+    width = count
+    for sibling in path:
+        if at ^ 1 < width:
+            if sibling is None:
+                return False
+            try:
+                other = bytes.fromhex(sibling)
+            except ValueError:
+                return False
+            if len(other) != DIGEST_SIZE:
+                return False
+            digest = merkle_node(digest, other) if at % 2 == 0 else merkle_node(other, digest)
+        elif sibling is not None:
+            # Nothing was promoted at this level, or this node was.
+            return False
+        at //= 2
+        width = (width + 1) // 2
+    return digest.hex() == root
 
 
 def merkle_root_of(block: Block) -> str:
@@ -1091,6 +1171,7 @@ __all__ = [
     "block_hash",
     "block_size",
     "block_subsidy",
+    "body_merkle_path",
     "body_root",
     "bootstrap_end_height",
     "check_proof",
@@ -1104,4 +1185,5 @@ __all__ = [
     "minted_subsidy",
     "proofless_allowed",
     "required_proofs",
+    "verify_body_merkle_path",
 ]

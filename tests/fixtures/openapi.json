@@ -506,6 +506,63 @@
         ],
         "type": "object"
       },
+      "BodyProofView": {
+        "additionalProperties": false,
+        "properties": {
+          "block_hash": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "count": {
+            "minimum": 1.0,
+            "type": "integer"
+          },
+          "height": {
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "index": {
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "merkle_root": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "network": {
+            "maxLength": 32,
+            "minLength": 1,
+            "type": "string"
+          },
+          "path": {
+            "items": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "array"
+          },
+          "txid": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "network",
+          "txid",
+          "height",
+          "block_hash",
+          "merkle_root",
+          "index",
+          "count",
+          "path"
+        ],
+        "type": "object"
+      },
       "BridgeView": {
         "additionalProperties": false,
         "properties": {
@@ -1575,6 +1632,36 @@
             "type": "array"
           }
         },
+        "type": "object"
+      },
+      "HeaderPage": {
+        "additionalProperties": false,
+        "properties": {
+          "genesis_hash": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "headers": {
+            "items": {
+              "$ref": "#/components/schemas/BlockHeader"
+            },
+            "type": "array"
+          },
+          "network": {
+            "maxLength": 32,
+            "minLength": 1,
+            "type": "string"
+          },
+          "tip_height": {
+            "minimum": 0.0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "network",
+          "genesis_hash",
+          "tip_height"
+        ],
         "type": "object"
       },
       "HtlcList": {
@@ -2950,6 +3037,147 @@
         ],
         "type": "object"
       },
+      "StateProofBranch": {
+        "additionalProperties": false,
+        "properties": {
+          "left": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "nbits": {
+            "maximum": 256.0,
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "prefix_hex": {
+            "pattern": "^([0-9a-f]{2})*$",
+            "type": "string"
+          },
+          "right": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "nbits",
+          "prefix_hex",
+          "left",
+          "right"
+        ],
+        "type": "object"
+      },
+      "StateProofLeaf": {
+        "additionalProperties": false,
+        "properties": {
+          "digest": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "key": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "path": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "value": {}
+        },
+        "required": [
+          "key",
+          "value",
+          "path",
+          "digest"
+        ],
+        "type": "object"
+      },
+      "StateProofStep": {
+        "additionalProperties": false,
+        "properties": {
+          "nbits": {
+            "maximum": 256.0,
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "sibling": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "nbits",
+          "sibling"
+        ],
+        "type": "object"
+      },
+      "StateProofView": {
+        "additionalProperties": false,
+        "properties": {
+          "block_hash": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "branch": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StateProofBranch"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "height": {
+            "minimum": 0.0,
+            "type": "integer"
+          },
+          "key": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "leaf": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/StateProofLeaf"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "network": {
+            "maxLength": 32,
+            "minLength": 1,
+            "type": "string"
+          },
+          "state_root": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/StateProofStep"
+            },
+            "type": "array"
+          },
+          "value": {
+            "anyOf": [
+              {},
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "network",
+          "key",
+          "height",
+          "block_hash",
+          "state_root"
+        ],
+        "type": "object"
+      },
       "StreamCheckpoint": {
         "additionalProperties": false,
         "properties": {
@@ -4128,6 +4356,40 @@
         }
       }
     },
+    "/v1/body/proof/{txid}": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "txid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BodyProofView"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/v1/bridge": {
       "get": {
         "responses": {
@@ -4512,6 +4774,53 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/GossipResult"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/headers": {
+      "get": {
+        "parameters": [
+          {
+            "in": "query",
+            "name": "from_height",
+            "required": false,
+            "schema": {
+              "default": 0,
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "default": 500,
+              "maximum": 1000,
+              "minimum": 1,
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HeaderPage"
                 }
               }
             }
@@ -5114,6 +5423,40 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/MinerRatingDetail"
+                }
+              }
+            }
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/v1/state/proof/{key}": {
+      "get": {
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StateProofView"
                 }
               }
             }

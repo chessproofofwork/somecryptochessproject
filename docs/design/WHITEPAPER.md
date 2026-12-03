@@ -2,7 +2,7 @@
 
 ## Chess as proof of work
 
-**Whitepaper for protocol v1 · reference implementation 0.52.0 · November 2026**
+**Whitepaper for protocol v1 · reference implementation 0.54.0 · November 2026**
 
 > **Scope.** This document explains how the current reference implementation
 > works end to end: identity, chess proofs, matchmaking, the ledger, consensus,
@@ -579,8 +579,12 @@ a parallel hash namespace.
 
 The block body commits to one ordered list: the coinbase txid, then each
 transaction txid, then each proof id. This single root is `merkle_root` in the
-header. The state root is computed from account entries in address order. The
-roster root commits to each matchable miner's public key and `max_games`. Merkle
+header. The state root is a binary radix trie over `sha256(key)`: a leaf commits
+to `tag 0x00 || key || 0x00 || canonical JSON`, a branch to
+`tag 0x01 || depth || skipped-bit count || skipped bits || left || right`, and an
+empty subtree to 32 zero bytes, so a leaf's position follows from its own key
+and an update rewrites one path instead of the ledger. The roster root commits
+to each matchable miner's public key and `max_games` as a sorted fold. Merkle
 leaves use tag byte `0x00` and position key, internal nodes use tag byte `0x01`,
 and an empty tree has a fixed root.
 
@@ -1718,6 +1722,9 @@ contract (snapshotted in `tests/fixtures/openapi.json`):
 | `GET /v1/blocks/bodies` | Whole blocks, newest first and paged, for pull-sync |
 | `GET /v1/blocks/{reference}` | A validated block |
 | `POST /v1/blocks` | Submit a block; 202 when the parent is unknown |
+| `GET /v1/headers` | A contiguous header page, lowest first, for a client that verifies the chain from genesis |
+| `GET /v1/state/proof/{key}` | One ledger leaf with the path that commits it, or the path that proves it absent |
+| `GET /v1/body/proof/{txid}` | A transaction's or proof's position in a block body, up to the header's `merkle_root` |
 | `GET /v1/difficulty` | Current and next difficulty, with retarget history |
 | `GET /v1/finality` | Finalised checkpoint and the attestation set still collecting weight |
 | `POST /v1/finality/attestations` | Submit one seat's epoch-boundary checkpoint signature |

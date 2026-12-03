@@ -5,6 +5,108 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
+## [0.54.0] - 2026-12-02
+
+The light-client release. Until now a wallet either ran a node or believed one.
+`sccp.light` keeps headers and proofs and no ledger: it is given one trusted
+value -- the genesis hash its network pins -- verifies every header after that
+against the header before it, and then checks a state or body merkle proof
+against the roots of a header it verified itself. A node that lies about a
+balance has to produce a path to a root it never committed to, which it cannot
+do. This is a minor release because the package is new and the three routes it
+reads are read-only: no wire format, no genesis and no consensus rule changed,
+so a 0.53.0 node and a 0.54.0 node accept the same blocks.
+
+### Added
+
+- **`sccp.light`: a client that verifies instead of trusting.** It keeps headers
+  and proofs and no ledger. `HeaderChain` verifies each header against the one
+  before it from the genesis hash its network pins -- linkage, epoch, median time
+  past, the replayed retarget schedule and the seal -- and `LightClient` checks a
+  state or body proof against the roots in a header it verified itself. A node
+  that lies about a balance has to produce a path to a root it never committed
+  to, so `GET /v1/headers`, `GET /v1/state/proof/{key}` and
+  `GET /v1/body/proof/{txid}` answer with a proof and a height rather than a
+  number to be believed (PROTOCOL.md 14.7). What it cannot do is weigh a branch
+  -- the work a block earns comes from its body -- so fork choice stays with full
+  nodes.
+- **`chain/state.py: state_proof` and `chain/block.py: body_merkle_path`.** A
+  state proof returns the committed bytes, the walk and the root it was taken
+  from in one call, so a root and a path from different moments cannot be paired;
+  the body path marks a promoted lone node with `None`, which
+  `verify_body_merkle_path` enforces rather than infers.
+
+### Changed
+
+- **Three routes for light clients.** `node/api/light.py` serves
+  `/v1/headers`, `/v1/state/proof/{key}` and `/v1/body/proof/{txid}` under a
+  `light` Swagger tag, and `tests/fixtures/openapi.json` is regenerated. Header
+  paging is bounded (default 500, max 1,000) and a `from_height` past the tip is
+  an empty page rather than a 404, so a client can ask "am I caught up?".
+
+### Notes
+
+- `tests/unit/test_light.py` is deliberately two layers -- `HeaderChain` with no
+  node at all, one refusal per `LightFailure`, and `LightClient` end to end
+  against an in-process app whose answers a `Rewrite` transport corrupts. The
+  second layer proves the client recomputes what it checks by breaking the answer
+  rather than by reading a flag.
+- The full suite passes 1,748 tests; the web app is unchanged.
+- Light clients are unaudited and were never run against a public network. The
+  header chain is a signature-free proof-of-work check: it verifies that every
+  header is internally consistent and correctly sealed, not that it is the
+  heaviest branch.
+
+## [0.53.0] - 2026-12-02
+
+The incremental-state-root release. 0.52.0's `state_root` re-serialised every
+ledger leaf on every connected block -- 514.7 ms at 50,000 accounts -- so the
+cost of validating a block grew with the size of the ledger. The root is now a
+persistent binary radix trie over `sha256(key)`: a block re-serialises one leaf
+per changed key and re-hashes one path per leaf, and `State.copy()` shares the
+tree instead of rebuilding it.
+
+This is a consensus change: the same ledger produces a different `state_root`,
+so **the genesis hash of all three networks moves** and is re-pinned in
+`config.py`, `genesis/*.json`, `BOOTSTRAP.md` and `RUN_A_DEVNET.md`.
+`HEADER_VERSION` stays `1` deliberately: nothing is live (testnet redeploys on
+every merge, mainnet is not deployed), so there is no old fleet to distinguish
+from a new one, and a version bump nobody has to act on would only be noise.
+Anything holding a pre-0.53.0 data directory has to be rebuilt from genesis --
+the state root it recorded cannot be reproduced.
+
+### Added
+
+- **`chain/state_tree.py`.** An immutable radix trie with `set`, `delete`, `get`,
+  `prove` and a standalone `verify`. Unary paths are compressed into the branch
+  prefix, so 50,000 leaves occupy ~100,000 nodes and a proof is 18 steps.
+  Membership *and* absence proofs are supported: an absence proof ends at an
+  empty subtree, a different leaf, or a branch whose prefix contradicts the
+  query, which is supplied in full so a prover cannot hide a subtree that does
+  contain the key.
+- **Proof and cold-rebuild tests.** `tests/unit/test_state_tree.py` covers
+  membership, absence, order independence, deletion back to a fresh build,
+  persistence and forged proofs. `tests/unit/test_chain_state.py` asserts after
+  every kind of mutation that the cached root equals one rebuilt from scratch,
+  and that a copied state shares the tree without sharing its outcome.
+
+### Changed
+
+- **`State.state_root()` is incremental.** `State._dirty` records the key of
+  every leaf that changed (`ensure`, `mark_pool`, `mark_htlc`,
+  `mark_swap_commit`, `mark_token`, `mark_finality`), and the root flushes that
+  set. The finalised checkpoint is compared rather than tracked, and a leaf count
+  mismatch against the registries forces a rebuild, so a leaf written behind the
+  dirty set cannot leave a stale root behind. Cost at 50,000 accounts: ~10 ms for
+  a 200-account block instead of 514.7 ms to rebuild every leaf.
+- **`State.copy()` no longer goes through the snapshot.** It clones accounts
+  directly (`Account.clone`) and shares the immutable tree, which is 290 ms ->
+  130 ms at 50,000 accounts. `CAPACITY.md` now names the copy as the remaining
+  linear term.
+- **`PROTOCOL.md` 11** specifies the trie's byte encodings, the compression and
+  the proof format; `WHITEPAPER.md` 7.2 summarises it. `scripts/measure_capacity.py`
+  measures a block's state cost rather than a root rebuild it no longer performs.
+
 ## [0.52.0] - 2026-11-30
 
 The finality release. 0.51.1 treated a decisive game as permanent only as an

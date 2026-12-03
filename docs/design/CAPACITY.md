@@ -7,22 +7,38 @@
 ## 1. Where a block's time goes
 
 Two terms matter: the fixed cost of connecting a block (transactions, proofs,
-state bookkeeping) and the cost of `state_root`, which is recomputed from every
-leaf on each connected block.
+state bookkeeping) and the cost of `state_root`. The root is a persistent radix
+trie (`chain/state_tree.py`), so a connected block re-serialises one leaf per
+*changed* key and re-hashes only the branches on those paths, and `State.copy()`
+shares the tree instead of rebuilding it.
 
-| State size | `state_root` rebuild | per leaf |
+| State size | `copy()` | copy + 200 leaves + root |
 | --- | --- | --- |
-| 1,000 accounts | 12.4 ms | ~12 µs |
-| 10,000 accounts | 100.1 ms | ~10 µs |
-| 50,000 accounts | 514.7 ms | ~10 µs |
+| 1,000 accounts | 0.7 ms | 7.3 ms |
+| 10,000 accounts | 6.6 ms | 13.7 ms |
+| 50,000 accounts | 128.7 ms | 140.2 ms |
 
-The rebuild is linear in the ledger's size and is paid by **every** block, so it
-is the first thing that will bind as the account count grows: at 50,000 accounts
-a node spends half a second per block rebuilding a root it could have updated.
-The fix is an incremental tree (keep the leaves and the internal nodes across
-`State.copy()`, and route mutations through the methods that own them), not a
-bigger timeout. Until then `connect_block` computes the root **once** per block
-instead of once for the comparison and again for the failure message.
+The difference between the two columns is the root itself: ~7 ms of leaf
+serialisation and path hashing for a 200-account block, and it does not grow with
+the ledger (18 branch hashes per touched key at 50,000 leaves).
+
+Before 0.53.0 the root was a flat sort-and-fold over every leaf: 514.7 ms at
+50,000 accounts, re-serialising ~2.8 KB of public key per account on every block,
+and `State.copy()` was a full snapshot round-trip costing another ~290 ms.
+
+The binding term is now the copy, which is still linear in the account count and
+is the next thing to make incremental -- a block that copies 50,000 accounts to
+change three of them is doing 129 ms of work to protect a parent state no fork
+will ever ask for. A journal (apply to the parent, record undo entries, roll back
+on failure) or copy-on-write accounts would remove it; neither is in this pass,
+and `measure_capacity.py` prints the number to watch.
+
+`state_root` also has to stay *correct* against a cold rebuild, not just fast.
+Every mutation of a committed leaf records its key in `State._dirty`, and
+`state_root` additionally compares the leaf count against the registries, so a
+leaf added behind the dirty set rebuilds instead of committing a stale root.
+`tests/unit/test_chain_state.py` asserts the equality with a from-scratch tree
+after each kind of mutation.
 
 Connecting the shipped testnet bootstrap -- nineteen real blocks carrying
 funding, registration, availability and reveal transactions, no proofs:
