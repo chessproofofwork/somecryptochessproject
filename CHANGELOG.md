@@ -5,6 +5,98 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
+## [0.55.0] - 2026-12-03
+
+The audit release. Every finding in `docs/audits/CODE_REVIEW_12_3_26.md` is
+addressed here, and one of them is a consensus change: mainnet's difficulty never
+retargeted, because a ledger kept 11 timestamps and a retarget needs 40. That
+makes this a minor bump, and on a chain already past its first retarget height it
+is a coordinated upgrade.
+
+### Added
+
+- **`TransactionRecord.body`** on `GET /v1/transactions/{txid}`: the record now
+  carries the transaction's decoded payload next to its type and position, so a
+  wallet can show a movement without fetching the block or the pool entry. The
+  route's docstring promised this; now the field exists (audit I-08).
+- **`NodePolicy.read_rate_per_second` and `read_burst`**, echoed by `sccp node
+  policy`: the proof-read budget is policy exactly like the write budget, so it is
+  published with it instead of only discoverable from a `429`.
+- **`sccp.chain.difficulty.recent_timestamp_window(params)`**: the one function
+  that decides how many block timestamps a chain retains -- the larger of the
+  median-time-past window and the retarget interval.
+
+### Changed
+
+- **Retention is derived from the network parameters (H-01, consensus).**
+  `chain/block.py`, `miner/block_builder.py` and `light/headers.py` all truncate
+  to `recent_timestamp_window(params)` -- 11 on devnet and testnet, 40 on mainnet
+  -- instead of the fixed `MAX_RECENT_TIMESTAMPS = 11`. Mainnet retargets every 40
+  blocks, so `next_difficulty` used to be handed 11 of the 40 samples it needs,
+  treat the short list as "no retarget" and return the parent's difficulty: a
+  mainnet node's `seal_bits` and `k` were frozen at their initial values while a
+  light client, which kept `max(MTP_WINDOW, retarget_interval)` itself,
+  retargeted at height 40 and refused the node's next header. Two
+  implementations of one rule computed two schedules.
+- **A retarget handed too few samples now raises `StateError`** instead of
+  carrying the parent's difficulty forward. A caller that cannot supply a full
+  interval cannot enforce the schedule, and silently substituting a different
+  schedule is what froze mainnet.
+- **`WriteGuard` is `RequestGuard`**, and a node keeps two: `NodeService.guard`
+  for writes and `NodeService.read_guard` (default 50/s, burst 200) in front of
+  `GET /v1/state/proof/{key}` and `GET /v1/body/proof/{txid}`. A proof walks the
+  trie or hashes a body even though it is a `GET`, so it was the cheap way around
+  the write guard (audit M-03). `GET /v1/headers` stays unguarded on purpose: a
+  client syncing a long chain must page without spending a budget. The limit
+  message now reads "too many requests" rather than "too many writes".
+- **`StateProofStep.nbits` is bounded at `PATH_BITS - 1`** in the wire model: a
+  step leaves one bit for the branch to turn on, so a document declaring 256 bits
+  of prefix is malformed rather than a proof that fails to verify.
+  `tests/fixtures/openapi.json` is regenerated.
+- **`sccp.chain.state.MAX_RECENT_TIMESTAMPS` is removed.** Use
+  `recent_timestamp_window(params)`; the constant was the bug.
+
+### Fixed
+
+- **A forged proof length can no longer crash the verifier (M-02).**
+  `state_tree.verify` bounds each step *before* it indexes the 256-bit path, so an
+  over-long prefix is a `StateError` and not an `IndexError`; a non-UTF-8 leaf key
+  is refused the same way, and `verify_state_proof` treats a stray `IndexError` as
+  a rejected proof. The hostile documents are driven through both the wire model
+  and the verifier.
+- **A non-JSON answer is a transport failure (L-04).** `HttpLightTransport` reads
+  `response.json()` inside its `try`, so a `200` carrying an HTML error page is
+  reported as the node's failure rather than escaping as a bare `ValueError` and
+  being relabelled "malformed header page" by `LightClient._page`, whose catch is
+  now `ValidationError` only.
+- **`body_proof` hashes one body per request (M-03).** The route tested
+  `digest not in items` and then `items.index(digest)`, materialising
+  `[coinbase_txid, txids..., proof_ids...]` -- a hash per item -- for every block
+  it scanned backwards over. `_body_index` now resolves the position item by item
+  and the body is built only for the block that matched; a regression test counts
+  the calls. `transaction()` compares ids the same way.
+- **`GET /v1/headers` lost a dead branch** and now says what `genesis_hash` is
+  for: informational, because a client verifies against the genesis it pins
+  (I-07). PROTOCOL.md's light-client section no longer claims the client checks a
+  `future_drift` it never had: the client reads no clock (I-05).
+
+### Notes
+
+- **Upgrading a chain that must survive.** A 0.54 node and a 0.55 node agree on
+  every block up to the first retarget height -- 40 on mainnet -- because the
+  frozen difficulty is what both compute until then. At that height the 0.55 node
+  moves `seal_bits`/`k` and the 0.54 node does not, so the two chains split:
+  upgrade every node that follows the chain, or start a new one. Testnet and
+  devnet are recreated with each release candidate, so nothing needs migrating
+  there.
+- **What changed on the wire.** Additive: `TransactionRecord.body`,
+  `NodePolicy.read_rate_per_second`, `NodePolicy.read_burst`. Tighter:
+  `StateProofStep.nbits` is at most 255. No hash domain, block hash or state root
+  changes -- a header hashes exactly as it did in 0.54.1, so the retarget is the
+  only observable difference in consensus.
+- `docs/audits/CODE_REVIEW_12_3_26.md` gains Appendix C, which maps every finding
+  to the change and the test that pins it.
+
 ## [0.54.1] - 2026-12-02
 
 The release-notes patch. The 0.53.0 bump rewrote this file's `## [0.52.0]`

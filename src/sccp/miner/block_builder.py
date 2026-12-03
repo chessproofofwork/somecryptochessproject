@@ -28,11 +28,15 @@ from sccp.chain.block import (
     required_proofs,
 )
 from sccp.chain.chain import Chain, Reorg
-from sccp.chain.difficulty import Difficulty, next_difficulty, seal_valid
+from sccp.chain.difficulty import (
+    Difficulty,
+    next_difficulty,
+    recent_timestamp_window,
+    seal_valid,
+)
 from sccp.chain.finality import apply_finality_set
 from sccp.chain.mempool import Mempool
 from sccp.chain.state import (
-    MAX_RECENT_TIMESTAMPS,
     ZERO_HASH,
     EpochRecord,
     first_matchable_epoch,
@@ -268,7 +272,7 @@ class BlockBuilder:
 
         work = self.chain.state.copy()
         work.height = height
-        work.timestamps = [*work.timestamps, timestamp][-MAX_RECENT_TIMESTAMPS:]
+        work.timestamps = [*work.timestamps, timestamp][-recent_timestamp_window(params) :]
         fees = apply_block_body(
             work, params, provisional, transactions, proofs, book=self.chain.book
         )

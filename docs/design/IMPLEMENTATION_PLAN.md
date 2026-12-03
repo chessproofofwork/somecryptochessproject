@@ -1,6 +1,6 @@
 # Next steps and improvement areas
 
-> Status: protocol v1 through release 0.54.1 is implemented -- the chain, the
+> Status: protocol v1 through release 0.55.0 is implemented -- the chain, the
 > relay, the engine miner, the hybrid wallet, the browser wallet and explorer,
 > variant assets, the native DEX and the HTLC bridge. This is a forward-looking
 > engineering document. It lists the work still needed, in priority order, and
@@ -148,13 +148,15 @@ audit and the measurement a long testnet run provides.
   bump means, the devnet → testnet → mainnet rehearsal, moving the pinned hashes
   in the same commit, the field-removal pattern, and why rollback is only safe
   before the activation height.
-- **Light clients.** `state_root` and `roster_root` are committed, the state root
-  is now a radix trie whose leaves can be proven individually
-  (`chain/state_tree.py: StateTree.prove`, `verify`), and there is still no SPV
-  client, no headers feed and no proof endpoint. The proof primitive and the test
-  vectors that pin its encoding are the prerequisite; the client itself is the
-  next piece of work, and it can verify balances and inclusion but not chess
-  legality without replaying the PGN.
+- **Light clients.** Done in 0.54.0: `sccp.light` keeps headers and proofs and no
+  ledger -- it verifies every header after the pinned genesis against the retarget
+  schedule (`light/headers.py`), and checks a state or body merkle proof against a
+  root it derived itself (`light/client.py`, `GET /v1/headers`,
+  `/v1/state/proof/{key}`, `/v1/body/proof/{txid}`). 0.55.0 gave the two proof
+  reads their own rate limit and made the retarget window one function both sides
+  call. What a light client still cannot do is decide chess legality: that needs
+  the PGN replay only a full node performs, so a wallet that needs it runs a node
+  or reads a game endpoint.
 - **Block and fee policy.** [`CAPACITY.md`](CAPACITY.md) records what has been
   measured: `state_root` costs one leaf per *changed* key (~10 ms for a
   200-account block at 50,000 accounts) instead of 514.7 ms to rebuild every
@@ -258,7 +260,7 @@ audit and the measurement a long testnet run provides.
 - **Load and soak testing.** The default suite is fast and deterministic but
   does not measure throughput, latency or long-run memory use.
 - **Browser UI assurance.** `src/web` is covered by vitest (26 files, 245 tests
-  at 0.54.1) with a stub DOM, which catches builder and rendering regressions
+  at 0.55.0) with a stub DOM, which catches builder and rendering regressions
   but never opens a real file dialog or talks to a live node. There is no
   Playwright or devnet end-to-end run, so "create a wallet, fund it, send,
   export the keyfile, open it with the CLI" is exercised by hand (see

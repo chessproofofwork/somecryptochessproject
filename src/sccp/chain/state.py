@@ -42,9 +42,6 @@ from sccp.serialization import canonical_json, merkle_root_hex
 ZERO_HASH: Final = "00" * 32
 """Parent of the genesis block: a digest of 32 zero bytes."""
 
-MAX_RECENT_TIMESTAMPS: Final = 11
-"""Median-time-past window (PROTOCOL.md sections 12-13)."""
-
 FINALITY_LEAF: Final = "finality"
 """Leaf key holding the finalised checkpoint; present only once one is final."""
 
@@ -943,7 +940,14 @@ class State:
     difficulty: Difficulty | None = None
     last_k_change_height: int | None = None
     timestamps: list[int] = field(default_factory=list)
-    """The last :data:`MAX_RECENT_TIMESTAMPS` block timestamps, oldest first."""
+    """The tail of the chain's block timestamps, oldest first.
+
+    Every writer truncates to
+    :func:`sccp.chain.difficulty.recent_timestamp_window`, which is the larger
+    of the median-time-past window and the retarget interval: the retarget rule
+    must be able to read a full interval of samples, so a shorter list is a
+    network that cannot retarget at all (PROTOCOL.md sections 12-13).
+    """
     minted: int = 0
     """Total native subsidy ever created, for the ``max_supply`` clamp."""
     burned: int = 0
@@ -1830,7 +1834,6 @@ def _asset_totals(value: object) -> dict[str, int]:
 
 
 __all__ = [
-    "MAX_RECENT_TIMESTAMPS",
     "ZERO_HASH",
     "Account",
     "EpochRecord",

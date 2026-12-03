@@ -436,16 +436,25 @@ def verify(root: bytes, key: str, proof: StateProof) -> bytes | None:
     for nbits, sibling in proof.steps:
         if len(sibling) != 32:
             raise StateError("a state proof step needs a 32-byte sibling digest")
+        # Bound the step before indexing the path: a branch at this depth
+        # consumes ``nbits`` prefix bits and then needs one bit to turn on, so
+        # ``depth + nbits`` must still be inside the 256-bit path. Checking
+        # after :func:`_bit` -- as this did -- turned a forged, over-long prefix
+        # into an ``IndexError`` instead of a refusal.
+        if nbits < 0 or depth + nbits >= PATH_BITS:
+            raise StateError("a state proof walks past the end of a key's path")
         shape.append((depth, nbits, _bit(path, depth + nbits), sibling))
         depth += nbits + 1
-        if depth > PATH_BITS:
-            raise StateError("a state proof walks past the end of a key's path")
 
     leaf = proof.leaf
     if leaf is not None:
         if leaf_digest(leaf.key, leaf.value) != leaf.digest:
             raise StateError("a state proof leaf does not hash to its own digest")
-        if len(leaf.path) != 32 or path_of(leaf.key.decode("utf-8")) != leaf.path:
+        try:
+            leaf_path = path_of(leaf.key.decode("utf-8"))
+        except UnicodeDecodeError as exc:
+            raise StateError("a state proof leaf's key is not UTF-8") from exc
+        if len(leaf.path) != 32 or leaf_path != leaf.path:
             raise StateError("a state proof leaf is not at the path its key hashes to")
         if _divergence(leaf.path, path, 0) < depth:
             raise StateError("a state proof leaf diverges before the position it was placed at")

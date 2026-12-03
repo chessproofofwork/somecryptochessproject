@@ -71,7 +71,7 @@ from sccp.light.proofs import (
     StateProofStep,
     StateProofView,
 )
-from sccp.node.abuse import MAX_REQUEST_BYTES, WriteGuard
+from sccp.node.abuse import MAX_REQUEST_BYTES, RequestGuard, default_read_guard
 from sccp.node.drand import DrandFeed
 from sccp.node.faucet import Faucet
 from sccp.node.models import (
@@ -226,6 +226,31 @@ def _body_items(block: Block) -> list[str]:
     return items
 
 
+def _body_index(block: Block, digest: str) -> int | None:
+    """Where ``digest`` sits in ``block``'s body, or ``None`` if it is absent.
+
+    The same order :func:`_body_items` produces, resolved by comparing ids one at
+    a time and stopping at the match. A miss therefore costs one ``txid`` per
+    item instead of a hashed body per block, which is what the proof route needs
+    when it scans the chain backwards looking for one id.
+    """
+    index = 0
+    coinbase = block.coinbase
+    if coinbase is not None:
+        if txid(coinbase) == digest:
+            return 0
+        index = 1
+    for transaction in block.transactions:
+        if txid(transaction) == digest:
+            return index
+        index += 1
+    for proof in block.proofs:
+        if proof.proof_id == digest:
+            return index
+        index += 1
+    return None
+
+
 def _block_summary(stored: StoredBlock) -> BlockSummary:
     """Project one stored block onto its list row."""
     header = stored.header
@@ -377,8 +402,14 @@ class NodeService:
     beacons: dict[int, Beacon] = field(default_factory=dict)
     peers: PeerTable = field(default_factory=PeerTable)
     gossip: GossipCache = field(default_factory=GossipCache)
-    guard: WriteGuard = field(default_factory=WriteGuard)
+    guard: RequestGuard = field(default_factory=RequestGuard)
     """Per-client write limits in front of the expensive routes (node policy)."""
+    read_guard: RequestGuard = field(default_factory=default_read_guard)
+    """Per-client limits in front of the light-client proof routes.
+
+    Separate from :attr:`guard` on purpose: a wallet that syncs headers and then
+    asks for proofs spends tokens here, and a flood of writes cannot close it.
+    """
     rng: random.Random = field(default_factory=random.Random)
     faucet: Faucet | None = None
     bridge: EthEnvironment | None = None
@@ -1466,6 +1497,8 @@ class NodeService:
             max_request_bytes=MAX_REQUEST_BYTES,
             write_rate_per_second=self.guard.rate,
             write_burst=self.guard.burst,
+            read_rate_per_second=self.read_guard.rate,
+            read_burst=self.read_guard.burst,
         )
 
     def game(self, game_hash: str) -> GameView:
@@ -1604,7 +1637,16 @@ class NodeService:
         )
 
     def transaction(self, digest: str) -> TransactionRecord:
-        """Where a transaction is: in the pool, in a block, or nowhere."""
+        """Where a transaction is, and what it said.
+
+        The record carries the decoded ``body`` -- the transaction's own payload
+        -- because a wallet reconciling its history would otherwise need the block
+        or the pool entry for a second request. A transaction the pool still holds
+        is answered from the pool (``in_mempool`` true, no height); one that is
+        only in a block is answered with its height and block hash. Ids are
+        compared one transaction at a time, so a miss costs a hash per item rather
+        than a record per block.
+        """
         entry = self.mempool.transactions.get(digest)
         if entry is not None:
             return TransactionRecord(
@@ -1612,18 +1654,29 @@ class NodeService:
                 network=self.params.network_id,
                 type=entry.tx.type,
                 in_mempool=True,
+                body=dict(entry.tx.payload),
             )
         for stored in self.chain.main_chain():
-            candidates = [stored.block.coinbase, *stored.block.transactions]
-            for item in candidates:
-                if item is not None and txid(item) == digest:
-                    return TransactionRecord(
-                        txid=digest,
-                        network=self.params.network_id,
-                        type=item.type,
-                        height=stored.height,
-                        block_hash=stored.block_hash,
-                    )
+            block = stored.block
+            coinbase = block.coinbase
+            item = next(
+                (
+                    candidate
+                    for candidate in (coinbase, *block.transactions)
+                    if candidate is not None and txid(candidate) == digest
+                ),
+                None,
+            )
+            if item is None:
+                continue
+            return TransactionRecord(
+                txid=digest,
+                network=self.params.network_id,
+                type=item.type,
+                height=stored.height,
+                block_hash=stored.block_hash,
+                body=dict(item.payload),
+            )
         raise NotFoundError(f"unknown transaction {digest!r}")
 
     # -- light client -------------------------------------------------------
@@ -1637,9 +1690,14 @@ class NodeService:
         header costs the client one refused page, not a wrong answer. A
         ``from_height`` past the tip is an empty page that still reports the real
         ``tip_height``, which is how a client learns it is caught up.
+
+        ``genesis_hash`` repeats the network's anchored block on every page. It
+        is informational: the client's own pinned genesis is what it verifies
+        against, so this field can only help an operator notice it is talking to
+        the wrong chain, never convince a client of one.
         """
         main = self.chain.main_chain()
-        window = main[from_height : from_height + limit] if from_height > 0 else main[:limit]
+        window = main[from_height : from_height + limit]
         return HeaderPage(
             network=self.params.network_id,
             genesis_hash=main[0].block_hash if main else ZERO_HASH,
@@ -1702,12 +1760,17 @@ class NodeService:
         commits to. The root is recomputed here and checked against the header
         before it is sent, so the document cannot disagree with the header the
         client is about to verify it against.
+
+        The scan compares ids as it goes and hashes nothing until it has a hit:
+        one body per request, not one body per scanned block. That bound is what
+        keeps this route cheap enough to sit behind the read guard rather than
+        being the way *around* it.
         """
         for stored in reversed(self.chain.main_chain()):
-            items = _body_items(stored.block)
-            if digest not in items:
+            index = _body_index(stored.block, digest)
+            if index is None:
                 continue
-            index = items.index(digest)
+            items = _body_items(stored.block)
             root = body_root(items)
             if root != stored.block.header.merkle_root:
                 raise SccpError(

@@ -1359,6 +1359,11 @@ Snapshots are JSON with the top-level keys `network`, `height`, `tip_hash`,
 `htlcs` and `swap_commits`. A
 snapshot is a cache: a node replaying blocks checks the snapshot's `state_root`
 against the state it rebuilds, so a corrupted snapshot cannot become consensus.
+`timestamps` carries `max(MTP_WINDOW, retarget_interval)` entries (section 12.1),
+which is the whole window the retarget rule reads. A restart never takes that list
+on trust: `restore_chain` replays every block through validation and only compares
+the snapshot's `state_root`, so a cache written by a build that kept fewer
+timestamps cannot hand a retarget a short window.
 
 ## 12. Blocks, difficulty and fork choice
 
@@ -1412,6 +1417,19 @@ every `retarget_interval` blocks, comparing elapsed time with
 one bit and may lower `k`, faster than 3/4 raises them. `k` is clamped to
 `[k_min, k_max]`, may change at most once per epoch, and never within
 `epoch_length` blocks of the previous change (so open claim windows survive).
+
+A retarget reads `retarget_interval` timestamps, so a chain retains
+`max(MTP_WINDOW, retarget_interval)` of them, where `MTP_WINDOW` is the
+11-timestamp median-time-past window the `timestamp` rule above uses: 11 on
+testnet and devnet, 40 on mainnet. The window is derived from the parameters
+rather than fixed, because a chain that kept only the 11 the median-time-past rule
+needs could never fill mainnet's 40-sample window, and a retarget it cannot
+evaluate must not silently carry the parent's difficulty forward -- that is a
+different schedule, not a weaker check of the same one. Every writer of the list
+(`chain/block.py`, `miner/block_builder.py`) and every reader that replays one
+(`light/headers.py`) uses `sccp.chain.difficulty.recent_timestamp_window`, and
+`next_difficulty` refuses a retarget height handed a shorter list.
+
 A header that declares easier values than the schedule is invalid, so every node
 derives the schedule itself. A miner therefore controls the schedule through the
 timestamps it writes: a chain mined faster than `target_block_seconds` is
@@ -1692,7 +1710,7 @@ an orphan block on `POST /v1/blocks` → 202.
 | POST | `/v1/blocks` | `BlockView`, or 202 when the parent is unknown |
 | GET | `/v1/headers` | `HeaderPage`: a contiguous run of headers lowest height first (`?from_height=`, default 0; `?limit=`, default 500, max 1000) with `tip_height`, for a light client that verifies the chain itself (section 14.7). A `from_height` past the tip is an empty page, not a 404 |
 | GET | `/v1/state/proof/{key}` | `StateProofView`: one ledger leaf at the tip's `state_root` with the sibling path that commits it, or the path that proves it absent -- an absent key is a proof, not a 404 |
-| GET | `/v1/body/proof/{txid}` | `BodyProofView`: where a transaction id or proof id sits in its block body, with the path up to the header's `merkle_root` (404 when no block or mempool entry carries it) |
+| GET | `/v1/body/proof/{txid}` | `BodyProofView`: where a transaction id or proof id sits in its block body, with the path up to the header's `merkle_root` (404 when no block or mempool entry carries it). The node scans ids as it goes and hashes one body per request -- the block that matched -- so a miss costs a scan, not a merkle root per block |
 | GET | `/v1/accounts/{address}` | `AccountView`: network, native and per-asset balances, immature queues, bonded, nonce, registration variant, endpoint, engine, key, ban height |
 | GET | `/v1/faucet` | the faucet's public policy: network, the published faucet address, the grant amount and maximum, the per-address cooldown and the per-client grant window (404 when the network has no faucet) |
 | POST | `/v1/faucet` | `FaucetRequest {address, amount?}` → `FaucetView {network, address, amount, txid}`: the node spends from the published faucet key and admits the transfer; 429 when the address or client is over a limit |
@@ -1723,8 +1741,8 @@ an orphan block on `POST /v1/blocks` → 202.
 | GET | `/v1/matches/{match_id}` | `MatchInfo`: epoch, round, seats, variant, certificate, transcript |
 | GET | `/v1/matches/{match_id}/transcript` | `Transcript` |
 | GET | `/v1/mempool` | `MempoolView`: pending txids and proof ids |
-| GET | `/v1/policy` | `NodePolicy`: this node's mempool bounds, fee floor and write limits (policy, not consensus -- see below) |
-| GET | `/v1/transactions/{txid}` | `TransactionRecord`: type, height, block hash, mempool flag |
+| GET | `/v1/policy` | `NodePolicy`: this node's mempool bounds, fee floor, write limits and proof-read limits (policy, not consensus -- see below) |
+| GET | `/v1/transactions/{txid}` | `TransactionRecord`: type, height, block hash, mempool flag, decoded body |
 | POST | `/v1/tx` | `TxAccepted`: the recomputed txid |
 | POST | `/v1/proofs` | `ProofAccepted`: the proof id |
 | POST | `/v1/gossip` | `GossipResult`: object id, duplicate flag, fanout |
@@ -1751,7 +1769,7 @@ submitted.
 
 **What a node will hold is policy, not consensus.** The ledger decides whether a
 transaction or proof is valid; a node decides how much unconfirmed work it keeps
-and how fast it accepts writes. Four limits are therefore local, published on
+and how fast it accepts writes. Five limits are therefore local, published on
 `GET /v1/policy` and never in `/v1/params`:
 
 - A body-size cap per write route (`413` above it): 32 KiB for `/v1/tx`,
@@ -1762,6 +1780,13 @@ and how fast it accepts writes. Four limits are therefore local, published on
   `/v1/gossip`, `/v1/faucet`, `/v1/orders`, `/v1/orders/{order_id}/takes` and
   `/v1/orders/{order_id}/cancels` (`429` with `Retry-After` above it; default 20
   writes/second with a burst of 100).
+- A second token bucket per client in front of the two proof reads
+  (`/v1/state/proof/{key}` and `/v1/body/proof/{txid}`), because a proof walks the
+  trie or hashes a body even though it is a `GET` (`429` with `Retry-After` above
+  it; default 50 reads/second with a burst of 200). It is a separate bucket from
+  the write one, so a wallet syncing and proving cannot spend its own write
+  budget on reads; `/v1/headers` is deliberately *not* behind it, because a client
+  syncing a long chain must be able to page without spending a budget.
 - Mempool bounds: bytes of pending transactions, bytes of pending proofs, and a
   per-sender count. A pool under pressure drops another sender's cheapest queue
   (by fee per canonical byte) to make room; it never splits a sender's nonce
@@ -2035,12 +2060,25 @@ that against the header before it:
 - the hash it computed from the fields is what it links the next header to, so a
   flipped bit in any field (root, timestamp, seal, miner) is caught before the
   next header arrives;
-- `epoch_of(height)` matches, the timestamp is above the median of the previous
-  `median_time_span` and no further than `future_drift` ahead of the wall clock,
-  and `wins_required`/`seal_bits` are the ones `next_difficulty` derives from the
-  heights it already holds -- a retarget is replayed, not taken on faith;
+- `epoch_of(height)` matches, the timestamp is after the median of the last
+  `MTP_WINDOW` timestamps, and `wins_required`/`seal_bits` are the ones
+  `next_difficulty` derives from the heights it already holds -- a retarget is
+  replayed, not taken on faith. The client keeps
+  `max(MTP_WINDOW, retarget_interval)` timestamps for exactly this reason, which
+  is the same window a node's ledger keeps, so both sides compute one schedule
+  (section 12.1);
 - `seal_valid` holds for the claimed miner, which is the whole of the work
   question a header can answer.
+
+The client reads no clock. A header timestamp is judged only against the median
+time past of the headers before it, so a client whose host clock is wrong by
+minutes -- or is deliberately set backwards -- verifies the same chain it would
+otherwise. A full node adds one clock-based rule of its own: a block whose
+timestamp is more than `MAX_FUTURE_SECONDS` ahead of the node's clock is refused
+(`chain/block.py`). That check is a node's, not the protocol's: an attacker who
+answers a light client's requests also chooses what a wall clock would say, so a
+client gains nothing from copying it and cannot be wedged by a skewed clock for
+skipping it.
 
 What a header cannot answer is how much work it took to *earn* the seal: that is
 a property of the body (`wins_required` distinct winning proofs), so

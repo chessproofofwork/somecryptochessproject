@@ -397,6 +397,8 @@ export interface TransactionRecord {
   height: number | null;
   in_mempool: boolean;
   block_hash: string | null;
+  /** The transaction's decoded payload, so a row can show the movement. */
+  body?: Record<string, unknown> | null;
 }
 
 
@@ -616,6 +618,10 @@ export interface NodePolicy {
   write_rate_per_second: number;
   /** Writes one client may make back-to-back before the rate applies. */
   write_burst: number;
+  /** Sustained proof reads per second per client on the light-client routes. */
+  read_rate_per_second?: number;
+  /** Proof reads one client may make back-to-back before the rate applies. */
+  read_burst?: number;
 }
 
 /** One constant-product liquidity pool (`GET /v1/pools`). */

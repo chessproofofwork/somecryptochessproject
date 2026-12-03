@@ -13,10 +13,12 @@ from sccp.chain.difficulty import (
     expected_interval_seconds,
     initial_difficulty,
     next_difficulty,
+    recent_timestamp_window,
     seal_valid,
 )
-from sccp.config import DEVNET, TESTNET, NetworkParams
+from sccp.config import DEVNET, MAINNET, TESTNET, NetworkParams
 from sccp.errors import StateError
+from sccp.protocol.beacon import MTP_WINDOW
 
 
 def _params(**overrides: object) -> NetworkParams:
@@ -87,14 +89,43 @@ def test_retargeting_is_disabled_for_devnet() -> None:
     )
 
 
-def test_retargeting_waits_for_a_full_window() -> None:
+def test_a_retarget_without_its_window_is_an_error() -> None:
+    """A short list is a schedule the caller cannot evaluate, not a no-op.
+
+    The old behaviour -- carry the parent's difficulty forward -- is what froze
+    mainnet's difficulty while a light client retargeted (audit H-01).
+    """
     parent = Difficulty(wins_required=3, seal_bits=4)
     params = _params()
     assert next_difficulty(params, parent, height=5, timestamps=_window(params, 0, 1)) == parent
-    assert (
+    with pytest.raises(StateError, match="retarget at height"):
         next_difficulty(params, parent, height=params.retarget_interval, timestamps=[0] * 5)
-        == parent
+
+
+def test_every_shipped_network_retains_a_full_retarget_window() -> None:
+    """Retention is derived from the parameters, so no network can freeze."""
+    for params in (MAINNET, TESTNET, DEVNET):
+        assert recent_timestamp_window(params) >= params.retarget_interval, params.network_id
+        assert recent_timestamp_window(params) >= MTP_WINDOW, params.network_id
+    assert recent_timestamp_window(MAINNET) == MAINNET.retarget_interval, (
+        "mainnet's retarget interval sets its retention: the 11-timestamp median "
+        "window used to truncate the retarget window below the 40 a retarget needs"
     )
+
+
+def test_mainnet_retargets_on_the_window_it_now_retains() -> None:
+    """The schedule moves both levers on a window of exactly the retained size."""
+    keep = recent_timestamp_window(MAINNET)
+    parent = Difficulty(wins_required=MAINNET.wins_required, seal_bits=MAINNET.seal_bits)
+    height = MAINNET.retarget_interval
+    fast = [1_700_000_000 + index for index in range(keep)]
+    raised = next_difficulty(MAINNET, parent, height=height, timestamps=fast)
+    assert raised.seal_bits == parent.seal_bits + 1
+    assert raised.wins_required == parent.wins_required + 1
+    slow = [1_700_000_000 + index * MAINNET.target_block_seconds * 5 for index in range(keep)]
+    lowered = next_difficulty(MAINNET, parent, height=height, timestamps=slow)
+    assert lowered.seal_bits == parent.seal_bits - 1
+    assert lowered.wins_required == parent.wins_required - 1
 
 
 def test_slow_intervals_lower_both_levers() -> None:

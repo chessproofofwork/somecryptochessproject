@@ -566,5 +566,5 @@ def test_the_gossip_route_spends_the_write_budget() -> None:
         second = client.post("/v1/gossip", json=envelope.model_dump(mode="json"))
     assert first.status_code == 200, first.text
     assert second.status_code == 429
-    assert "too many writes" in second.json()["detail"]
+    assert "too many requests" in second.json()["detail"]
     service.close()

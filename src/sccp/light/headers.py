@@ -8,10 +8,13 @@ it re-derives what a header can be checked against *without a ledger*:
 - height and ``prev_hash`` linkage to the header it verified before;
 - ``epoch == height // epoch_length``;
 - ``timestamp`` after the median time past of the last
-  :data:`~sccp.protocol.beacon.MTP_WINDOW` timestamps;
+  :data:`~sccp.protocol.beacon.MTP_WINDOW` timestamps -- the client reads no
+  clock, so a skewed host cannot make it reject a real chain;
 - ``wins_required``/``seal_bits`` against the retarget schedule, replayed from
   the parent's own declared difficulty and the timestamps it has already
-  verified;
+  verified. It keeps :func:`sccp.chain.difficulty.recent_timestamp_window`
+  timestamps -- the same number a node's ledger keeps -- so a retarget is a
+  schedule both sides can compute, never a value taken on faith;
 - the seal, against the hash this client computes itself.
 
 What it deliberately cannot check is everything that needs the ledger: the
@@ -37,7 +40,13 @@ from typing import NoReturn
 from pydantic import Field
 
 from sccp.chain.block import HEADER_VERSION, block_hash, checkpoint_hash
-from sccp.chain.difficulty import Difficulty, block_work, next_difficulty, seal_valid
+from sccp.chain.difficulty import (
+    Difficulty,
+    block_work,
+    next_difficulty,
+    recent_timestamp_window,
+    seal_valid,
+)
 from sccp.chain.state import ZERO_HASH, epoch_of
 from sccp.config import NetworkParams
 from sccp.errors import LightClientError
@@ -55,6 +64,12 @@ class HeaderPage(ProtocolModel):
 
     The same model is the response the node serves and the document a client
     parses, so the wire shape cannot drift between the two sides.
+
+    ``genesis_hash`` is informational. A client verifies against the genesis its
+    own :class:`~sccp.config.NetworkParams` pins, never against this field, so a
+    node that repeats a different one is refused at the first header rather than
+    believed here; the field is kept so an operator reading a raw page can see
+    which chain answered.
     """
 
     network: str = Field(min_length=1, max_length=32)
@@ -295,7 +310,7 @@ class HeaderChain:
         )
         self._headers.append(record)
         self._timestamps.append(header.timestamp)
-        keep = max(MTP_WINDOW, self.params.retarget_interval)
+        keep = recent_timestamp_window(self.params)
         if len(self._timestamps) > keep:
             del self._timestamps[: len(self._timestamps) - keep]
         if parent_k is not None and header.wins_required != parent_k:
