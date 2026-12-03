@@ -100,6 +100,7 @@ what to do now, what to do afterwards, and how to prove the fix.
 
 | Page | What it covers |
 | --- | --- |
+| [`CODE_REVIEW_12_3_26.md`](audits/CODE_REVIEW_12_3_26.md) | review of the consensus retarget path, the light client and the node routes at `bbbf515`: one high (mainnet never retargets), two medium, four low and seven informational findings, each with a runnable proof of concept in Appendix A |
 | [`GOAL_ALIGNMENT_11_30_26.md`](audits/GOAL_ALIGNMENT_11_30_26.md) | goal-alignment review of the four README goals at `1f072e3`: engine arena, game archive, decentralization/custody and asset security |
 | [`DEEPSEEK_AUDIT_11_29_26.md`](audits/DEEPSEEK_AUDIT_11_29_26.md) | delta review of the node, CLI, protocol, wallet and web/deploy changes at `143ab3e`; Appendix B records the 0.45.0 remediation |
 | [`DEEPSEEK_AUDIT_11_28_26.md`](audits/DEEPSEEK_AUDIT_11_28_26.md) | pre-mainnet review of the consensus, bridge and CLI paths at `1f143a7` |
