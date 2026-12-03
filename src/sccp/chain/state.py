@@ -1434,6 +1434,35 @@ class State:
         """The native balance a transaction may draw on."""
         return self.account(address).balance
 
+    def repair_negative_balances(self) -> int:
+        """Clamp every negative native balance to zero; return how many moved.
+
+        The fee was debited before this rule existed, so a chain that ran the
+        old code can carry an account whose balance went below zero: a fee the
+        sender could not cover, applied as a debt. ``Account`` refuses to be
+        constructed that way, so such a state cannot round-trip through a
+        snapshot -- which is what bricked a node that restarted (audit C-01).
+
+        This is the migration half of the fix and it runs in
+        :func:`sccp.chain.block.apply_block_body` at the network's
+        ``balance_invariant_height``, so every node repairs at the same height
+        and derives the same root. It is idempotent: below the activation height
+        nothing is repaired, and at or above it the validator refuses a fee the
+        sender cannot pay, so a repaired state stays repaired.
+
+        Clamping to zero rather than to the owed amount is deliberate. The fee
+        was never paid, so no one is owed anything: the chain simply forgets a
+        debt it should never have recorded, which is the smallest change that
+        restores the balance invariant.
+        """
+        repaired = 0
+        for address, account in self.accounts.items():
+            if account.balance < 0:
+                account.balance = 0
+                self._dirty.add(address)
+                repaired += 1
+        return repaired
+
     def asset_balance(self, address: str, asset: str) -> int:
         """The spendable balance of ``asset`` owned by ``address``."""
         return self.account(address).assets.get(asset, 0)

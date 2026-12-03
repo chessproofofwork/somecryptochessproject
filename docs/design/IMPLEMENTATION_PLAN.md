@@ -1,6 +1,6 @@
 # Next steps and improvement areas
 
-> Status: protocol v1 through release 0.55.0 is implemented -- the chain, the
+> Status: protocol v1 through release 0.56.0 is implemented -- the chain, the
 > relay, the engine miner, the hybrid wallet, the browser wallet and explorer,
 > variant assets, the native DEX and the HTLC bridge. This is a forward-looking
 > engineering document. It lists the work still needed, in priority order, and
@@ -54,8 +54,11 @@ The reference implementation covers the full wallet-to-block path:
   automated deploy workflow and operator runbooks. The stack still resets on
   every deploy.
 
-The remaining work is operational confidence, audit and measurement, and the
-mainnet decision. It is not a continuation of the protocol build.
+Both defects the 2026-12-03 audit found -- C-01, a fee no validator charged
+against a covered balance, and H-02, a take that locks no ETH and never expired
+-- closed in 0.56.0. The remaining work is operational confidence, audit and
+measurement, and the mainnet decision. It is not a continuation of the protocol
+build.
 
 ### 1.1 Delivered since this page was written
 
@@ -78,6 +81,7 @@ still open.
 | Commit-reveal swaps and multi-publisher seed lists | 0.48.0 | `chain/dex.py: swap_commitment`, `chain/tx.py: _validate_swap_commit`, `chain/state.py: SwapCommitment`, `wallet/service.py: build_swap_commit`, `sccp dex swap --private`, `node/discovery.py: SeedList.publisher`, `docs/operations/PEER_DISCOVERY.md` |
 | Pinned drand quicknet verifier | 0.49.0 | `protocol/drand.py` pins the chain hash and the 96-byte G2 public key and is injected by `sccp verify proof`; four real quicknet rounds are pinned in `tests/unit/test_drand.py` |
 | drand as a network parameter | 0.50.0 | `config.py: drand_chain` (mainnet and testnet `quicknet`, devnet off) plus the chain's `period_seconds` and `genesis_time`, `chain/block.py: _check_drand` enforces it in both directions and the opening block carries `drand_round`/`drand_signature`, `node/drand.py` verifies before caching, `GET /v1/drand/{round}` proxies a verified round, `sccp node run --drand-url`; `tests/unit/test_drand_consensus.py`, `tests/unit/test_node_drand.py` |
+| Audit C-01 and H-02 | 0.56.0 | `chain/tx.py: CLOSES_HTLC`, the fee-coverage check in `validate_transaction` and its repeat in `apply_transaction`; `config.py: balance_invariant_height`, `chain/state.py: repair_negative_balances`, applied by `chain/block.py` at that height; `chain/storage.py: _cached_state`; `bridge/orders.py: retire_swaps`, `MAX_TAKES_PER_TAKER`, take expiry and the book's own lock; `node/service.py: _verify_take_lock`, `_retire_settled_takes`; the remaining audit findings and why they are open are in `docs/audits/DEEPSEEK_AUDIT_12_3_26.md` Appendix B |
 
 ---
 
@@ -109,10 +113,23 @@ section 1.1. One in-memory limit is left:
 
 ### 2.3 Priority 1 — harden the system
 
-The 0.46.0 hardening rows this table carried -- DEX clearing, engine pins, the
+The 0.46.0 hardening rows this section carried -- DEX clearing, engine pins, the
 storage lifecycle, peer hardening, provenance and relay resilience -- are
-recorded in section 1.1. What is left needs work outside this tree: an external
-audit and the measurement a long testnet run provides.
+recorded in section 1.1. The findings of the 2026-12-03 audit
+([`DEEPSEEK_AUDIT_12_3_26.md`](../audits/DEEPSEEK_AUDIT_12_3_26.md)) mostly
+closed in 0.56.0: both of its top findings are fixed, each with a test that pins
+the new behaviour, and Appendix B of that report maps every finding to its change
+and its test. Three are still open, and none of them is a reason to delay a public
+testnet -- two are scheduled consensus upgrades and one is a wallet-side refusal:
+
+| Work | Why it matters | Done when |
+| --- | --- | --- |
+| **Close L-03: bound a liquidity deposit** | `add_liquidity` names two amounts and no minimum, so a deposit mined after the pool's ratio moved is a donation to the other LPs. The swap path has `min_amount_out`; this one has nothing. | `min_shares` is in `ALLOWED[TxType.ADD_LIQUIDITY]` and checked by `_validate_add_liquidity` (refused as slippage, with the reason added to the stable vocabulary in `PROTOCOL.md` section 10), the wallet fills it with a tolerance, and a test deposits against a moved pool and sees the deposit refused. |
+| **Close L-04: retire a settled HTLC record** | A closed lock stays in the state trie forever, so the trie grows with every swap and a lock may name any future height. | A closed record is prunable after a retained window, gated on a height like C-01's repair, with the proof story for a pruned lock written down in `PROTOCOL.md`. |
+| **Close I-07: refuse a lock that names its own sender as beneficiary** | Such a lock strands its own amount: nobody but the depositor can claim it. | The CLI and the browser wallet both refuse to build it, and `sccp bridge` says why. |
+
+What is left after those three needs work outside this tree: an external audit
+and the measurement a long testnet run provides.
 
 | Work | Why it matters | Done when |
 | --- | --- | --- |

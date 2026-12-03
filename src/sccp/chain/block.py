@@ -992,6 +992,13 @@ def apply_block_body(
     # revealable at ``h`` and every node prunes the same keys from the same
     # height (PROTOCOL.md section 10.8).
     work.expire_swap_commits(header.height)
+    # A chain that ran before the fee-coverage rule can carry an account whose
+    # balance went negative, which no snapshot can represent. The upgrade height
+    # is where every node forgets those debts instead of refusing to replay, and
+    # doing it before the block's transactions means the block's own state root
+    # already covers the repair (audit C-01, decision D3).
+    if params.balance_invariant_active(header.height):
+        work.repair_negative_balances()
     fees = 0
     # The clearing auction is fixed before any transaction is applied, from the
     # state the block starts from: every swap for a pool in this block is filled

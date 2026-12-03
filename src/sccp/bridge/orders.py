@@ -16,6 +16,8 @@ a browser clock for admission.
 from __future__ import annotations
 
 import re
+import threading
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Final, Literal
@@ -42,6 +44,16 @@ TX_HASH = re.compile(r"^0x[0-9a-fA-F]{64}$")
 MAX_ORDERS: Final = 1_000
 MAX_ORDERS_PER_MAKER: Final = 10
 MAX_TAKES: Final = 100
+MAX_TAKES_PER_TAKER: Final = 3
+"""How many pending takes one taker may hold across the whole book.
+
+A take is a free signature that blocks its order: while it sits here the maker
+cannot withdraw, and no one else may fill. That is the one lever a taker has over
+a maker who never asked for anything, so it is capped rather than left to the
+global ``MAX_TAKES``. Three is enough to work several orders at once -- a taker
+typically has one ETH lock out at a time -- and small enough that the grief costs
+the attacker its own three slots before the maker has to do anything.
+"""
 MAX_ETH_TIMELOCK: Final = 7 * 24 * 60 * 60
 """Longest ETH leg a take may name, in seconds (seven days).
 
@@ -396,20 +408,49 @@ def verify_cancel(cancel: Cancel, params: NetworkParams) -> str:
 
 @dataclass(slots=True)
 class OrderBook:
-    """One node's in-memory order book and take announcements."""
+    """One node's in-memory order book and take announcements.
+
+    The book is shared mutable state: FastAPI runs sync routes on worker threads,
+    and :meth:`sccp.node.service.NodeService.submit_take` awaits an Ethereum RPC
+    round trip between reading the order and recording the take. Every public
+    method therefore takes ``_lock``, so a check-then-insert is never interleaved
+    -- two takes on one order would otherwise both see it untaken and both be
+    admitted, which spends the maker's ZQWX twice. The lock is re-entrant because
+    these methods call each other.
+
+    It guards this node's copy only. The book is off-consensus and every node has
+    its own, so it is a convenience, never an authority: a maker's ZQWX is
+    protected by the HTLC on chain, not by admission here.
+    """
 
     orders: dict[str, Order] = field(default_factory=dict)
     takes: dict[str, Take] = field(default_factory=dict)
     """``take_id -> Take``; each take names its order, and an order takes one."""
+    _lock: threading.RLock = field(default_factory=threading.RLock, repr=False, compare=False)
 
     def _prune(self, now: int) -> None:
-        """Drop expired orders, but keep a taken order until its swap finishes.
+        """Drop lapsed takes and expired orders. The caller holds the lock.
 
-        A take can be in flight when the order's advertising window ends. Deleting
-        it then would make the maker's own order disappear mid-swap, so an order
-        with a take stays readable; a fresh taker is still rejected because the
-        take check runs before admission.
+        A take lapses with its ETH leg: ``eth_timelock`` is a wall-clock second
+        on the other chain, so once it passes the taker can refund that ETH and
+        there is nothing left to settle. Keeping the record would pin the order
+        -- :meth:`withdraw` reports ``TAKEN`` and :meth:`take` reports "already
+        has a taker" -- so one signature would grief a maker for up to the
+        week-long ``MAX_ETH_TIMELOCK``. Expiring it here lets the maker's next
+        cancel, and the next taker's attempt, succeed as soon as the lock lapses.
+
+        That is safe because the SCCP leg always expires ``sccp_margin`` blocks
+        before the ETH leg, so by the ETH expiry the ZQWX side can no longer be
+        claimed either: the swap is over, not merely stuck.
+
+        An order past its advertising window is kept while it still has a live
+        take. Deleting it then would make the maker's own order disappear
+        mid-swap, and a fresh taker is rejected anyway because :meth:`take`
+        checks for a take before admission.
         """
+        for digest, take in list(self.takes.items()):
+            if take.eth_timelock <= now:
+                del self.takes[digest]
         for digest, order in list(self.orders.items()):
             if order.expiry > now:
                 continue
@@ -417,28 +458,62 @@ class OrderBook:
                 continue
             del self.orders[digest]
 
+    def retire_swaps(self, *, claimed: Iterable[str] = (), refunded: Iterable[str] = ()) -> int:
+        """Forget takes whose hash lock closed on chain; return how many.
+
+        A take is the record that blocks its order, and by default it lives until
+        the ETH leg lapses. That is the wrong lifetime once the SCCP side has
+        settled: the swap is over, so the maker should be able to re-post or
+        withdraw immediately instead of waiting out a week. The node calls this
+        with the hash locks a block closed, ``claimed`` for a fill and
+        ``refunded`` for a window that passed unused.
+
+        A claimed order is dropped with its take, because its ZQWX has been sold
+        and a second taker must not find it listed. A refunded one keeps the
+        order: the maker got the ZQWX back and the terms are still theirs to
+        honour, so only the take that blocked it goes.
+        """
+        filled = set(claimed)
+        closed = filled | set(refunded)
+        if not closed:
+            return 0
+        retired = 0
+        with self._lock:
+            for digest, take in list(self.takes.items()):
+                if take.hashlock not in closed:
+                    continue
+                del self.takes[digest]
+                retired += 1
+                if take.hashlock in filled:
+                    self.orders.pop(take.order_id, None)
+        return retired
+
     def add(self, order: Order, params: NetworkParams, now: int) -> str:
         """Admit a signed order, returning its id."""
         digest = verify_order(order, params, now)
-        self._prune(now)
-        if digest in self.orders:
+        with self._lock:
+            self._prune(now)
+            if digest in self.orders:
+                return digest
+            if len(self.orders) >= MAX_ORDERS:
+                raise OrderError("the order book is full")
+            mine = sum(
+                1
+                for candidate in self.orders.values()
+                if candidate.maker_sccp == order.maker_sccp and candidate.expiry > now
+            )
+            if mine >= MAX_ORDERS_PER_MAKER:
+                raise OrderError(
+                    f"{order.maker_sccp} already has {MAX_ORDERS_PER_MAKER} open orders"
+                )
+            self.orders[digest] = order
             return digest
-        if len(self.orders) >= MAX_ORDERS:
-            raise OrderError("the order book is full")
-        mine = sum(
-            1
-            for candidate in self.orders.values()
-            if candidate.maker_sccp == order.maker_sccp and candidate.expiry > now
-        )
-        if mine >= MAX_ORDERS_PER_MAKER:
-            raise OrderError(f"{order.maker_sccp} already has {MAX_ORDERS_PER_MAKER} open orders")
-        self.orders[digest] = order
-        return digest
 
     def get(self, digest: str, now: int) -> Order | None:
         """One order by id, or ``None`` after expiry."""
-        self._prune(now)
-        return self.orders.get(digest)
+        with self._lock:
+            self._prune(now)
+            return self.orders.get(digest)
 
     def list(
         self,
@@ -449,14 +524,15 @@ class OrderBook:
         want_asset: str | None = None,
     ) -> tuple[tuple[str, Order], ...]:
         """Open orders, best-priced ZQWX first and then oldest first."""
-        self._prune(now)
-        rows = [
-            (digest, order)
-            for digest, order in self.orders.items()
-            if (maker_sccp is None or order.maker_sccp == maker_sccp)
-            and (give_asset is None or order.give_asset == give_asset)
-            and (want_asset is None or order.want_asset == want_asset)
-        ]
+        with self._lock:
+            self._prune(now)
+            rows = [
+                (digest, order)
+                for digest, order in self.orders.items()
+                if (maker_sccp is None or order.maker_sccp == maker_sccp)
+                and (give_asset is None or order.give_asset == give_asset)
+                and (want_asset is None or order.want_asset == want_asset)
+            ]
         rows.sort(
             key=lambda row: (
                 int(row[1].want_amount) / row[1].give_amount,
@@ -468,10 +544,11 @@ class OrderBook:
 
     def take_for(self, digest: str) -> Take | None:
         """The single take attached to an order, if any."""
-        for take in self.takes.values():
-            if take.order_id == digest:
-                return take
-        return None
+        with self._lock:
+            for take in self.takes.values():
+                if take.order_id == digest:
+                    return take
+            return None
 
     def withdraw(self, cancel: Cancel, params: NetworkParams, now: int) -> WithdrawOutcome:
         """Apply a maker's signed cancel and report what it did to this book.
@@ -480,41 +557,49 @@ class OrderBook:
         take is a public promise that the taker has already locked ETH against
         the order, so dropping the order then would strand that capital with
         nothing pointing at it -- the maker would be paid in ETH and could walk
-        away from the ZQWX leg. A taken order therefore leaves the book exactly
-        two ways, its claim or its timelock refund, and it stays readable until
-        one of them happens.
+        away from the ZQWX leg. A taken order therefore leaves the book when its
+        take does: the SCCP leg closing retires the take
+        (:meth:`retire_swaps`), and the ETH leg lapsing expires it
+        (:meth:`_prune`). Either way the maker's next cancel succeeds.
 
         A cancel for an order this node does not hold is not an error: a node may
         never have seen the order, or may have pruned it, and relaying must stay
         safe.
         """
         verify_cancel(cancel, params)
-        self._prune(now)
-        order = self.orders.get(cancel.order_id)
-        if order is None:
-            return WithdrawOutcome.UNKNOWN
-        if order.maker_sccp != cancel.maker_sccp:
-            raise OrderError("a cancel must be signed by the order's maker")
-        if self.take_for(cancel.order_id) is not None:
-            return WithdrawOutcome.TAKEN
-        del self.orders[cancel.order_id]
-        return WithdrawOutcome.REMOVED
+        with self._lock:
+            self._prune(now)
+            order = self.orders.get(cancel.order_id)
+            if order is None:
+                return WithdrawOutcome.UNKNOWN
+            if order.maker_sccp != cancel.maker_sccp:
+                raise OrderError("a cancel must be signed by the order's maker")
+            if self.take_for(cancel.order_id) is not None:
+                return WithdrawOutcome.TAKEN
+            del self.orders[cancel.order_id]
+            return WithdrawOutcome.REMOVED
 
     def take(self, take: Take, params: NetworkParams, now: int) -> str:
         """Admit a signed take after checking it against the live order."""
         digest = verify_take(take, params, now)
-        self._prune(now)
-        order = self.orders.get(take.order_id)
-        if order is None:
-            raise OrderError(f"unknown or expired order {take.order_id}")
-        if self.take_for(take.order_id) is not None:
-            raise OrderError("that order already has a taker")
-        if take.sccp_timelock_height < order.min_sccp_timelock:
-            raise OrderError(
-                f"the SCCP timelock {take.sccp_timelock_height} is below the order's "
-                f"minimum {order.min_sccp_timelock}"
-            )
-        if len(self.takes) >= MAX_TAKES:
-            raise OrderError("too many takes are pending")
-        self.takes[digest] = take
-        return digest
+        with self._lock:
+            self._prune(now)
+            order = self.orders.get(take.order_id)
+            if order is None:
+                raise OrderError(f"unknown or expired order {take.order_id}")
+            if self.take_for(take.order_id) is not None:
+                raise OrderError("that order already has a taker")
+            if take.sccp_timelock_height < order.min_sccp_timelock:
+                raise OrderError(
+                    f"the SCCP timelock {take.sccp_timelock_height} is below the order's "
+                    f"minimum {order.min_sccp_timelock}"
+                )
+            if len(self.takes) >= MAX_TAKES:
+                raise OrderError("too many takes are pending")
+            mine = sum(1 for held in self.takes.values() if held.taker_sccp == take.taker_sccp)
+            if mine >= MAX_TAKES_PER_TAKER:
+                raise OrderError(
+                    f"{take.taker_sccp} already holds {MAX_TAKES_PER_TAKER} pending takes"
+                )
+            self.takes[digest] = take
+            return digest

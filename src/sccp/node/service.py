@@ -27,6 +27,7 @@ from urllib.parse import urlsplit, urlunsplit
 import httpx
 
 from sccp.bridge.config import EthEnvironment, bridge_environment
+from sccp.bridge.eth import EthBridgeError, verify_lock_receipt
 from sccp.bridge.orders import (
     Cancel,
     Order,
@@ -35,6 +36,7 @@ from sccp.bridge.orders import (
     Take,
     WithdrawOutcome,
     take_id,
+    verify_take,
 )
 from sccp.chain.block import block_hash, body_merkle_path, body_root, checkpoint_hash
 from sccp.chain.chain import Chain, StoredBlock
@@ -46,9 +48,16 @@ from sccp.chain.finality import (
 )
 from sccp.chain.genesis import load_genesis
 from sccp.chain.mempool import Mempool
-from sccp.chain.state import ZERO_HASH, HtlcRecord, ProofRecord, State, TokenRecord
+from sccp.chain.state import (
+    ZERO_HASH,
+    HtlcRecord,
+    HtlcStatus,
+    ProofRecord,
+    State,
+    TokenRecord,
+)
 from sccp.chain.storage import Storage, restore_chain
-from sccp.chain.tx import txid
+from sccp.chain.tx import CLOSES_HTLC, txid
 from sccp.chess.openings import OpeningBook
 from sccp.config import NetworkParams, get_network
 from sccp.crypto.address import validate_address
@@ -914,15 +923,20 @@ class NodeService:
     def submit_take(self, digest: str, take: Take) -> TakeAccepted:
         """Attach a signed take to an open order.
 
-        The node also applies the wall-clock safety rule: the SCCP leg must
+        Three things happen before the take is recorded, in this order. First its
+        own signature and fields, so a junk take is refused before this node
+        touches the network. Then the wall-clock safety rule: the SCCP leg must
         expire before the ETH leg with the environment's margin. The maker checks
-        this again before locking ZQWX, but rejecting an obviously unsafe take at
+        that again before locking ZQWX, but rejecting an obviously unsafe take at
         admission keeps a malicious taker from filling the book with traps.
+        Then, if this node has an Ethereum endpoint configured, the ETH leg
+        itself -- see :meth:`_verify_take_lock`.
         """
         if take.order_id != digest:
             raise ProtocolError(f"take names order {take.order_id!r}, not the route's {digest!r}")
         assert self.bridge is not None  # set in __post_init__
         now = self.clock()
+        verify_take(take, self.params, now)
         blocks_until_eth = max(0, (take.eth_timelock - now) // self.params.target_block_seconds)
         if take.sccp_timelock_height <= self.height:
             raise ProtocolError(
@@ -934,8 +948,55 @@ class NodeService:
                 f"SCCP timelock {take.sccp_timelock_height} is not before the ETH timelock; "
                 f"the safe maximum is {safe_max}"
             )
+        self._verify_take_lock(take, now)
         admitted = self.orders.take(take, self.params, now)
         return TakeAccepted(network=self.params.network_id, take_id=admitted)
+
+    def _verify_take_lock(self, take: Take, now: int) -> None:
+        """Check a take's Ethereum leg when this node can reach an endpoint.
+
+        A take is otherwise only a signature: ``eth_tx_hash`` is the taker's
+        claim to have locked ``order.want_amount`` wei under ``hashlock``, and
+        nothing in the take proves it. A maker that locks ZQWX against a hashlock
+        nobody funded has given the ZQWX away, so a node that *can* ask Ethereum
+        does: the receipt must be deep enough, from ``taker_eth`` to the contract,
+        and the lock it names must read back with the maker as beneficiary and
+        the take's terms. The maker's wallet repeats this before locking; this is
+        the earlier refusal, so the book does not carry unfunded takes at all.
+
+        With no ``SCCP_ETH_RPC_URL`` (or no contract) this returns without a
+        check. Consensus must not depend on a third-party RPC, and a node that
+        cannot see Ethereum must still relay what it cannot disprove -- but it is
+        then the maker's job to verify, which the wallet and CLI both do.
+
+        Fail-closed by design: a configured endpoint that is unreachable, behind
+        or answers something unexpected refuses the take rather than admitting
+        it. A taker who is early can ask again.
+        """
+        assert self.bridge is not None  # set in __post_init__
+        rpc_url = self.bridge.rpc_url
+        contract = self.bridge.contract
+        if rpc_url is None or contract is None:
+            return
+        order = self.orders.get(take.order_id, now)
+        if order is None:
+            # Not this method's error to report: ``OrderBook.take`` rejects an
+            # unknown order with the message a caller expects.
+            return
+        try:
+            verify_lock_receipt(
+                rpc_url,
+                contract,
+                take.eth_tx_hash,
+                confirmations=self.bridge.confirmations,
+                depositor=take.taker_eth,
+                beneficiary=order.maker_eth,
+                hashlock=take.hashlock,
+                timelock=take.eth_timelock,
+                amount=int(order.want_amount),
+            )
+        except EthBridgeError as exc:
+            raise OrderError(f"the take's Ethereum lock does not check out: {exc}") from exc
 
     def cancel_order(self, digest: str, cancel: Cancel) -> OrderCancelled:
         """Apply a maker's signed withdrawal to this node's book.
@@ -1877,6 +1938,34 @@ class NodeService:
         with self.write_lock:
             return self._ingest_block(block, now=now)
 
+    def _retire_settled_takes(self, block: Block) -> None:
+        """Forget takes whose SCCP leg this block claimed or refunded.
+
+        The book expires a take with its ETH leg, which is the right backstop but
+        the wrong lifetime once the swap has settled: a maker whose ZQWX was
+        claimed (or whose lock expired unused) would otherwise wait up to a week
+        to withdraw or re-post. Consensus is authoritative, so the record's status
+        after the block is what decides -- a claim and a refund are told apart
+        here, because a filled order must leave the book while a refunded one may
+        stay.
+
+        A reorg does not resurrect a retired take. The book is off-consensus and
+        the maker can re-post; the ETH leg's own expiry is still the outer bound.
+        """
+        claimed: set[str] = set()
+        refunded: set[str] = set()
+        for transaction in block.transactions:
+            if transaction.type not in CLOSES_HTLC:
+                continue
+            record = self.chain.state.htlcs.get(str(transaction.payload.get("htlc_id")))
+            if record is None:
+                continue
+            # The book keys a take by the hash lock the taker named, because that
+            # is the only part of the lock the two chains share.
+            target = claimed if record.status is HtlcStatus.CLAIMED else refunded
+            target.add(record.hashlock)
+        self.orders.retire_swaps(claimed=claimed, refunded=refunded)
+
     def _ingest_block(self, block: Block, *, now: int | None = None) -> BlockIngest:
         if block.header.network != self.params.network_id:
             raise ProtocolError(
@@ -1919,6 +2008,7 @@ class NodeService:
             self.mempool.remove_proof(proof.proof_id)
         self.mempool.prune(self.height)
         self._prune_finality()
+        self._retire_settled_takes(block)
         self._persist(stored)
         return BlockIngest(
             hash=digest,

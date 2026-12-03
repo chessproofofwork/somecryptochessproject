@@ -67,9 +67,11 @@ def register(app: FastAPI, service: NodeService) -> None:
     def submit_order(order: Order, http_request: Request) -> OrderAccepted:
         """Admit a signed order to the off-consensus book.
 
-        The order carries its maker's signature over the canonical body; the
-        node re-verifies it, checks the maker can cover the give side and returns
-        the stored order id. Nothing here touches the chain.
+        The order carries its maker's signature over the canonical body, and the
+        node re-verifies it with the network, both addresses, the amounts and the
+        expiry before returning the stored order id. Nothing here touches the
+        chain, so nothing here can check a balance: the give side is committed on
+        the SCCP leg, where the maker's lock is what actually funds it.
         """
         service.guard.take(client_identity(http_request), now=service.clock())
         return service.submit_order(order)
@@ -79,9 +81,17 @@ def register(app: FastAPI, service: NodeService) -> None:
         """Admit a signed take against the order named by the route.
 
         The take must name the same order id as the route and be signed by the
-        taker. The node rejects a missing order with ``404`` and a mismatched or
-        unfunded take as a validation error; a take whose ETH leg is more than a
-        week away is refused, because the SCCP leg is derived from it.
+        taker, and it is refused when it is late, when the taker already holds
+        ``MAX_TAKES_PER_TAKER`` live takes, or when the SCCP leg it derives would
+        not expire before the ETH leg with the bridge's margin -- a take whose ETH
+        leg is more than a week away is out of bounds by construction.
+
+        A take's ``eth_tx_hash`` is otherwise only the taker's word, so a node
+        with ``SCCP_ETH_RPC_URL`` and ``SCCP_ETH_HTLC_CONTRACT`` set reads the
+        lock back and refuses a leg that is not the maker's funded terms, deep
+        enough, from the taker's address. A node without an endpoint relays it
+        unverified rather than pretending; the maker's wallet repeats the check
+        before it locks any ZQWX.
         """
         service.guard.take(client_identity(http_request), now=service.clock())
         return service.submit_take(order_id, take)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -77,7 +78,16 @@ def test_restore_replays_the_chain_and_keeps_the_state(stored: tuple[Chain, Stor
     assert restored.state.minted == chain.state.minted
 
 
-def test_a_tampered_snapshot_is_refused(stored: tuple[Chain, Storage], tmp_path: Path) -> None:
+def test_a_tampered_snapshot_is_ignored(
+    stored: tuple[Chain, Storage], tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A snapshot is a cache, so a bad one is dropped and replay decides state.
+
+    Refusing to start would turn a disposable file into a second source of truth:
+    an operator who loses or corrupts it could not boot a node whose blocks are
+    all still intact. Every header's ``state_root`` is re-checked during replay,
+    which is what actually protects the chain.
+    """
     chain, storage = stored
     path = tmp_path / "chain.db"
     storage.close()
@@ -98,10 +108,60 @@ def test_a_tampered_snapshot_is_refused(stored: tuple[Chain, Storage], tmp_path:
         connection.close()
     reopened = Storage(path)
     try:
-        with pytest.raises(StorageError, match="disagrees with the replayed state"):
-            restore_chain(DEVNET, chain.genesis_block, chain.genesis_state, reopened)
+        with caplog.at_level(logging.WARNING, logger="sccp.chain.storage"):
+            restored = restore_chain(DEVNET, chain.genesis_block, chain.genesis_state, reopened)
     finally:
         reopened.close()
+    assert restored.state.state_root() == chain.state.state_root()
+    assert restored.height == chain.height
+    assert "disagrees with the replayed state" in caplog.text
+    assert "ignoring a state snapshot" in caplog.text
+
+
+def test_a_snapshot_holding_a_debt_is_dropped_and_the_blocks_still_load(
+    stored: tuple[Chain, Storage], tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The snapshot audit C-01 could write must not be fatal a second time (C-01).
+
+    A build that debited an uncovered fee left a negative balance in the ledger,
+    and ``Account`` refuses to load one -- so the node that wrote the snapshot
+    could not read it back and could not start. The blocks it wrote are still
+    fine, and replay re-derives the same state from them, so the snapshot is a
+    cache miss: log it and replay. This is the case the height-gated
+    ``repair_negative_balances`` upgrade then fixes on chain, rather than a clamp
+    here that would let two nodes derive two roots from one history.
+    """
+    chain, storage = stored
+    path = tmp_path / "chain.db"
+    storage.close()
+    connection = sqlite3.connect(path)
+    try:
+        row = connection.execute("SELECT height, state_json FROM snapshots LIMIT 1").fetchone()
+        assert row is not None
+        height, payload = row
+        document = json.loads(payload)
+        debtor = next(iter(document["accounts"].values()))
+        debtor["balance"] = -DEVNET.min_fee
+        connection.execute(
+            "UPDATE snapshots SET state_json = ? WHERE height = ?",
+            (json.dumps(document), height),
+        )
+        connection.commit()
+    finally:
+        connection.close()
+    reopened = Storage(path)
+    try:
+        # ``latest_snapshot`` is what the node asks for, and it says the row is
+        # unusable rather than handing back a state nothing can construct.
+        with pytest.raises(StorageError, match="is corrupt"):
+            reopened.latest_snapshot(DEVNET)
+        with caplog.at_level(logging.WARNING, logger="sccp.chain.storage"):
+            restored = restore_chain(DEVNET, chain.genesis_block, chain.genesis_state, reopened)
+    finally:
+        reopened.close()
+    assert restored.state.state_root() == chain.state.state_root()
+    assert restored.height == chain.height
+    assert "ignoring an unusable state snapshot" in caplog.text
 
 
 def test_a_disagreeing_tip_is_refused(stored: tuple[Chain, Storage], tmp_path: Path) -> None:

@@ -544,3 +544,45 @@ def test_connect_rejects_a_duplicated_transaction(
     doubled = block.model_copy(update={"transactions": (*block.transactions, tx)})
     doubled = _header(doubled, merkle_root=merkle_root_of(doubled))
     assert _reason(chain, doubled) is BlockFailure.DUPLICATE
+
+
+def test_the_fee_upgrade_forgets_a_debt_at_the_height_it_names(
+    mine_block: Any, protocol_accounts: Any, protocol_book: Any
+) -> None:
+    """The repair is a scheduled upgrade, not a load-time fixup (audit C-01).
+
+    A chain that ran the old fee rule can hold an account whose balance went
+    negative. Every node has to forget that debt at the *same* block, or the
+    roots they derive diverge, so the repair lives in block application and is
+    gated on the height the upgrade names. The chain here is devnet's genesis
+    with that height set to 3, the last block of the bootstrap window.
+    """
+    from sccp.chain.chain import Chain
+
+    params = DEVNET.model_copy(update={"balance_invariant_height": 3})
+    genesis_block, genesis_state = load_genesis(GENESIS_DIR / "devnet.json", params)
+    chain = Chain(
+        params=params,
+        genesis_block=genesis_block,
+        genesis_state=genesis_state,
+        book=protocol_book,
+    )
+    debtor = sorted(chain.state.accounts)[0]
+    chain.state.ensure(debtor).balance = -DEVNET.min_fee
+    chain.state.mark_dirty(debtor)
+    miner = protocol_accounts["carol"].keypair
+
+    for height in (1, 2):
+        below = mine_block(chain, miner)
+        assert below.header.height == height
+        # Below the upgrade height the debt is history: it replays unchanged, and
+        # the block's own commitment covers it.
+        assert chain.state.account(debtor).balance == -DEVNET.min_fee
+        assert below.header.state_root == chain.state.state_root()
+
+    repaired = mine_block(chain, miner)
+    assert repaired.header.height == 3
+    assert chain.state.account(debtor).balance == 0
+    # The repair happens before the block's transactions, so the block commits
+    # the repaired root rather than one that still carries the debt.
+    assert repaired.header.state_root == chain.state.state_root()

@@ -211,6 +211,37 @@ def test_snapshot_round_trip_preserves_the_ledger() -> None:
     assert restored.account(ALICE).immature == 7
 
 
+def test_a_debt_is_repaired_to_zero_and_then_round_trips() -> None:
+    """A negative balance is a debt the ledger cannot even write down (audit C-01).
+
+    The old applier subtracted a fee the sender did not have, which left
+    ``balance`` negative in a live ``State`` while ``Account`` refuses to
+    construct such a value -- so the node could not load its own snapshot after
+    a restart. ``repair_negative_balances`` is the scheduled half of that fix:
+    it clamps the debt to zero at the network's upgrade height, which makes the
+    ledger representable again.
+    """
+    state = _state()
+    state.ensure(ALICE).balance = 5
+    state.ensure(BOB).balance = -DEVNET.min_fee
+    with pytest.raises(StateError):  # the ledger cannot write the debt down
+        Account(balance=state.account(BOB).balance)
+
+    assert state.repair_negative_balances() == 1
+    assert state.account(BOB).balance == 0
+    assert state.account(ALICE).balance == 5
+    assert state.state_root() == _cold_root(state)
+
+    # The repaired ledger survives the round trip that used to fail.
+    restored = State.from_snapshot(DEVNET, state.snapshot())
+    assert restored.state_root() == state.state_root()
+    assert restored.account(BOB).balance == 0
+
+    # Idempotent, so every later block calls it without changing a root.
+    assert state.repair_negative_balances() == 0
+    assert state.state_root() == restored.state_root()
+
+
 def test_the_burn_counter_is_not_a_state_root_leaf() -> None:
     """The reduced balances commit the burn; the display counter must not fork the chain."""
     state = _state()

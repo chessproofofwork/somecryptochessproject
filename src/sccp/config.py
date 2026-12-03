@@ -544,6 +544,21 @@ class NetworkParams(BaseModel):
     snapshot_interval: int = Field(default=100, ge=1)
     reorg_depth: int = Field(default=10, ge=1)
 
+    # Coordinated upgrades. A rule that changes what a block may contain has to
+    # name the height it starts at: blocks below it were built and validated
+    # under the old rule, and a node that applied the new one to them would
+    # derive a different state root and reject its own history.
+    balance_invariant_height: int | None = Field(default=None, ge=1)
+    """First height at which a fee must be covered by the sender's balance.
+
+    ``None`` means every block, which is what a chain launched by this tree
+    gets: the rule is part of the protocol, not a flag. A running chain sets
+    this to the height of its coordinated upgrade instead, so its history
+    replays exactly as it was validated (see
+    :meth:`sccp.chain.state.State.repair_negative_balances` for the other half
+    of that upgrade).
+    """
+
     @property
     def drand_required(self) -> bool:
         """Whether every epoch beacon on this network must carry a drand signature.
@@ -559,6 +574,15 @@ class NetworkParams(BaseModel):
         if self.max_supply is None:
             return None
         return self.max_supply * UNITS_PER_COIN
+
+    def balance_invariant_active(self, height: int) -> bool:
+        """Whether a fee must be covered by the sender's balance at ``height``.
+
+        The one predicate the validator, the applier and the state repair all
+        read, so a coordinated upgrade cannot half-apply: a block either has the
+        rule or it does not, and every node answers the same way.
+        """
+        return self.balance_invariant_height is None or height >= self.balance_invariant_height
 
     def variant(self, name: str) -> VariantParams:
         """Resolve a variant by name, or raise :class:`ConfigError`."""

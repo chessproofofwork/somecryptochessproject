@@ -344,6 +344,93 @@ def receipt(url: str, tx_hash: str) -> Mapping[str, object] | None:
     return result
 
 
+def _confirmed_receipt(
+    url: str,
+    tx_hash: str,
+    confirmations: int,
+    *,
+    contract: str | None = None,
+    sender: str | None = None,
+) -> Mapping[str, object] | None:
+    """One poll: the receipt once it has ``confirmations`` blocks, else ``None``.
+
+    Everything the endpoint can lie about is checked as soon as a receipt
+    appears rather than once it is deep enough: a transaction that reverted or
+    was sent by another account is still wrong later, and a caller waiting for
+    depth should hear about it now.
+    """
+    found = receipt(url, tx_hash)
+    if found is None:
+        return None
+    wanted_hash = tx_hash.lower()
+    if not wanted_hash.startswith("0x"):
+        wanted_hash = f"0x{wanted_hash}"
+    mined = _hex_int(found.get("blockNumber"), "receipt blockNumber")
+    tip = block_number(url)
+    if mined > tip:
+        raise EthBridgeError(f"the receipt claims block {mined} but the endpoint's tip is {tip}")
+    reported_hash = found.get("transactionHash")
+    if isinstance(reported_hash, str) and reported_hash.lower() != wanted_hash:
+        raise EthBridgeError(f"the receipt is for {reported_hash.lower()}, not {wanted_hash}")
+    if contract is not None:
+        recipient = _receipt_address(found, "to")
+        if recipient != contract.lower():
+            raise EthBridgeError(f"the receipt was sent to {recipient}, not {contract.lower()}")
+    if sender is not None:
+        origin = _receipt_address(found, "from")
+        if origin != sender.lower():
+            raise EthBridgeError(f"the receipt came from {origin}, not {sender.lower()}")
+    if _hex_int(found.get("status"), "receipt status") != 1:
+        raise EthBridgeError("the Ethereum transaction reverted")
+    if tip - mined + 1 < confirmations:
+        return None
+    return found
+
+
+def verify_lock_receipt(
+    url: str,
+    contract: str,
+    tx_hash: str,
+    *,
+    confirmations: int,
+    depositor: str,
+    beneficiary: str,
+    hashlock: str,
+    timelock: int,
+    amount: int,
+) -> EthLock:
+    """Check that ``tx_hash`` mined the lock a take claims it did, without waiting.
+
+    A node admitting a take has to answer now, so this is
+    :func:`wait_for_receipt` without the polling: the receipt must already hold
+    ``confirmations`` blocks, must come from ``depositor`` to ``contract``, must
+    emit the contract's ``Locked`` event, and the lock that event names must read
+    back from ``getLock`` with exactly the depositor, beneficiary, hashlock,
+    timelock and amount the take named.
+
+    Without this a take is only a signature -- it need not be backed by any ETH
+    at all -- and the maker would lock ZQWX against nothing and lose it.
+    """
+    if confirmations < 1:
+        raise EthBridgeError("confirmations must be positive")
+    found = _confirmed_receipt(url, tx_hash, confirmations, contract=contract, sender=depositor)
+    if found is None:
+        raise EthBridgeError(
+            f"the Ethereum lock {tx_hash.lower()} is not yet {confirmations} confirmations deep"
+        )
+    lock_id = lock_id_from_receipt(found, contract)
+    return verify_lock(
+        url,
+        contract,
+        lock_id,
+        depositor=depositor,
+        beneficiary=beneficiary,
+        hashlock=hashlock,
+        timelock=timelock,
+        amount=amount,
+    )
+
+
 def wait_for_receipt(
     url: str,
     tx_hash: str,
@@ -364,38 +451,11 @@ def wait_for_receipt(
     """
     if confirmations < 1:
         raise EthBridgeError("confirmations must be positive")
-    wanted_hash = tx_hash.lower()
-    if not wanted_hash.startswith("0x"):
-        wanted_hash = f"0x{wanted_hash}"
     deadline = time.monotonic() + timeout_seconds
     while True:
-        found = receipt(url, tx_hash)
+        found = _confirmed_receipt(url, tx_hash, confirmations, contract=contract, sender=sender)
         if found is not None:
-            mined = _hex_int(found.get("blockNumber"), "receipt blockNumber")
-            tip = block_number(url)
-            if mined > tip:
-                raise EthBridgeError(
-                    f"the receipt claims block {mined} but the endpoint's tip is {tip}"
-                )
-            reported_hash = found.get("transactionHash")
-            if isinstance(reported_hash, str) and reported_hash.lower() != wanted_hash:
-                raise EthBridgeError(
-                    f"the receipt is for {reported_hash.lower()}, not {wanted_hash}"
-                )
-            if contract is not None:
-                recipient = _receipt_address(found, "to")
-                if recipient != contract.lower():
-                    raise EthBridgeError(
-                        f"the receipt was sent to {recipient}, not {contract.lower()}"
-                    )
-            if sender is not None:
-                origin = _receipt_address(found, "from")
-                if origin != sender.lower():
-                    raise EthBridgeError(f"the receipt came from {origin}, not {sender.lower()}")
-            if tip - mined + 1 >= confirmations:
-                if _hex_int(found.get("status"), "receipt status") != 1:
-                    raise EthBridgeError("the Ethereum transaction reverted")
-                return found
+            return found
         if time.monotonic() >= deadline:
             raise EthBridgeError("timed out waiting for Ethereum confirmations")
         sleep(poll_seconds)
@@ -583,5 +643,6 @@ __all__ = [
     "refund_eth",
     "send_transaction",
     "verify_lock",
+    "verify_lock_receipt",
     "wait_for_receipt",
 ]
