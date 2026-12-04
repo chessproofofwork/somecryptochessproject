@@ -141,12 +141,15 @@ from sccp.node.models import (
 from sccp.node.p2p import (
     MAX_FANOUT,
     MAX_SYNC_REQUESTS,
+    BroadcastReport,
     GossipCache,
+    GossipClient,
     GossipEnvelope,
     GossipKind,
     PeerClient,
     PeerRecord,
     PeerTable,
+    broadcast,
     choose_fanout,
     fetch_blocks,
     is_private_host,
@@ -406,9 +409,31 @@ class NodeService:
     storage: Storage | None = None
     clock: Callable[[], int] = unix_now
     transcripts: dict[str, Transcript] = field(default_factory=dict)
+    """Cached transcripts, keyed by ``match_id``. Guarded by :attr:`write_lock`."""
     beacons: dict[int, Beacon] = field(default_factory=dict)
+    """Beacons seeded for epochs this node did not witness (a relay or a test).
+
+    Written by whoever builds the service and only read afterwards, so it needs
+    no lock: there is no writer for a reader to race with (audit D-10).
+    """
     peers: PeerTable = field(default_factory=PeerTable)
     gossip: GossipCache = field(default_factory=GossipCache)
+    relay_client: Callable[[str], GossipClient] | None = None
+    """How the relay reaches one peer's ``POST /v1/gossip``, or ``None`` to not relay.
+
+    The process injects a client factory (``node run`` passes one that dials an
+    operator-named peer over HTTP); a unit test injects a recording one. ``None``
+    is the honest default for an embedded service: a node that was told about no
+    outbound transport must not acquire one, and the fanout plan is still
+    returned to the caller (audit D-03).
+    """
+    relay_enabled: bool = True
+    """Whether an accepted envelope is pushed to its fanout plan.
+
+    Separate from :attr:`relay_client` so an operator can keep the transport
+    configured and turn relaying off (``--no-relay``) without rebuilding the
+    service.
+    """
     guard: RequestGuard = field(default_factory=RequestGuard)
     """Per-client write limits in front of the expensive routes (node policy)."""
     read_guard: RequestGuard = field(default_factory=default_read_guard)
@@ -436,6 +461,8 @@ class NodeService:
     max_sync_requests: int = MAX_SYNC_REQUESTS
     """HTTP requests one pull-sync may spend per peer (paged sync, see p2p)."""
     syncing: bool = False
+    """Whether a pull-sync owns this node. Read unlocked: a bool read is atomic,
+    and the flag only coarsens what ``/v1/status`` reports (audit D-10)."""
     approved_tokens: frozenset[str] | None = None
     """Tickets, token ids or internal variant names this operator approved.
 
@@ -567,6 +594,13 @@ class NodeService:
         the genesis premine plus each block's subsidy. A block's fee total is
         present in its body, so subtract it from the state delta. The walk is
         cached by tip hash; a reorg changes the key and forces a recount.
+
+        The key is read **before** the walk and stored with the result, so a
+        block that lands mid-walk is either counted or not counted under a key
+        it cannot be served from again (:meth:`sccp.chain.chain.Chain._adopt`
+        publishes the branch before the tip). Reading it twice -- once to check
+        the cache, once to store -- let a mid-walk block cache a pre-block total
+        under the post-block tip, permanently (audit D-10).
         """
         tip_hash = self.chain.tip_hash
         cached = self._minted_subsidy_cache
@@ -632,9 +666,17 @@ class NodeService:
     def _finality_attestations_for(
         self, checkpoint: FinalityCheckpoint
     ) -> tuple[FinalityAttestation, ...]:
-        """The collected signatures for ``checkpoint``, in signer order."""
-        entries = self._finality_attestations.get((checkpoint.height, checkpoint.block_hash), {})
-        return tuple(entries[signer] for signer in sorted(entries))
+        """The collected signatures for ``checkpoint``, in signer order.
+
+        Read under the write lock: the dict is filled by ``POST /v1/finality``
+        and cleared by a reorg, both from request threads (audit D-10). The lock
+        is re-entrant, so the callers that already hold it are unaffected.
+        """
+        with self.write_lock:
+            entries = self._finality_attestations.get(
+                (checkpoint.height, checkpoint.block_hash), {}
+            )
+            return tuple(entries[signer] for signer in sorted(entries))
 
     def _finality_set(self, checkpoint: FinalityCheckpoint) -> FinalitySet | None:
         """A valid set for ``checkpoint``, or ``None`` when nothing is collected."""
@@ -1368,12 +1410,18 @@ class NodeService:
         Rebuilding walks every block and is cheap, but the explorer polls this
         route, and a cache keyed by the tip hash cannot go stale: a reorg or a
         new block changes the key, and replaying an unchanged chain is pure.
+
+        The key is read once, before the replay, and stored with the ledger (see
+        :meth:`_minted_subsidy`): reading ``tip_hash`` again after the walk could
+        cache a pre-block ledger under the post-block tip, which the docstring
+        above would then promise cannot happen (audit D-10).
         """
+        tip_hash = self.chain.tip_hash
         cached = self._ratings
-        if cached is not None and cached[0] == self.chain.tip_hash:
+        if cached is not None and cached[0] == tip_hash:
             return cached[1]
         ledger = build_ledger(self.chain)
-        self._ratings = (self.chain.tip_hash, ledger)
+        self._ratings = (tip_hash, ledger)
         return ledger
 
     def _miner_rating_view(self, miner: MinerRating) -> MinerRatingView:
@@ -1583,11 +1631,18 @@ class NodeService:
         termination and ply count without a second request.
         """
         by_height = {stored.height: stored for stored in self.chain.main_chain()}
-        pending_count = len(self.mempool.proofs)
+        # A block that is being ingested is in the ledger before the mempool has
+        # forgotten its proofs, so for that window a proof is both settled and
+        # pending. The ledger wins: a game that has settled is not also waiting
+        # (audit D-10).
+        settled_games = self.chain.state.proofs
+        live_pending = [
+            proof for proof in self.mempool.proofs.values() if proof.game_hash not in settled_games
+        ]
+        pending_count = len(live_pending)
         pending: list[GameSummary] = []
         if before_height is None:
-            for proof in self.mempool.proofs.values():
-                pending.append(_pending_summary(proof))
+            pending = [_pending_summary(proof) for proof in live_pending]
         settled: list[GameSummary] = []
         for record in sorted(
             self.chain.state.proofs.values(), key=lambda item: (-item.height, item.game_hash)
@@ -1624,7 +1679,7 @@ class NodeService:
 
     def match(self, match_id: str) -> MatchInfo:
         """Transcript metadata for ``match_id``, from the chain or the cache."""
-        transcript = self.transcripts.get(match_id)
+        transcript = self._cached_transcript(match_id)
         record = self.chain.state.matches.get(match_id)
         if record is None and transcript is None:
             raise NotFoundError(f"unknown match {match_id!r}")
@@ -1813,7 +1868,7 @@ class NodeService:
                 last_seen=record.last_seen,
                 trusted=record.trusted,
             )
-            for _, record in sorted(self.peers.records.items())
+            for record in self.peers.snapshot()
         )
 
     def add_peer(self, url: str, *, trusted: bool = False) -> PeerRecord:
@@ -1827,13 +1882,31 @@ class NodeService:
 
     def transcript(self, match_id: str) -> Transcript:
         """The full transcript for ``match_id``, when the node has seen it."""
-        try:
-            return self.transcripts[match_id]
-        except KeyError:
-            raise NotFoundError(f"no transcript for match {match_id!r}") from None
+        transcript = self._cached_transcript(match_id)
+        if transcript is None:
+            raise NotFoundError(f"no transcript for match {match_id!r}")
+        return transcript
+
+    def _cached_transcript(self, match_id: str) -> Transcript | None:
+        """The cached transcript for ``match_id``, read under the write lock.
+
+        ``add_transcript`` can insert from a request thread while this runs
+        (audit D-10); a single ``get`` is atomic even unlocked, but taking the
+        lock costs nothing here and keeps every reader of the dict identical.
+        """
+        with self.write_lock:
+            return self.transcripts.get(match_id)
 
     def _transcript_for_game(self, game_hash: str) -> Transcript | None:
-        for transcript in self.transcripts.values():
+        """The cached transcript for ``game_hash``, if one was added for it.
+
+        The dict is copied before the scan: ``add_transcript`` can insert from a
+        request thread, and iterating a dict that grows is a ``RuntimeError``,
+        not a stale read (audit D-10).
+        """
+        with self.write_lock:
+            candidates = list(self.transcripts.values())
+        for transcript in candidates:
             if transcript.result.game_hash == game_hash:
                 return transcript
         return None
@@ -1881,7 +1954,8 @@ class NodeService:
                 f"transcript is for {certificate.network!r}, "
                 f"this node is {self.params.network_id!r}"
             )
-        self.transcripts[certificate.match_id] = transcript
+        with self.write_lock:
+            self.transcripts[certificate.match_id] = transcript
 
     def ingest_block(self, block: Block, *, now: int | None = None) -> BlockIngest:
         """Validate, store and persist ``block``; re-base the pool on a reorg."""
@@ -1936,6 +2010,12 @@ class NodeService:
             )
         if reorg is not None:
             self._finality_attestations.clear()
+        # Persist before reconciling the off-chain side tables: the block is the
+        # authoritative change, everything below is derived from it, and a crash
+        # in between must not leave the disk behind the ledger (audit D-10,
+        # which is also the disk-side half of D-02).
+        self._persist(stored)
+        if reorg is not None:
             self.mempool.rebroadcast(
                 reorg.orphaned_transactions,
                 reorg.orphaned_proofs,
@@ -1953,7 +2033,6 @@ class NodeService:
         self.mempool.prune(self.height)
         self._prune_finality()
         self._retire_settled_takes(block)
-        self._persist(stored)
         return BlockIngest(
             hash=digest,
             height=stored.height,
@@ -2014,7 +2093,7 @@ class NodeService:
         peer: str | None = None,
         public_key: str | None = None,
     ) -> GossipResult:
-        """Verify, deduplicate and apply an envelope; return the fanout plan.
+        """Verify, apply and relay an envelope; return the fanout plan.
 
         The signature is checked whenever the sender's public key is known
         (passed in, or registered in the ledger). Unknown senders may still
@@ -2033,6 +2112,15 @@ class NodeService:
 
         Fanout goes to trusted peers only, so a gossiped URL is never a target
         this node pushes traffic at.
+
+        Having computed the plan, this node actually dials it: :func:`broadcast`
+        delivers the envelope to those peers, verbatim, concurrently and under
+        ``MAX_BROADCAST_CONCURRENCY``. Only an object this node newly applied is
+        relayed -- a duplicate is not -- so two nodes that both know an object
+        cannot echo it back and forth: each relays an id at most once. Delivery
+        failures are recorded against the peer and never raised, because the
+        object is already applied here and the client that sent it is owed a
+        success, not a report about a third party.
         """
         if envelope.network != self.params.network_id:
             raise GossipError(
@@ -2060,6 +2148,8 @@ class NodeService:
             count=self.fanout,
             exclude=exclude,
         )
+        if not duplicate:
+            self._relay(envelope, targets)
         return GossipResult(
             network=self.params.network_id,
             kind=str(envelope.kind),
@@ -2067,6 +2157,24 @@ class NodeService:
             duplicate=duplicate,
             fanout=targets,
         )
+
+    def _relay(self, envelope: GossipEnvelope, targets: tuple[str, ...]) -> BroadcastReport | None:
+        """Push an applied envelope to ``targets``; ``None`` when nothing was sent.
+
+        The peers in the plan are the only ones dialled, so this cannot be used
+        to make the node POST a URL of the caller's choosing: a gossiped peer URL
+        is never eligible for fanout (see :meth:`PeerTable.eligible`).
+        """
+        factory = self.relay_client
+        if factory is None or not self.relay_enabled or not targets:
+            return None
+        report = broadcast(envelope, fanout=targets, client_for=factory)
+        now = self.clock()
+        for url in report.sent:
+            self.peers.record_success(url, now=now)
+        for url, _reason in report.failed:
+            self.peers.record_failure(url, now=now)
+        return report
 
     def sync_from(self, peer: PeerClient, *, url: str) -> SyncReport:
         """Pull every missing block from ``peer`` and adopt the heavier branch."""
@@ -2180,6 +2288,14 @@ class HttpPeerClient:
             query += f"&before_height={before_height}"
         return self._get_json(f"/v1/blocks/bodies{query}")
 
+    def gossip(self, envelope: Mapping[str, object]) -> Mapping[str, object]:
+        """Push one envelope to the peer's ``/v1/gossip``.
+
+        This is the transport the relay uses: one ``POST`` per peer in the
+        fanout plan, and the peer's own ``GossipResult`` comes back (audit D-03).
+        """
+        return self._request_json("POST", "/v1/gossip", body=dict(envelope))
+
     def _pinned(self, url: str) -> tuple[str, dict[str, str], dict[str, Any]]:
         """Rewrite ``url`` to the pinned address, keeping Host and TLS SNI.
 
@@ -2200,16 +2316,31 @@ class HttpPeerClient:
         return rewritten, headers, extensions
 
     def _get_json(self, path: str) -> Mapping[str, object]:
+        return self._request_json("GET", path)
+
+    def _request_json(
+        self, method: str, path: str, *, body: Mapping[str, object] | None = None
+    ) -> Mapping[str, object]:
+        """One request to ``path``, returning its JSON object.
+
+        Both halves of the peer protocol go through here so the pinned-address
+        rewriting and the error mapping are applied once: a push to
+        ``/v1/gossip`` is dialled by the vetted address exactly like a pull of
+        ``/v1/status``.
+        """
         url = f"{self.base_url}{path}"
+        verb = "fetch" if method == "GET" else "post"
         headers: dict[str, str] = {}
         extensions: dict[str, Any] = {}
         if self.pinned_address is not None:
             url, headers, extensions = self._pinned(url)
         try:
-            response = self._client.get(url, headers=headers, extensions=extensions)
+            response = self._client.request(
+                method, url, headers=headers, extensions=extensions, json=body
+            )
             response.raise_for_status()
         except httpx.HTTPError as exc:
-            raise GossipError(f"cannot fetch {path} from {self.base_url}: {exc}") from exc
+            raise GossipError(f"cannot {verb} {path} from {self.base_url}: {exc}") from exc
         document = response.json()
         if not isinstance(document, Mapping):
             raise GossipError(f"{path} did not return a JSON object")

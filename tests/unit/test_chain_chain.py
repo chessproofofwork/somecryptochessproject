@@ -195,6 +195,41 @@ def test_a_heavier_branch_reorganises_the_tip(devnet_chain: Chain, protocol_acco
     assert [stored.height for stored in chain.main_chain()] == [0, 1, 2]
 
 
+def test_block_lookups_are_served_from_the_height_index(
+    devnet_chain: Chain, protocol_accounts: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``block_at_height`` and ``is_main_chain`` never walk the branch (D-07).
+
+    The API calls both per request and per item, and each call used to
+    materialise the whole adopted branch. The index is rebuilt when the tip
+    moves, so the walk survives -- it just stops happening per reader.
+    """
+    chain = devnet_chain
+    miner = protocol_accounts["carol"].keypair
+    for offset in (0, 1):
+        chain.add_block(_mine(chain, miner, offset=offset))
+    assert chain.height == 2
+
+    walked: list[str] = []
+    original = Chain.ancestors
+
+    def counting(self: Chain, block_hash_hex: str) -> list[Any]:
+        walked.append(block_hash_hex)
+        return original(self, block_hash_hex)
+
+    monkeypatch.setattr(Chain, "ancestors", counting)
+    assert [chain.block_at_height(height).height for height in range(3)] == [0, 1, 2]
+    assert chain.block_at_height(3) is None
+    assert chain.block_at_height(-1) is None
+    assert [chain.is_main_chain(stored.block_hash) for stored in chain.main_chain()] == [
+        True,
+        True,
+        True,
+    ]
+    assert chain.is_main_chain("aa" * 32) is False
+    assert walked == []
+
+
 def test_add_blocks_reports_every_reorg(devnet_chain: Chain, protocol_accounts: Any) -> None:
     chain = devnet_chain
     miner = protocol_accounts["carol"].keypair

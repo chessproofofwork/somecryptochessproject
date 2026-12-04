@@ -270,6 +270,24 @@ def _pinned_peer_client(url: str) -> HttpPeerClient:
     return HttpPeerClient(url, pinned_address=peer.address, trust_env=False)
 
 
+def _relay_client(url: str) -> HttpPeerClient:
+    """The client the gossip relay dials one fanout target with.
+
+    A fanout target is always a peer the operator named, so its URL was vetted
+    when it entered the table -- a loopback replica is legitimate there, which is
+    why this does not re-resolve the name the way discovery does, and why nothing
+    is pinned: the operator's address is the address to dial. ``trust_env=False``
+    keeps a proxy variable from moving the request, and ``broadcast`` closes the
+    one-shot client after the delivery.
+
+    The timeout is shorter than the sync client's ten seconds on purpose: a
+    delivery is best effort, and it runs inside one of the node's two gossip
+    slots, so a peer that has stopped answering must not hold a slot for longer
+    than a transaction is worth.
+    """
+    return HttpPeerClient(url, trust_env=False, timeout=5.0)
+
+
 def _start_peer_discovery(
     service: NodeService, seeds: tuple[str, ...], discover_seconds: float
 ) -> tuple[Event, Thread]:
@@ -485,6 +503,17 @@ def node_run(
             ),
         ),
     ] = 0.0,
+    relay: Annotated[
+        bool,
+        typer.Option(
+            "--relay/--no-relay",
+            help=(
+                "Relay an accepted gossip envelope to the operator-named peers the "
+                "fanout plan picks. Off makes this node a leaf: it serves what it "
+                "holds and only learns by pulling."
+            ),
+        ),
+    ] = True,
     approved_token: Annotated[
         list[str] | None,
         typer.Option(
@@ -679,6 +708,13 @@ def node_run(
         _configure_node_service(service, limits, no_faucet)
         _configure_drand(service, drand_url)
         _add_node_peers(service, peers)
+        if relay:
+            # The outbound transport the relay dials its fanout plan with. Injected
+            # here, not built inside the service, so an embedded service or a unit
+            # test never acquires an HTTP client it did not ask for (audit D-03).
+            service.relay_client = _relay_client
+        else:
+            service.relay_enabled = False
         _report_node_startup(ctx, service, host=host, port=port, data_dir=data_dir, peers=peers)
         if peers and peer_poll_seconds > 0:
             peer_stop, peer_thread = _start_peer_replication(service, peers, peer_poll_seconds)

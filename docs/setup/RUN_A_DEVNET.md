@@ -298,6 +298,13 @@ a settlement miner. What each part does:
   address earns slowly, not instantly.
 - **`--peer http://...`** pull-syncs another node at startup (`--peer-file` reads
   a list), and `--genesis <file>` overrides the genesis document (tests only).
+  A named peer is also a gossip fanout target: an object this node accepts as a
+  gossip envelope is pushed on to its peers under `--relay` (the default), so an
+  object gossiped to one node reaches the others without the sender posting
+  twice. A write made through this node's own routes (`POST /v1/tx`,
+  `/v1/proofs`, an order cancel) is applied here and not re-enveloped — it
+  reaches peers by their pull-sync. `--no-relay` makes this node a leaf that only
+  serves and pulls.
   `--discover` instead reads a seed list (`--seed`/`--seed-file`, one file per
   publisher, repeatable); it is off by default and
   [`../operations/PEER_DISCOVERY.md`](../operations/PEER_DISCOVERY.md) covers the

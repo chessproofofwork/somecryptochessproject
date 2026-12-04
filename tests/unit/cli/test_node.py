@@ -219,6 +219,58 @@ def test_node_run_needs_a_peer_before_it_polls_one(tmp_path: Path) -> None:
     assert "--peer-poll-seconds needs --peer" in result.output
 
 
+def test_the_relay_client_dials_a_loopback_peer() -> None:
+    """A local replica is a legitimate fanout target, so the relay must not pin.
+
+    The discovery client re-resolves and refuses a non-global answer; an
+    operator-named peer is dialled as written instead.
+    """
+    from sccp.node.service import HttpPeerClient
+
+    client = cli_node._relay_client("http://127.0.0.1:18646")
+    assert isinstance(client, HttpPeerClient)
+    client.close()
+
+
+def test_node_run_wires_the_gossip_relay(data_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``--relay`` (default) hands the service a transport; ``--no-relay`` does not."""
+    import uvicorn
+
+    from sccp.node.service import NodeService
+
+    opened: list[NodeService] = []
+    original = NodeService.open.__func__
+
+    def spy(cls: Any, network: Any, **kwargs: Any) -> NodeService:
+        service = original(cls, network, **kwargs)
+        opened.append(service)
+        return service
+
+    monkeypatch.setattr(NodeService, "open", classmethod(spy))
+    monkeypatch.setattr(uvicorn, "run", lambda *args, **kwargs: None)
+    command = [
+        "--data-dir",
+        str(data_dir),
+        "node",
+        "run",
+        "--network",
+        "devnet",
+        "--port",
+        "18645",
+        "--peer",
+        "http://127.0.0.1:1",
+    ]
+    relays = runner.invoke(app, command)
+    assert relays.exit_code == 0, relays.output
+    assert opened[0].relay_client is cli_node._relay_client
+    assert opened[0].relay_enabled is True
+
+    leaf = runner.invoke(app, [*command, "--no-relay"])
+    assert leaf.exit_code == 0, leaf.output
+    assert opened[1].relay_client is None
+    assert opened[1].relay_enabled is False
+
+
 def _serve_normally(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     import uvicorn
 

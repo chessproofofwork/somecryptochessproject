@@ -19,8 +19,8 @@ A block that reaches step 8 but disagrees on ``state_root`` is invalid, not
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence, Set
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from functools import lru_cache
 from typing import Final, NoReturn
@@ -695,12 +695,22 @@ def check_proof(  # noqa: C901  complexity 25
     header: BlockHeader,
     proof: WinProof,
     *,
-    opponents: frozenset[str],
-    game_hashes: frozenset[str],
-    proof_ids: frozenset[str],
+    opponents: Set[str],
+    game_hashes: Set[str],
+    proof_ids: Set[str],
     book: OpeningBook | None = None,
+    context: ProofContext | None = None,
 ) -> None:
-    """Run every proof rule that needs the chain, not just the proof."""
+    """Run every proof rule that needs the chain, not just the proof.
+
+    ``context`` is the block-level :class:`ProofContext` when the caller has one:
+    :func:`apply_block_body` builds it once per epoch per block, because the
+    ledger-wide indexes inside it (``public_keys``, the known game and proof id
+    sets, the variant registry) cannot change while one block is being validated
+    and rebuilding them per proof is O(k x ledger) work for nothing. The live
+    ``opponents``/``game_hashes``/``proof_ids`` sets are layered on top, so a
+    proof is still checked against everything already applied *in this block*.
+    """
     if proof.network != params.network_id:
         _fail(BlockFailure.PROOFS, f"proof is for {proof.network!r}")
     if proof.variant not in work.variant_names():
@@ -787,7 +797,14 @@ def check_proof(  # noqa: C901  complexity 25
             _fail(BlockFailure.PROOFS, "the timeout claim was disputed")
 
     try:
-        verify_win_proof(proof, _proof_context(work, params, proof.epoch, book))
+        verify_win_proof(
+            proof,
+            replace(
+                _proof_context(work, params, proof.epoch, book) if context is None else context,
+                seen_game_hashes=game_hashes,
+                seen_proof_ids=proof_ids,
+            ),
+        )
     except ProofVerificationError as exc:
         _fail(BlockFailure.PROOFS, f"proof {proof.proof_id} failed verification: {exc}")
 
@@ -1023,16 +1040,26 @@ def apply_block_body(
     opponents: set[str] = set()
     game_hashes = set(work.proofs)
     proof_ids = set(work.proof_ids)
+    # One context per epoch per block, not one per proof: the ledger-wide indexes
+    # it carries are the expensive part and cannot change while this block is
+    # validated. A block whose proofs span two epochs builds two, which is what
+    # the rules need; ten proofs in one epoch build one.
+    contexts: dict[int, ProofContext] = {}
     for proof in proofs:
+        context = contexts.get(proof.epoch)
+        if context is None:
+            context = _proof_context(work, params, proof.epoch, book)
+            contexts[proof.epoch] = context
         check_proof(
             work,
             params,
             header,
             proof,
-            opponents=frozenset(opponents),
-            game_hashes=frozenset(game_hashes),
-            proof_ids=frozenset(proof_ids),
+            opponents=opponents,
+            game_hashes=game_hashes,
+            proof_ids=proof_ids,
             book=book,
+            context=context,
         )
         _apply_proof(work, params, header, proof)
         opponents.add(proof.loser)

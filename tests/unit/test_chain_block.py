@@ -590,3 +590,55 @@ def test_the_fee_upgrade_forgets_a_debt_at_the_height_it_names(
     # The repair happens before the block's transactions, so the block commits
     # the repaired root rather than one that still carries the debt.
     assert repaired.header.state_root == chain.state.state_root()
+
+
+def test_the_proof_context_is_built_once_per_epoch_per_block(
+    devnet_chain: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The ledger-wide indexes are built per block, not per proof (D-05).
+
+    ``_proof_context`` rebuilds ``public_keys()`` and the known game/proof id
+    sets, all O(ledger). Called inside the proof loop that costs O(k x ledger)
+    per block for values that cannot change while the block is validated. The
+    loop now builds one per epoch and layers the live sets on top; this asserts
+    both halves -- one build, and the same set objects handed to every proof --
+    since either one alone would leave the amplification in place.
+    """
+    from types import SimpleNamespace
+
+    from sccp.chain import block as block_module
+    from sccp.chain.block import apply_block_body
+
+    work = devnet_chain.state.copy()
+    header = devnet_chain.tip.header
+    built: list[int] = []
+    seen: list[tuple[int, object, int, int]] = []
+
+    def fake_context(work_state: object, params: object, record_epoch: int, book: object = None):
+        built.append(record_epoch)
+        return SimpleNamespace(record_epoch=record_epoch)
+
+    def record_check(*args: Any, **kwargs: Any) -> None:
+        seen.append(
+            (
+                args[3].epoch,
+                kwargs["context"],
+                id(kwargs["game_hashes"]),
+                id(kwargs["proof_ids"]),
+            )
+        )
+
+    monkeypatch.setattr(block_module, "_proof_context", fake_context)
+    monkeypatch.setattr(block_module, "check_proof", record_check)
+    monkeypatch.setattr(block_module, "_apply_proof", lambda *args, **kwargs: None)
+    proofs = (
+        SimpleNamespace(epoch=3, loser="aa" * 32, game_hash="bb" * 32, proof_id="cc" * 32),
+        SimpleNamespace(epoch=3, loser="dd" * 32, game_hash="ee" * 32, proof_id="ff" * 32),
+    )
+    apply_block_body(work, devnet_chain.params, header, (), proofs)
+
+    assert built == [3]
+    assert [entry[0] for entry in seen] == [3, 3]
+    assert seen[0][1] is seen[1][1]
+    assert seen[0][2] == seen[1][2]
+    assert seen[0][3] == seen[1][3]

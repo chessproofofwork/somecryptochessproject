@@ -1895,9 +1895,18 @@ senders only affect the abuse score.
 ### 15.4 Fanout and peer scoring
 
 After accepting a new object, the node chooses up to four eligible peers at
-random, excluding the sender. It returns the fanout plan to the caller, which
-may relay the envelope. Duplicates are not re-applied; they are still counted
-for deduplication and may be returned to the caller.
+random, excluding the sender, and forwards the envelope it received to them —
+verbatim, so the origin's signature still identifies the author and a relay
+cannot forge or launder an object. Fanout is capped at four concurrent
+deliveries and happens only for an object this node newly applied, so duplicates
+are not re-applied and not re-sent. A peer that refuses a delivery is scored
+against like any other failed exchange; the client that submitted the object is
+still told its object was accepted, because it was.
+
+The relay carries envelopes, not local writes: an object a client posts to this
+node's own write routes (`POST /v1/tx`, `/v1/proofs`, an order cancel) is applied
+here and left to the peers' pull-sync, because re-enveloping it would need a node
+identity to sign with.
 
 The peer table is bounded (64 by default). Each failure increments a counter;
 three consecutive failures ban the peer for 300 seconds. A success clears the
@@ -2304,8 +2313,11 @@ sccp --data-dir ./data node run --network testnet --port 8645
 ```
 
 The node opens `./data/chain.sqlite`, replays the chain, serves the API and
-accepts gossip. Add `--peer http://host:8645` to pull-sync at startup; repeat
-`--peer` for several URLs. If a peer is down, the node warns and continues.
+accepts gossip. Add `--peer http://host:8645` to pull-sync at startup and to give
+the relay somewhere to push: an object a node accepts is forwarded to its named
+peers, so a wallet that submits to one node does not have to submit to all of
+them (`--no-relay` turns that off). Repeat `--peer` for several URLs. If a peer
+is down, the node warns and continues.
 
 Inspect the same data directory with read-only commands:
 

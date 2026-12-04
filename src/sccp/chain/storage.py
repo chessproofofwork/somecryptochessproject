@@ -8,6 +8,19 @@ trusts the stored state blindly -- the snapshot is only a cache and its
 WAL mode is enabled so a node can read while a block is being written, and a
 schema version is stored in ``meta`` so an incompatible database fails loudly
 instead of being misread.
+
+Every logical write is one explicit transaction (``BEGIN IMMEDIATE`` ...
+``COMMIT``). The connection is opened with ``isolation_level=None`` so that it
+can be shared across FastAPI's worker threads, and in that mode the ``sqlite3``
+module never opens a transaction on its own -- ``with connection:`` commits only
+a transaction that is already open, so it is not a transaction at all. The lock
+below is therefore what makes a write atomic: it serialises writers, and the
+explicit ``BEGIN IMMEDIATE`` is what makes a crash land on a boundary.
+
+The adopted tip is ``meta.tip`` plus ``meta.height``, one row each. It used to be
+mirrored in a ``blocks.tip`` column as well, which cost a table-wide ``UPDATE``
+on every block -- the whole table is rewritten through the write-ahead log for a
+value only two ``meta`` rows have to carry.
 """
 
 from __future__ import annotations
@@ -15,7 +28,9 @@ from __future__ import annotations
 import json
 import logging
 import sqlite3
+import threading
 from collections.abc import Iterator
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -25,8 +40,13 @@ from sccp.config import NetworkParams
 from sccp.errors import StateError, StorageError
 from sccp.protocol.models import Block
 
-SCHEMA_VERSION = 1
-"""Bumped whenever the on-disk layout changes incompatibly."""
+SCHEMA_VERSION = 2
+"""Bumped whenever the on-disk layout changes incompatibly.
+
+Version 1 kept a ``blocks.tip`` column beside ``meta.tip``; version 2 drops it
+(the block table is now written once per block instead of once per block *and*
+once for every block ever stored).
+"""
 
 logger = logging.getLogger(__name__)
 
@@ -73,8 +93,7 @@ CREATE TABLE IF NOT EXISTS blocks (
     height INTEGER NOT NULL,
     parent_hash TEXT NOT NULL,
     chain_work TEXT NOT NULL,
-    block_json TEXT NOT NULL,
-    tip INTEGER NOT NULL DEFAULT 0
+    block_json TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS blocks_height ON blocks(height);
 CREATE TABLE IF NOT EXISTS snapshots (
@@ -88,17 +107,23 @@ CREATE TABLE IF NOT EXISTS snapshots (
 class Storage:
     """A thin, explicit wrapper around one SQLite database file.
 
-    Pass ``":memory:"`` for tests. The connection is opened in autocommit mode and
-    every write is wrapped in an explicit transaction.
+    Pass ``":memory:"`` for tests. The connection is opened in autocommit mode
+    (``isolation_level=None``) so FastAPI's worker threads can share it, and every
+    logical write is wrapped in an explicit ``BEGIN IMMEDIATE`` ... ``COMMIT``
+    transaction guarded by ``self._lock``. Autocommit plus ``with connection:``
+    would not be a transaction at all: nothing would issue the ``BEGIN``.
     """
 
     def __init__(self, path: str | Path = ":memory:") -> None:
         self.path = str(path)
+        self._lock = threading.RLock()
+        self._depth = 0
+        """How many :meth:`write` blocks are open, so nesting commits once."""
         try:
             # A node opens the store on its main thread and accepts blocks from
-            # FastAPI's sync worker threads. NodeService.write_lock serialises
-            # every mutation, so the connection may safely be shared across
-            # threads; without this flag SQLite refuses those writes outright.
+            # FastAPI's sync worker threads. The lock below serialises every
+            # mutation, so the connection may safely be shared across threads;
+            # without this flag SQLite refuses those writes outright.
             self._connection = sqlite3.connect(
                 self.path, isolation_level=None, check_same_thread=False
             )
@@ -111,15 +136,77 @@ class Storage:
 
     # -- lifecycle ----------------------------------------------------------
 
+    @contextmanager
+    def _write(self) -> Iterator[sqlite3.Connection]:
+        """Run the enclosed statements as one durable transaction.
+
+        ``BEGIN IMMEDIATE`` takes SQLite's write lock before the first statement,
+        so two writers cannot interleave and a reader never sees half a block.
+        The outermost block commits; an exception in any block rolls the whole
+        thing back, including a partial nested block, because the caller's work
+        is a single fact or it is nothing.
+
+        ``BaseException`` (not ``Exception``) is caught on purpose: a
+        ``KeyboardInterrupt`` or a ``SystemExit`` between two statements is
+        exactly the torn write this exists to prevent.
+        """
+        with self._lock:
+            outermost = self._depth == 0
+            if outermost:
+                self._connection.execute("BEGIN IMMEDIATE")
+            self._depth += 1
+            try:
+                yield self._connection
+            except BaseException:
+                self._depth -= 1
+                if self._depth == 0:
+                    self._connection.execute("ROLLBACK")
+                raise
+            self._depth -= 1
+            if self._depth == 0:
+                self._connection.execute("COMMIT")
+
+    def write(self) -> AbstractContextManager[sqlite3.Connection]:
+        """One durable transaction around several writes; nests inside an outer one.
+
+        Exposed so a caller that writes more than one row group -- a synced
+        branch *and* the tip it is adopted at -- can make them one commit.
+        """
+        return self._write()
+
     def _check_version(self) -> None:
         current = self.meta("schema_version")
         if current is None:
             self.set_meta("schema_version", str(SCHEMA_VERSION))
             return
-        if current != str(SCHEMA_VERSION):
-            raise StorageError(
-                f"database {self.path} uses schema {current}, this build expects {SCHEMA_VERSION}"
-            )
+        if current == str(SCHEMA_VERSION):
+            return
+        if current == "1":
+            self._migrate_from_one()
+            return
+        raise StorageError(
+            f"database {self.path} uses schema {current}, this build expects {SCHEMA_VERSION}"
+        )
+
+    def _migrate_from_one(self) -> None:
+        """Drop the ``blocks.tip`` column a version-1 database carries.
+
+        Nothing reads it any more -- ``meta.tip`` was always written beside it and
+        is the value :func:`restore_chain` checks -- so a database that cannot be
+        migrated (SQLite before 3.35 has no ``ALTER TABLE ... DROP COLUMN``) keeps
+        an inert column instead of failing to open. Losing a mirror of the tip is
+        not a reason to refuse to start; losing the tip is, and that row is
+        untouched.
+        """
+        columns = {str(row[1]) for row in self._connection.execute("PRAGMA table_info(blocks)")}
+        if "tip" in columns:
+            with self._write():
+                try:
+                    self._connection.execute("ALTER TABLE blocks DROP COLUMN tip")
+                except sqlite3.Error as exc:  # pragma: no cover - old SQLite
+                    logger.warning("leaving the inert blocks.tip column in place: %s", exc)
+        self.set_meta("schema_version", str(SCHEMA_VERSION))
+        logger.info("migrated %s from schema 1 to %s", self.path, SCHEMA_VERSION)
 
     def close(self) -> None:
         """Close the database handle."""
@@ -140,11 +227,12 @@ class Storage:
 
     def set_meta(self, key: str, value: str) -> None:
         """Write one metadata value."""
-        self._connection.execute(
-            "INSERT INTO meta(key, value) VALUES(?, ?) "
-            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            (key, value),
-        )
+        with self._write():
+            self._connection.execute(
+                "INSERT INTO meta(key, value) VALUES(?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (key, value),
+            )
 
     def bind_network(self, params: NetworkParams) -> None:
         """Refuse to reuse one database for two networks."""
@@ -158,17 +246,23 @@ class Storage:
     # -- writes -------------------------------------------------------------
 
     def save_block(self, stored: StoredBlock, *, tip: bool) -> None:
-        """Insert one block and optionally mark it as the tip."""
+        """Insert one block and optionally make it the adopted tip.
+
+        One row, and -- when ``tip`` -- two ``meta`` rows, in one transaction, so
+        the block and the fact that it is the tip commit together or not at all.
+        Nothing here touches another block's row: the tip is ``meta``'s answer,
+        not a column every block has to be rewritten to disagree with.
+        """
         payload = json.dumps(
             stored.block.model_dump(mode="json", by_alias=True),
             sort_keys=True,
             separators=(",", ":"),
         )
-        with self._connection:
+        with self._write():
             self._connection.execute(
                 "INSERT OR REPLACE INTO blocks"
-                "(hash, height, parent_hash, chain_work, block_json, tip) "
-                "VALUES(?, ?, ?, ?, ?, 0)",
+                "(hash, height, parent_hash, chain_work, block_json) "
+                "VALUES(?, ?, ?, ?, ?)",
                 (
                     stored.block_hash,
                     stored.height,
@@ -178,20 +272,34 @@ class Storage:
                 ),
             )
             if tip:
-                self._connection.execute("UPDATE blocks SET tip = 0")
-                self._connection.execute(
-                    "UPDATE blocks SET tip = 1 WHERE hash = ?", (stored.block_hash,)
-                )
-                self.set_meta("tip", stored.block_hash)
-                self.set_meta("height", str(stored.height))
+                self._set_tip(stored.block_hash, stored.height)
+
+    def _set_tip(self, block_hash: str, height: int) -> None:
+        """Point ``meta`` at ``block_hash``; the caller owns the transaction."""
+        self._connection.execute(
+            "INSERT INTO meta(key, value) VALUES('tip', ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (block_hash,),
+        )
+        self._connection.execute(
+            "INSERT INTO meta(key, value) VALUES('height', ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (str(height),),
+        )
+
+    def mark_tip(self, stored: StoredBlock) -> None:
+        """Repair ``meta.tip`` to ``stored`` without rewriting the block table."""
+        with self._write():
+            self._set_tip(stored.block_hash, stored.height)
 
     def save_snapshot(self, stored: StoredBlock) -> None:
         """Persist a state snapshot for ``stored`` (cache only, never trusted)."""
         payload = json.dumps(stored.state.snapshot(), sort_keys=True, separators=(",", ":"))
-        self._connection.execute(
-            "INSERT OR REPLACE INTO snapshots(height, hash, state_json) VALUES(?, ?, ?)",
-            (stored.height, stored.block_hash, payload),
-        )
+        with self._write():
+            self._connection.execute(
+                "INSERT OR REPLACE INTO snapshots(height, hash, state_json) VALUES(?, ?, ?)",
+                (stored.height, stored.block_hash, payload),
+            )
 
     def prune_snapshots(self, *, keep: int) -> int:
         """Delete all but the newest ``keep`` state snapshots; return the count.
@@ -210,7 +318,7 @@ class Storage:
             "SELECT height FROM snapshots ORDER BY height DESC"
         ).fetchall()
         doomed = [int(height) for (height,) in rows[keep:]]
-        with self._connection:
+        with self._write():
             for height in doomed:
                 self._connection.execute("DELETE FROM snapshots WHERE height = ?", (height,))
         return len(doomed)
@@ -324,16 +432,22 @@ def persist_chain(chain: Chain, storage: Storage, *, tip: StoredBlock | None = N
 
     Returns the number of blocks written. Snapshots are taken every
     ``snapshot_interval`` blocks.
+
+    The whole branch is one transaction: "these blocks arrived and this one is the
+    tip" is a single fact, and a crash halfway through a 512-block sync must leave
+    the store at the height it started from rather than at a height whose tip
+    row was never written. It is also one fsync instead of one per block.
     """
     storage.bind_network(chain.params)
     written = 0
-    for stored in chain.main_chain():
-        storage.save_block(stored, tip=False)
-        if stored.height % chain.params.snapshot_interval == 0:
-            storage.save_snapshot(stored)
-        written += 1
     target = tip or chain.tip
-    storage.save_block(target, tip=True)
+    with storage.write():
+        for stored in chain.main_chain():
+            storage.save_block(stored, tip=False)
+            if stored.height % chain.params.snapshot_interval == 0:
+                storage.save_snapshot(stored)
+            written += 1
+        storage.save_block(target, tip=True)
     return written
 
 
@@ -368,9 +482,13 @@ def restore_chain(
     the replay is authoritative either way, because ``Chain.add_block`` checks
     each header's ``state_root`` against the state that block actually produces.
 
-    The stored tip is *not* a cache. A tip that disagrees with the heaviest block
-    the store holds means the block table itself is inconsistent, and that stays
-    a hard error.
+    The stored tip is *not* a cache, but it is repairable. A tip that names a
+    block the store holds but is not the heaviest block is exactly the shape a
+    torn write leaves behind -- the block committed, its tip row did not. The
+    heaviest block *is* the tip by the fork-choice rule the replayed chain just
+    applied, so the store is repaired in place and logged instead of refused.
+    A tip that names no stored block at all is still a hard error: there is
+    nothing to repair it from, and guessing would hide a real database swap.
     """
     storage.bind_network(params)
     chain = Chain(params=params, genesis_block=genesis_block, genesis_state=genesis_state)
@@ -394,10 +512,18 @@ def restore_chain(
             )
     stored_tip = storage.tip_hash()
     if stored_tip is not None and stored_tip != chain.tip_hash:
-        raise StorageError(
-            f"stored tip {stored_tip} is not the heaviest block ({chain.tip_hash}); "
-            "the database is inconsistent"
+        if chain.get(stored_tip) is None:
+            raise StorageError(
+                f"stored tip {stored_tip} is not a stored block ({chain.tip_hash} is the "
+                "heaviest); the database is inconsistent"
+            )
+        logger.warning(
+            "repairing a torn tip write: meta.tip named %s, the heaviest block is %s; "
+            "rewriting the tip row",
+            stored_tip,
+            chain.tip_hash,
         )
+        storage.mark_tip(chain.tip)
     return chain
 
 

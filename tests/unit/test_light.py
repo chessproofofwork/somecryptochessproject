@@ -13,6 +13,8 @@ the answer rather than by reading the code.
 from __future__ import annotations
 
 import json
+import subprocess
+import sys
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -53,6 +55,25 @@ STRANGER_ADDRESS = encode_address(STRANGER.public_key_bytes, DEVNET)
 def _stored(chain: object, height: int) -> object:
     """The stored block at ``height`` on ``chain``'s adopted branch."""
     return next(entry for entry in chain.main_chain() if entry.height == height)
+
+
+def test_importing_the_light_client_does_not_import_the_server() -> None:
+    """``import sccp.light`` must not load ``sccp.node`` or its FastAPI tree (D-08).
+
+    The client needs one URL rule, and while that rule lived in
+    :mod:`sccp.node.p2p` importing the client imported the whole server --
+    FastAPI, Starlette, the node service -- so a wallet or an explorer backend
+    paid a server's import cost to verify a proof. The rule moved to
+    :mod:`sccp.peer_url`; this keeps it out of the client (audit D-08).
+    """
+    probe = (
+        "import sys, sccp.light; "
+        "print(int('fastapi' in sys.modules), int('sccp.node' in sys.modules))"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", probe], capture_output=True, text=True, check=True
+    )
+    assert result.stdout.split() == ["0", "0"], result.stdout + result.stderr
 
 
 @dataclass(slots=True)

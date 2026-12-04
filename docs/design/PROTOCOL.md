@@ -1971,6 +1971,38 @@ Fanout picks up to four eligible peers at random and never includes the peer the
 envelope arrived from; only peers the operator named (`sccp node run --peer`) are
 eligible, so a gossiped URL is never a target this node pushes traffic at.
 
+**And the node dials that plan.** Having applied an object, the node `POST`s the
+envelope to each peer in the fanout — the envelope it *received*, not a re-signed
+copy, so the origin's signature travels with it and the receiving node attributes
+the object to the identity that signed it. A relay can therefore neither forge an
+object nor launder someone else's: it is a courier, and the signature says whose
+article it carries.
+
+Relaying is bounded on every axis that matters, because `POST /v1/gossip` is
+open to anyone:
+
+- only an object this node **newly applied** is forwarded. A duplicate is
+  answered `duplicate: true` and not re-sent, so two nodes that both hold an
+  object cannot echo it back and forth — each node relays a given id at most
+  once;
+- at most `MAX_BROADCAST_CONCURRENCY` (4) deliveries are in flight at once, so a
+  popular node fans out without opening a burst of sockets per envelope;
+- each delivery is one `POST /v1/gossip` and is scored like any other peer
+  exchange: a refusal is a failure for that peer (three ban it for 300 seconds)
+  and never becomes an error for the client that submitted the object, because
+  the object is already applied here and a third party being down is not that
+  client's fault.
+
+`sccp node run --relay` is the default; `--no-relay` makes the node a leaf that
+serves what it holds and learns only by pulling. A node given no operator-named
+peer has an empty plan and pushes at nobody.
+
+The relay carries **envelopes, not local writes**. An object that reaches this
+node through one of its own write routes — `POST /v1/tx`, `/v1/proofs`, the order
+routes — is applied here and is not wrapped into a new envelope, because that
+envelope would need a node identity to sign it and a node has none. Such an
+object reaches peers by their pull-sync, or when some client gossips it itself.
+
 ### 14.3 Peer scoring and pull-sync
 
 A peer starts with zero failures. Each failed sync or malformed block response

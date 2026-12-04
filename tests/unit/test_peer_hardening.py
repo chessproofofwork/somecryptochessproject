@@ -9,6 +9,7 @@ from typing import Any
 import httpx
 import pytest
 
+from sccp import peer_url
 from sccp.chain.chain import MAX_ORPHANS, Chain
 from sccp.errors import GossipError
 from sccp.node.discovery import (
@@ -51,6 +52,18 @@ def test_public_addresses_are_accepted() -> None:
         "https://[2606:2800:220:1:248:1893:25c8:1946]"
     )
     assert not is_private_host("node.example.org")
+
+
+def test_the_url_rules_are_one_object_owned_outside_the_node_package() -> None:
+    """``sccp.node.p2p`` re-exports the rule, it does not own it (D-08).
+
+    The light client applies the same check, so a second copy would be a second
+    answer waiting to drift; an identity assertion is what keeps the re-export a
+    re-export, and it is what lets ``sccp.light`` stay free of ``sccp.node``.
+    """
+    assert validate_peer_url is peer_url.validate_peer_url
+    assert is_private_host is peer_url.is_private_host
+    assert peer_bucket is peer_url.peer_bucket
 
 
 def test_peer_buckets_group_subnets_and_names() -> None:

@@ -79,6 +79,15 @@ class Chain:
     """How many blocks may wait for an unknown parent before the oldest goes."""
     book: OpeningBook | None = None
     _tip: str = ""
+    _main: list[str] = field(default_factory=list)
+    """``_main[height] -> hash`` for the adopted branch.
+
+    Every block lookup used to walk parents: ``block_at_height`` materialised the
+    whole branch per call and ``is_main_chain`` walked every ancestor per call, on
+    request paths that call them per item (audit D-07). The index is rebuilt only
+    when the tip moves -- which never happens more often than once per block --
+    so a lookup is O(1) and the rebuild is paid once instead of per reader.
+    """
 
     def __post_init__(self) -> None:
         if self.genesis_state.height != 0:
@@ -94,7 +103,7 @@ class Chain:
             chain_work=self.genesis_state.difficulty.work if self.genesis_state.difficulty else 0,
             state=self.genesis_state,
         )
-        self._tip = root_hash
+        self._adopt(root_hash)
 
     @classmethod
     def from_genesis_file(
@@ -157,19 +166,39 @@ class Chain:
 
     def main_chain(self) -> list[StoredBlock]:
         """The adopted branch, genesis first."""
-        return list(reversed(self.ancestors(self._tip)))
+        return [self.blocks[hash_hex] for hash_hex in self._main]
 
     def block_at_height(self, height: int) -> StoredBlock | None:
         """The adopted block at ``height``, if it exists."""
-        if height < 0 or height > self.height:
+        if height < 0 or height >= len(self._main):
             return None
-        return self.main_chain()[height]
+        return self.blocks[self._main[height]]
 
     def is_main_chain(self, block_hash_hex: str) -> bool:
         """Whether ``block_hash_hex`` is on the adopted branch."""
-        if block_hash_hex not in self.blocks:
+        stored = self.blocks.get(block_hash_hex)
+        if stored is None:
             return False
-        return any(stored.block_hash == block_hash_hex for stored in self.ancestors(self._tip))
+        if stored.height >= len(self._main):
+            return False
+        return self._main[stored.height] == block_hash_hex
+
+    def _adopt(self, block_hash_hex: str) -> None:
+        """Make ``block_hash_hex`` the tip and rebuild the height index.
+
+        The only writer of ``_tip`` and ``_main``: keeping them in one function is
+        what makes the index impossible to leave stale. Rebuilding walks the new
+        tip's ancestors once, which is the same walk every reader used to do.
+
+        The branch is published *before* the tip. Request threads read
+        ``tip_hash`` first and then walk (a cache key, then the data it keys), so
+        this order means such a reader can only ever pair an old key with data
+        at least as new -- a dead cache entry -- and never a new tip with a stale
+        branch, which would be served forever (audit D-10).
+        """
+        branch = self.ancestors(block_hash_hex)
+        self._main = [stored.block_hash for stored in reversed(branch)]
+        self._tip = block_hash_hex
 
     def finality_checkpoint_at(self, height: int, block_hash_hex: str) -> FinalityCheckpoint | None:
         """The stored checkpoint a finality set names, if it is on this tip's branch.
@@ -179,15 +208,13 @@ class Chain:
         this to point at a side branch: only the adopted tip's ancestors are
         searched.
         """
-        for stored in self.ancestors(self._tip):
-            if stored.height != height:
-                continue
-            if checkpoint_hash(stored.header) == block_hash_hex:
-                return FinalityCheckpoint(
-                    height=stored.height,
-                    block_hash=block_hash_hex,
-                    state=stored.state,
-                )
+        stored = self.block_at_height(height)
+        if stored is not None and checkpoint_hash(stored.header) == block_hash_hex:
+            return FinalityCheckpoint(
+                height=stored.height,
+                block_hash=block_hash_hex,
+                state=stored.state,
+            )
         return None
 
     def _checkpoint_for(self, block: Block) -> FinalityCheckpoint | None:
@@ -323,7 +350,7 @@ class Chain:
             for stored in reversed(self.ancestors(candidate.block_hash))
             if stored.height > fork.height
         )
-        self._tip = candidate.block_hash
+        self._adopt(candidate.block_hash)
         return Reorg(
             old_tip=old_tip,
             new_tip=self._tip,
