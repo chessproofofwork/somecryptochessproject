@@ -216,9 +216,9 @@ def test_open_epoch_closes_the_previous_epoch() -> None:
 def test_open_epoch_carries_the_cooldown_window() -> None:
     """The roster the relay pairs from names who each miner may not face again.
 
-    The window is the rule ``check_proof`` enforces, read off the same
-    ``MinerStats`` counters, so the hint the relay sees and the rule the block
-    applies cannot drift apart.
+    The window is the rule ``pair()`` reads and ``verify_pairing`` recomputes, off
+    the same ``MinerStats`` counters, so the hint the relay sees and the pairing a
+    block accepts cannot drift apart.
     """
     params = DEVNET.model_copy(update={"opponent_cooldown": 3})
     epoch = first_matchable_epoch(params)
@@ -232,7 +232,14 @@ def test_open_epoch_carries_the_cooldown_window() -> None:
     assert record.roster[alice].recent_opponents == tuple(sorted((bob, carol)))
     assert record.roster[bob].recent_opponents == (), "that game is older than the window"
     assert record.roster[carol].recent_opponents == (), "only alice has history here"
-    assert state.recent_opponents(alice, epoch) == record.roster[alice].recent_opponents
+
+    # The record is a snapshot taken now, and the pairing rule reads it rather
+    # than the counters: a game settled by the block that opens the epoch is in
+    # no hint for that epoch, which is why the rematch settles instead of being
+    # refused later (tests/unit/test_chain_cooldown.py).
+    state.stats(alice).last_opponent_epoch["sccpt1dlater"] = epoch
+    assert "sccpt1dlater" in state.recent_opponents(alice, epoch)
+    assert "sccpt1dlater" not in record.roster[alice].recent_opponents
 
 
 def test_a_zero_cooldown_records_no_window() -> None:

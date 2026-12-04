@@ -10,6 +10,18 @@
 | **Method** | Every writer and reader of `MinerStats.last_opponent_epoch` and `EpochRecord.roster[*].recent_opponents` traced to its call site; one chain-level proof of concept (Appendix A) that drives the relay's own `pair()`, then `verify_win_proof`, `Mempool.add_proof` and `check_proof` on the same proof; a read of every test that touches the cooldown (Section 4); baseline `ruff`, `mypy` and the full suite before and after; a read-through of the browser-side mirrors |
 | **Baseline** | `ruff check src tests` clean, `ruff format --check` clean, `mypy src` clean (102 files), `pytest` green (Section 5). Nothing below is caught by the suite as it stands, and nothing in this report changes a file. |
 
+> **Status (2026-12-03, `sccp 0.59.0`).** The tree moved after this report was
+> written: `702c407` ("revert anti-collusion logic", 0.58.0) removed the
+> funder/subnet/ASN projection and the registration `endpoint`, which leaves the
+> cooldown as pairing's only soft constraint, and `9cb8d18` edited section 7 of
+> `PROTOCOL.md`. Re-run against that tree, **H-01 reproduces unchanged** -- the
+> epoch-4 hint is empty beside counters that already name the opponent, `pair()`
+> returns the rematch, `verify_win_proof` accepts it, and the mempool and
+> `check_proof` both refuse it -- M-02 is untouched, and L-03 is still live in
+> sections 7 and 12.2. All three are fixed in 0.59.0 by deleting the live-counter
+> branch rather than by adding a third reader; section 7 records the fix and where
+> 3.1.6 A's sketch was wrong.
+
 The cooldown is the one rule in this tree with two readers that have to agree.
 `pair()` steers the relay away from a rematch by reading each miner's
 `recent_opponents` off the epoch record, and `check_proof` refuses a proof that
@@ -629,13 +641,76 @@ interaction was never noticed.
 
 ---
 
+## 7. Resolution (`sccp 0.59.0`)
+
+All three findings were still live at `9cb8d18` and are fixed in `0.59.0`.
+
+**H-01 and M-02 are one change.** `chain/block.py: check_proof` no longer reads
+`MinerStats.last_opponent_epoch`: the branch is deleted, and the window is
+measured once, on the epoch record's roster. The invariant is 3.1.6's own
+sentence -- *the cooldown a proof is judged by is the cooldown the pairing was
+derived from* -- and the recomputation that already existed meets it:
+`verify_win_proof` calls `verify_pairing` with `params.opponent_cooldown`
+(`protocol/verification.py:335-342`), which re-derives the round from the roster,
+hint included. A proof for a rematch the hint steered away from is refused as
+`pairing`; a proof for a rematch the round could not avoid is accepted, which is
+what section 7 promises. Because the rule now lives in the verifier, `sccp verify
+proof` and a node give the same verdict: M-02 is not a second patch, it is this
+one.
+
+**Why 3.1.6 A's sketch was not used.** It tested
+`proof.loser in entry.recent_opponents` in `verify_win_proof`. On a two-seat
+roster the hint lists the opponent and `pair()` has no swap, so that test refuses
+the only matchup the record can produce: the game is stranded exactly as before,
+one epoch later, on the smallest rosters -- a fresh devnet, the `--on-chain` demo,
+and any mainnet epoch with two eligible miners. Its own bullet, "the 'accepted if
+no swap exists' case now settles", cannot be true of it. Judging the *derived
+pairing* has no such case: `pair()` returns only matchups the verifier accepts, so
+no roster can emit a proof the chain refuses.
+
+**Cost, stated plainly.** The window is the boundary snapshot, so it does not
+cover the epoch the record was opened in (3.1.5) and it is soft where no swap
+exists. That is weaker than `PROTOCOL.md` claimed and weaker than `check_proof`
+enforced; what changes is that it is a rule a relay can read and a verifier can
+reproduce, instead of a refusal nothing could predict. 3.1.6 B -- a record that
+also carries the epoch's settled pairs -- cannot close the cross-epoch hole,
+because a record is opened before those games settle, and it needs this
+relaxation for `E - 1` anyway.
+
+**L-03.** Sections 7 and 12.2 of `PROTOCOL.md` now say the rule is the pairing's,
+name the blind spot, and drop the "measure the same window" sentence;
+`WHITEPAPER.md` 10.1/12.4/16.3 and `THREAT_MODEL.md` say the same where they made
+the same claim, and `State.recent_opponents`'s docstring no longer points at
+`check_proof`.
+
+**Tests.** `tests/unit/test_chain_cooldown.py::
+test_a_rematch_the_record_cannot_avoid_settles` is Appendix A's PoC inverted: the
+same setup, settling the epoch-4 rematch in a block instead of pinning two
+refusals. `test_chain_mempool.py::test_a_cooldown_reads_the_roster_not_the_live
+_counters` pins that injected counters no longer decide anything (it replaces
+`test_a_rematch_needs_a_cooldown_above_zero`, which asserted the bug),
+`test_verification.py::test_a_rematch_the_window_cannot_avoid_still_verifies`
+pins the two-seat case the sketch would have broken, and
+`::test_a_rematch_the_hint_steers_away_from_names_the_cooldown` pins the refusal
+message, which now names the cooldown instead of the generic pairing text.
+
+Re-validated at 0.59.0: `ruff check src tests` clean, `ruff format --check` 219
+files, `mypy src` clean (101 files), `pytest` 1768 passed, 12 deselected. The
+counts differ from section 5 because 0.58.0 deleted `tests/unit/test_provenance.py`.
+
+---
+
 ## Appendix A -- the proof of concept
 
 Saved as `tests/unit/test_poc_cooldown.py`, run as in Section 5, then deleted: it
 is a demonstration, not a regression test, and its final four assertions pin the
 *bug* (an empty hint, a rematch, two refusals) rather than the intended
 behaviour. The version below is the one that produced Section 3.1.1, after
-`ruff format`.
+`ruff format`. On `0.58.0` and later it needs one edit to run: `build_register`
+no longer takes `endpoint`, because that release removed the field from the
+registration (`build_register(accounts[name].keypair, engine="mock-v1")`). The
+regression test that replaced it, `tests/unit/test_chain_cooldown.py`, carries
+that edit and the inverted assertions.
 
 ```python
 """Temporary PoC for the opponent-cooldown inconsistency (audit 12-3-26)."""

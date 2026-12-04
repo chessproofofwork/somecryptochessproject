@@ -384,10 +384,14 @@ violation is accepted if no swap exists. An odd miner sits the round out.
 - Soft constraint: a recent opponent, when `opponent_cooldown > 0`. It is the
   only one, and it is chain state: `State.open_epoch` writes each member's
   `recent_opponents` as the opponents it played inside `opponent_cooldown`, read
-  from `MinerStats.last_opponent_epoch` (the same counters the block rule of
-  section 12.2 reads). `NetworkParams.roster_recency_height` names the first
-  boundary that fills it; `None`, what every chain launched by this tree
-  carries, means every epoch.
+  from `MinerStats.last_opponent_epoch`. `NetworkParams.roster_recency_height`
+  names the first boundary that fills it; `None`, what every chain launched by
+  this tree carries, means every epoch.
+  The window is read when the epoch opens, so a game settled at or after that
+  boundary is in no hint for the epoch it opened: a rematch the record cannot
+  steer away from is paired, accepted and settled. That is the whole of the
+  constraint. There is no second check against the live counters, because one
+  would refuse games a relay had just paired from the record the chain serves.
 - Nothing else may move a pair. The roster is the epoch record's: `public_key`,
   `max_games`, `variant` and `recent_opponents`. `roster_root` commits the public
   key and the quota, plus the variant when it is not `standard` (section 11), and
@@ -404,7 +408,9 @@ violation is accepted if no swap exists. An odd miner sits the round out.
 - Verification recomputes the pairing from the roster it is handed and requires
   the proof's matchup to be the one that comes out, so every constraint that can
   change the result has to travel with the roster. `recent_opponents` does, in
-  the epoch record; nothing else does.
+  the epoch record; nothing else does. This recomputation is where the cooldown
+  is enforced: a proof for a rematch the hint steered the round away from is
+  refused (`pairing`), and one for a rematch the round could not avoid settles.
 - Quota defaults to `max(0, min(max_games, rounds_per_epoch) - round)`: one game
   per miner per round, so a booked quota of `g` allows `g` rounds. Explicit
   quotas override the default.
@@ -1509,15 +1515,19 @@ epoch that ended before this block's epoch and that has a matchable roster, with
 the winner on that roster; use a `game_hash` and `proof_id` not already on the
 chain and not repeated in the block; sit inside
 `(epoch_end, epoch_end + claim_window]`, i.e. settle from the first block of the
-next epoch until the claim window closes; respect the `opponent_cooldown` against
-the winner's previous games (a cooldown of `0` disables the rule, which is how
+next epoch until the claim window closes; carry the matchup the epoch roster and
+beacon derive, which is where `opponent_cooldown` applies -- a rematch of two
+miners that either one's `recent_opponents` lists is refused when the round could
+have paired them differently (a cooldown of `0` disables the rule, which is how
 testnet and devnet let a small roster settle every game it plays; mainnet keeps
 `4`); declare `low_ply` as `plies < variant.min_plies`; and carry
 `move_evidence` only for `checkmate` and `clock_evidence` for `time_forfeit`.
-The cooldown is the enforcement half of the pairing hint in section 7: the
-winner's `MinerStats.last_opponent_epoch` decides both the roster's
-`recent_opponents` and this rejection, so a relay reading the roster and a block
-checking the proof measure the same window.
+The cooldown is measured once, on the roster section 7 describes: `open_epoch`
+fills `recent_opponents` from `MinerStats.last_opponent_epoch`, a relay pairs
+from that record, and a block recomputes the same pairing from it, so the window
+a relay steers by and the window a block refuses by are one object. The counters
+are not read again here: they move as proofs apply, and a record opened at a
+boundary cannot carry what the block that opened it settles.
 Proofs are ordered by `proof_id`, which makes the body canonical.
 
 The exception is the *heartbeat*: past the bootstrap window a block may instead

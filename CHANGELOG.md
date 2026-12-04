@@ -5,6 +5,50 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
+## [0.59.0] - 2026-12-03
+
+The cooldown-settles release. `State.open_epoch` fills each roster member's
+`recent_opponents` from the counters as of the boundary block, and that block's
+own proofs apply *after* the record is built, so an epoch's hint can never name an
+opponent inside one epoch of the boundary. `check_proof` then read those counters
+again at settlement, where they had moved. A rematch the relay had paired from the
+record -- the only pairing `verify_pairing` accepts -- was therefore refused by
+the block and by the mempool, and by nothing else: the game was played, both seats
+signed, and no block could ever carry the proof, so the reward was lost with
+nothing on chain to point at. The same split ran the other way offline, where
+`sccp verify proof` accepted a proof every node rejected.
+
+### Changed
+
+- **The cooldown is a pairing rule, not a second settlement rule (consensus).**
+  `chain/block.py: check_proof` no longer tests `MinerStats.last_opponent_epoch`
+  against the winner's opponent. The window is measured once, on the roster the
+  epoch record carries: `pair()` steers away from a listed opponent while another
+  candidate exists, `verify_pairing` re-derives exactly that pairing inside
+  `verify_win_proof`, and a rematch the round could not avoid settles instead of
+  being refused afterwards. Validation and offline verification are now one rule,
+  and no proof a relay can pair from `/v1/epochs/{e}` is refused.
+- **A cooldown refusal says so.** `verify_win_proof` names the cooldown when the
+  roster's window is what moved the round, instead of the generic "matchup is not
+  the one this roster and beacon produce".
+
+### Notes
+
+- **Replay is unchanged.** The change only removes a refusal, so every block a
+  chain accepted under 0.58 validates under 0.59. What changes is that a *new*
+  block may carry a proof a 0.58 node refuses, so a chain with the cooldown on
+  (mainnet) moves every node together. Testnet and devnet run
+  `opponent_cooldown = 0`, where the rule is inert.
+- **What it costs.** The window is one boundary stale, so a pair can meet in
+  consecutive epochs and settle both games when the round has no other pairing.
+  Those are exactly the games 0.58 refused to settle at all; `PROTOCOL.md` 7 and
+  12.2, `WHITEPAPER.md` 10.1/12.4/16.3 and `THREAT_MODEL.md` now say the rule is
+  the pairing's, and where its edge is.
+- Tests: `test_chain_cooldown.py::test_a_rematch_the_record_cannot_avoid_settles`
+  (boundary to block, with a cooldown of 4), `test_chain_mempool.py::
+  test_a_cooldown_reads_the_roster_not_the_live_counters`, and
+  `test_verification.py::test_a_rematch_the_hint_steers_away_from_names_the_cooldown`.
+
 ## [0.58.0] - 2026-12-03
 
 The beacon-only pairing release. Three things left the tree, and they were the
