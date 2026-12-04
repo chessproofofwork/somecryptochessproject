@@ -389,10 +389,11 @@ violation is accepted if no swap exists. An odd miner sits the round out.
   boundary that fills it; `None`, what every chain launched by this tree
   carries, means every epoch.
 - Nothing else may move a pair. The roster is the epoch record's: `public_key`,
-  `max_games`, `variant` and `recent_opponents`. `roster_root` commits the first
-  three (section 11) and the record itself, which is consensus state, carries the
-  cooldown window. A relay has no second source to consult: the pairing is the
-  beacon's, and every node that reads the epoch record derives the same list.
+  `max_games`, `variant` and `recent_opponents`. `roster_root` commits the public
+  key and the quota, plus the variant when it is not `standard` (section 11), and
+  the record itself, which is consensus state, carries the cooldown window. A
+  relay has no second source to consult: the pairing is the beacon's, and every
+  node that reads the epoch record derives the same list.
   Earlier revisions let a node project a funder, a subnet and an ASN off chain
   and let those steer a pair; a fact the chain could not derive meant a matchup
   `verify_pairing` refused, so the game could not settle, and two honest miners
