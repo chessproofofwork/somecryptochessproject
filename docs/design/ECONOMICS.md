@@ -138,11 +138,11 @@ it, and only the first is consensus:
 2. **Pairing diversity.** `protocol/pairing.py` prefers pairs that differ in
    funder, subnet and ASN (and, on mainnet, were not recent opponents). A pair
    that wants to play itself must be paired with itself, which the heuristic
-   makes less likely when other miners are available. The node now derives
+   makes less likely when other miners are available. The node derives
    `funder`, `subnet` and `asn` for the roster it serves (`node/provenance.py`),
-   so this heuristic has data instead of empty strings; it is still a
-   preference, not a rule, and an attacker with enough identities in enough
-   places defeats it.
+   so this heuristic has data instead of empty strings; the values stay off chain
+   by design (`WHITEPAPER.md` section 10.5), it is still a preference, not a rule,
+   and an attacker with enough identities in enough places defeats it.
 3. **Detection and slashing.** There is no consensus rule that proves
    self-play; only timeout and stall evidence is slashable (10% of the loser's
    bond on a proven stall). A self-play pair that plays legal chess is

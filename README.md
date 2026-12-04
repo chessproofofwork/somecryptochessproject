@@ -257,9 +257,11 @@ it uses layered economic and structural defences:
    value of a claim. A proven stall or contradictory clock receipts are
    slashable (`docs/design/BONDS.md` §1-2); there is no quality or collusion
    fraud proof.
-2. **Pairing constraints.** The pairing algorithm refuses (where possible) to
-   match two identities that share an endpoint, /24 prefix, ASN or registration
-   funder; it also forbids rematches inside a window.
+2. **Pairing constraints.** The beacon picks the pairing, and the algorithm
+   separates two identities that share a `/24` prefix (or `/64`), an ASN or a
+   funding account, and it rejects a rematch inside a window. Only the rematch
+   window is consensus: the other three are a node-derived projection the relay
+   applies, deliberately kept off the chain ([WHITEPAPER §10.5](docs/design/WHITEPAPER.md#105-collusion-signals-why-funder-subnet-and-asn-stay-off-the-chain)).
 3. **Co-signatures.** The loser must sign the finished transcript to complete a
    proof. Refusing leaves the game without a valid proof; there is no separate
    match bond, and a liveness failure is not slashed.
@@ -376,7 +378,7 @@ Anvil (chain id `31337`), testnet to Sepolia (`11155111`) and mainnet to Ethereu
 
 ## 5. Repository layout
 
-Every module below ships in the 0.56.0 tree. Comments name the module's main
+Every module below ships in the 0.57.0 tree. Comments name the module's main
 responsibility rather than a construction phase.
 
 ```text
@@ -734,7 +736,9 @@ The work that remains is operational and economic rather than foundational:
 - add metrics and alerting;
 - mix drand into production beacons (the pinned verifier and the offline check
   ship; `epoch_beacon` and the miner do not request a signature yet);
-- populate the roster's funder/subnet fields so pairing diversity has real data;
+- measure whether the node's off-chain provenance projection
+  (`funder`/`subnet`/`asn`) actually separates same-funder identities before a
+  relay leans on it;
 - harden storage, peer networking, faucet limits and miner/relay resilience;
 - complete the audit, economic review and mainnet go/no-go decision.
 
@@ -753,8 +757,10 @@ The prioritized list, acceptance criteria and improvement areas are in
 - **Move quality is not checked at all.** A proof is valid if the game replays;
   how well it was played never enters validation. A bad engine prices itself out
   by losing, and no bond or panel is asked to judge intent.
-- **Sybil resistance is economic.** Bonds and diversity constraints raise the
-  cost of self-play; they do not make it impossible.
+- **Sybil resistance is economic.** Bonds and the beacon-chosen pairing raise the
+  cost of self-play; they do not make it impossible. The funder/subnet/ASN
+  separation hints are a node projection the relay applies and are deliberately
+  never chain state ([WHITEPAPER §10.5](docs/design/WHITEPAPER.md#105-collusion-signals-why-funder-subnet-and-asn-stay-off-the-chain)).
 - **Finality is a bond-weighted checkpoint, not a signature by one operator.**
   An epoch-boundary block becomes final once roster seats holding 2/3 of the
   eligible bonded weight attest to it; the chain refuses a conflicting heavier

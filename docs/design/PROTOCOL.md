@@ -383,6 +383,30 @@ violation is accepted if no swap exists. An odd miner sits the round out.
 - Hard constraints: distinct addresses, both in the roster, both with quota.
 - Soft constraints: shared funder, subnet or ASN, and a recent opponent when
   `opponent_cooldown > 0`.
+- The recent-opponent hint comes from the chain: `State.open_epoch` writes each
+  member's `recent_opponents` as the opponents it played inside
+  `opponent_cooldown`, read from `MinerStats.last_opponent_epoch` (the same
+  counters the block rule of section 12.2 reads). `NetworkParams.
+  roster_recency_height` names the first boundary that fills it; `None`, what
+  every chain launched by this tree carries, means every epoch.
+- Funder, subnet and ASN are not consensus state, and they are not to become any.
+  A node derives them off chain (`node/provenance.py`) and `/v1/epochs/{e}`
+  serves them beside the roster as a projection. `funder` is the sender of the
+  first inbound `transfer` that is not the network's faucet; `subnet` the IPv4
+  `/24` or IPv6 `/64` of a registered endpoint, resolved only behind
+  `--resolve-endpoints` (off by default); `asn` the entry in the bundled
+  `data/asn_table.json`. Three reasons keep them out of the rules: honest nodes
+  differ (DNS answers, registered endpoints, table versions), so a consensus rule
+  that read them would fork; the label is spoofable for the price of one extra
+  funding key, so permanence would buy nothing; and the table is maintained
+  software rather than a protocol constant. `roster_root` commits only
+  `{public_key, max_games, variant}` (section 11), which is what lets a node
+  enrich the roster copy it serves without moving a root.
+- Verification recomputes the pairing from the roster it is handed and requires
+  the proof's matchup to be the one that comes out, so every soft constraint
+  that can change the result has to travel with the roster. A relay that applies
+  one the verifier cannot see -- a funder, say -- produces a matchup the chain
+  refuses.
 - Quota defaults to `max(0, min(max_games, rounds_per_epoch) - round)`: one game
   per miner per round, so a booked quota of `g` allows `g` rounds. Explicit
   quotas override the default.
@@ -1369,7 +1393,10 @@ compares the result with the header's `state_root`.
 
 `roster_root` is the sorted fold of section 1 over the epoch's roster,
 committing only `{public_key, max_games}` per member plus `variant` for
-non-standard members. Both roots are recomputed rather than trusted.
+non-standard members. Both roots are recomputed rather than trusted. Committing
+only those two fields is what lets an epoch record carry the recent-opponent hint
+of section 7 without moving the root: the hint changes which pairing a proof may
+use, never the header a boundary block commits.
 
 Snapshots are JSON with the top-level keys `network`, `height`, `tip_hash`,
 `accounts`, `proofs`, `proof_ids`, `matches`, `miner_stats`, `epochs`,
@@ -1479,6 +1506,10 @@ the winner's previous games (a cooldown of `0` disables the rule, which is how
 testnet and devnet let a small roster settle every game it plays; mainnet keeps
 `4`); declare `low_ply` as `plies < variant.min_plies`; and carry
 `move_evidence` only for `checkmate` and `clock_evidence` for `time_forfeit`.
+The cooldown is the enforcement half of the pairing hint in section 7: the
+winner's `MinerStats.last_opponent_epoch` decides both the roster's
+`recent_opponents` and this rejection, so a relay reading the roster and a block
+checking the proof measure the same window.
 Proofs are ordered by `proof_id`, which makes the body canonical.
 
 The exception is the *heartbeat*: past the bootstrap window a block may instead

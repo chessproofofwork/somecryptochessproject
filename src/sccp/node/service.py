@@ -1301,7 +1301,14 @@ class NodeService:
         (``funder``/``subnet``/``asn``), which the relay's pairing heuristics
         read. ``roster_root`` is the root the chain committed to and does not
         cover those fields, so filling them cannot change what a verifier
-        checks.
+        reads off the root.
+
+        It can change the pairing, though, and consensus recomputes that: a
+        swap a relay makes for a funder, subnet or ASN the chain cannot derive
+        is a matchup ``verify_pairing`` refuses, which leaves the game
+        unsettleable (PROTOCOL.md section 7). The recent-opponent hint does not
+        have that problem because the epoch record carries it; these three are
+        advisory and only safe while they do not steer a pair.
         """
         record = self.chain.state.epochs.get(epoch)
         seeded = self.beacons.get(epoch)

@@ -319,7 +319,11 @@ def _drand_mixed_match(
         book=chain.book,
         beacon=mixed,
         roster={
-            address: RosterEntry(address=address, max_games=member.max_games)
+            address: RosterEntry(
+                address=address,
+                max_games=member.max_games,
+                recent_opponents=member.recent_opponents,
+            )
             for address, member in record.roster.items()
         },
         public_keys=chain.state.public_keys(),
