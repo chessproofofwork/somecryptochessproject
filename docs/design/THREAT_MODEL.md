@@ -309,11 +309,11 @@ loses nothing by picking the beacon it prefers.
 
 ## 7. Explicit non-goals
 
-- **Privacy.** Addresses, PGNs, timestamps, pool reserves, HTLC preimages once
-  claimed and open bridge orders are public. A DEX trade is visible before it
-  settles unless the trader pays for the opt-in commit-reveal pair
-  (`PROTOCOL.md` 10.8), which hides the terms until the reveal block and still
-  names the address; a symmetric HTLC reveals the secret to both chains.
+- **Privacy.** Addresses, registration endpoints, PGNs, timestamps, pool reserves,
+  HTLC preimages once claimed and open bridge orders are public. A DEX trade is
+  visible before it settles unless the trader pays for the opt-in commit-reveal
+  pair (`PROTOCOL.md` 10.8), which hides the terms until the reveal block and
+  still names the address; a symmetric HTLC reveals the secret to both chains.
 - **Order-flow protection.** No private mempool: an order's size and floor are
   visible before its block exists unless it was committed first, and a
   commitment identifies the sender and its block. Ordering *inside* a block buys

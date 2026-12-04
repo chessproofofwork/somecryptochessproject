@@ -1035,6 +1035,17 @@ inside the curve and stays in the input reserve, so it belongs to the pool's
 liquidity providers rather than to the miner. Every DEX transaction still pays
 its ordinary fee in native ZQWX.
 
+`endpoint` -- the registration field every miner and clock witness must supply --
+is stored and never trusted. The only check is shape: a non-empty, printable
+string of at most 256 characters. No consensus rule reads the value, the chain
+never dials it, and the single consumer is the node's off-chain provenance
+projection of section 7. It stays in the account leaf (`state_root`) so
+"where this bonded identity can be reached" has a timestamped home no relay
+owns, and because dropping a leaf field would change every state root;
+`update_registration` rewrites it for the price of one transaction. WHITEPAPER
+sections 13.3 and 16.6 state the consequences: it is a claim an operator may
+point at a front proxy or a placeholder, and it is enumerable by anyone.
+
 ### 10.3 Coinbase
 
 Every block above genesis carries exactly one coinbase: an *unsigned* `transfer`

@@ -1386,6 +1386,17 @@ not spent. Unregistering starts an unbonding period; the bond becomes
 withdrawable only after it matures. This makes identity cheap enough to test but
 expensive enough to mass-produce at mainnet parameters.
 
+The endpoint is a claim, not a capability. The chain requires the field to be
+present and printable and checks nothing else: no consensus rule reads its
+value, the chain never dials it, and its only consumer is the node's off-chain
+provenance projection (section 10.5). A miner can therefore point it at a front
+proxy, at a name, or at an address it does not own and still be registered. It
+stays on chain for two reasons: "where this bonded identity can be reached"
+needs an attributable, timestamped home that no relay owns, and the field sits in
+the account leaf, so removing it would change every state root. The engine
+string beside it is the opposite case: a commitment the proofs are checked
+against, not an advertisement.
+
 Clock witnesses register separately with `clock_witness_bond`. Their bond is
 the collateral for receipt equivocation. Testnet sets it low; mainnet raises it.
 Bonds are not a proof of personhood. They are a cost and a slashing target.
@@ -2108,6 +2119,18 @@ metadata may include an endpoint and engine string, and matches reveal which
 miners played. A miner's address is linkable across epochs unless it rotates
 keys, and rotating keys costs new bonds and registration. The protocol is not a
 privacy system and makes no confidentiality claim.
+
+The registration endpoint deserves its own line, because it is the field readers
+expect to be private. It is a free-text claim the chain only shape-checks: one
+query enumerates every endpoint in a roster, the value is permanent in the
+account leaf and in the historic `register` transactions, and it is free to
+fake, because neither consensus nor a node in this tree ever dials it — a
+deployment's relay may, which is the only thing a false value costs. It is also
+the field an operator can most cheaply refuse to make real: a front proxy, a
+disposable name or a parked placeholder keeps the real host off the chain, and a
+node that leaves `--resolve-endpoints` off never publishes its own reading of
+anyone else's location either. What none of that hides is the rest of the
+record — the key, the funder, the engine fingerprint and the games themselves.
 
 ### 16.7 The quality layer that was removed
 
