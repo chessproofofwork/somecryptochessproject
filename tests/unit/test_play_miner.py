@@ -28,6 +28,7 @@ from sccp.crypto.pq import hybrid_keypair_from_seed
 from sccp.devnet import GENESIS_EPOCH
 from sccp.miner.matchmaker import ResignRequest
 from sccp.protocol.clocks import FIXED_TIME_CONTROL
+from support import load_genesis_ignoring_declared_hash
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "play_miner.py"
 """The script under test."""
@@ -41,6 +42,9 @@ OFFLINE_TESTNET = NetworkParams.model_validate(
         "drand_chain": None,
         "drand_period_seconds": None,
         "drand_genesis_time": None,
+        # A different rule set is a different chain, so the shipped pin (which
+        # names the drand-on genesis) cannot apply (audit D-14).
+        "genesis_hash": None,
     }
 )
 """Testnet with the drand switch off, for a chain built without a network.
@@ -429,6 +433,9 @@ def _offline_networks(play: ModuleType, monkeypatch: Any) -> None:
         return OFFLINE_TESTNET if name == "testnet" else real(name)
 
     monkeypatch.setattr(play, "get_network", lookup)
+    # The offline profile is a different rule set, so the shipped document's
+    # declared hash does not describe its genesis (audit D-14).
+    monkeypatch.setattr("sccp.node.service.load_genesis", load_genesis_ignoring_declared_hash)
 
 
 def test_the_on_chain_table_bootstraps_a_testnet_chain(

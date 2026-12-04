@@ -2,7 +2,7 @@
 
 ## Chess as proof of work
 
-**Whitepaper for protocol v1 · reference implementation 0.59.0 · December 2026**
+**Whitepaper for protocol v1 · reference implementation 0.60.0 · December 2026**
 
 > **Scope.** This document explains how the current reference implementation
 > works end to end: identity, chess proofs, matchmaking, the ledger, consensus,
@@ -1895,9 +1895,18 @@ senders only affect the abuse score.
 ### 15.4 Fanout and peer scoring
 
 After accepting a new object, the node chooses up to four eligible peers at
-random, excluding the sender. It returns the fanout plan to the caller, which
-may relay the envelope. Duplicates are not re-applied; they are still counted
-for deduplication and may be returned to the caller.
+random, excluding the sender, and forwards the envelope it received to them —
+verbatim, so the origin's signature still identifies the author and a relay
+cannot forge or launder an object. Fanout is capped at four concurrent
+deliveries and happens only for an object this node newly applied, so duplicates
+are not re-applied and not re-sent. A peer that refuses a delivery is scored
+against like any other failed exchange; the client that submitted the object is
+still told its object was accepted, because it was.
+
+The relay carries envelopes, not local writes: an object a client posts to this
+node's own write routes (`POST /v1/tx`, `/v1/proofs`, an order cancel) is applied
+here and left to the peers' pull-sync, because re-enveloping it would need a node
+identity to sign with.
 
 The peer table is bounded (64 by default). Each failure increments a counter;
 three consecutive failures ban the peer for 300 seconds. A success clears the
@@ -1947,23 +1956,33 @@ The store is one SQLite database with:
 
 - `meta` — schema version, network id, tip hash, height;
 - `blocks` — canonical block JSON keyed by hash, with height, parent and
-  cumulative work, plus a `tip` flag;
-- `snapshots` — periodic state snapshots keyed by height.
+  cumulative work;
+- `snapshots` — periodic state snapshots keyed by height, newest four kept by
+  default (`--snapshot-keep`, `0` keeps every one).
 
 WAL mode allows reads during writes. The schema version is checked at startup;
 an incompatible database fails loudly instead of being misread. A database is
 bound to one network id and refuses to open under another.
 
-A snapshot is a cache, never a trusted state. On restart the node rebuilds the
-chain by replaying every stored block through validation, then loads the latest
-snapshot and checks that its state root agrees with the replayed state at that
-hash. A snapshot that will not load at all — a corrupt row, or one holding an
-account this build refuses to construct — is logged and ignored, and so is one
-whose root disagrees with the replay: either way the node replays, because replay
-is the authority and a cache must never be the reason a node cannot start. A
-stored tip that disagrees with the block table is the exception and stays a hard
-error, because that is the database contradicting itself rather than a stale
-cache.
+A snapshot is a cache, never a trusted state, and it is a cache that is
+actually used: a restart seeds the chain from the newest snapshot and replays
+only the blocks above it. Two checks make that safe. The snapshot block's own
+header commits to the root of the state it produces, so a row that does not
+reproduce that root is dropped before anything is connected; and the first block
+after the snapshot commits to the root of the whole state it produces, so a
+wrong balance, a missing account or a stale registry fails that block and the
+node falls back to replaying from genesis. A snapshot that will not load at all —
+a corrupt row, or one holding an account this build refuses to construct — is
+dropped the same way. `--from-scratch` skips the cache deliberately. A stored tip
+that disagrees with the block table is the exception and stays a hard error,
+because that is the database contradicting itself rather than a stale cache.
+
+The chain keeps a bounded window of states in memory (`state_window`, four by
+default: the tip's last four blocks plus genesis). A reorg deeper than the window
+reconnects the branch by replaying from the nearest retained ancestor — the same
+validation that admitted the block — so retention is a memory policy rather than
+a property of the chain, and a year of blocks no longer costs a full ledger copy
+per block.
 
 The snapshot interval comes from the network's `snapshot_interval`: 100 blocks by
 default, 200 on testnet, because halving the block time doubled every
@@ -2304,8 +2323,11 @@ sccp --data-dir ./data node run --network testnet --port 8645
 ```
 
 The node opens `./data/chain.sqlite`, replays the chain, serves the API and
-accepts gossip. Add `--peer http://host:8645` to pull-sync at startup; repeat
-`--peer` for several URLs. If a peer is down, the node warns and continues.
+accepts gossip. Add `--peer http://host:8645` to pull-sync at startup and to give
+the relay somewhere to push: an object a node accepts is forwarded to its named
+peers, so a wallet that submits to one node does not have to submit to all of
+them (`--no-relay` turns that off). Repeat `--peer` for several URLs. If a peer
+is down, the node warns and continues.
 
 Inspect the same data directory with read-only commands:
 

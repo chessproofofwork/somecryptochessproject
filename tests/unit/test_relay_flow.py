@@ -405,8 +405,11 @@ def test_relay_restarts_over_its_own_store(signed_match, tmp_path: Path) -> None
 
 
 def test_node_stub_shares_protocol_models(signed_match) -> None:
+    # The stub app only has to answer reads, so it runs on the shipped network:
+    # the match's own params are a one-ply rule set whose genesis is a different
+    # chain, and ``create_app`` reads the shipped genesis file (audit D-14).
     app = create_node_app(
-        signed_match.params,
+        DEVNET,
         beacons={signed_match.beacon.epoch: signed_match.beacon},
     )
     client = TestClient(app)

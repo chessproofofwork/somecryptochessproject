@@ -27,32 +27,46 @@ A future token registers its own entry before it builds its
         )
     )
 
-This module deliberately does not import :mod:`sccp.config`: configuration
-imports the registry to validate a variant, so the dependency must point one
-way only.
+This module implements the registry that lives in :mod:`sccp.variants`: the
+board factories, the opening book and the beacon-selected start positions. It
+registers the two built-in variants and python-chess's fixed-start variants at
+import time, so importing it is what makes the registry fully functional.
+
+The dependency points one way: :mod:`sccp.config` imports the *registry*
+(``sccp.variants``), which knows nothing about chess, and this module imports
+``config``. That is what keeps ``import sccp.config`` free of a game engine
+(audit D-09).
 """
 
 from __future__ import annotations
 
 import hashlib
-import re
-from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from collections.abc import Callable
 from typing import Final
 
 import chess
 import chess.variant
 
 from sccp.errors import ConfigError
-
-STANDARD_VARIANT: Final = "standard"
-"""The native ZQWX variant. It is first in every network's variant list."""
-
-CHESS960_VARIANT: Final = "chess960"
-"""Fischer Random: the same pieces, a shuffled back rank and 960 start positions."""
-
-CHESS960_POSITIONS: Final = 960
-"""Number of legal Fischer Random start positions."""
+from sccp.variants import (
+    CHESS960_POSITIONS,
+    StartPosition,
+    VariantRules,
+    canonical_fen_text,
+    canonical_opening_line,
+    is_registered_ruleset,
+    normalise_token_start_fen,
+    opening_line_fits,
+    register_variant_rules,
+    registered_rulesets,
+    registered_variants,
+    ruleset_for,
+    ruleset_for_rules,
+    start_position_for,
+    supported_rules,
+)
+from sccp.variants import CHESS960_VARIANT as CHESS960_VARIANT
+from sccp.variants import STANDARD_VARIANT as STANDARD_VARIANT
 
 
 def _normalise_fen(fen: str) -> str:
@@ -125,24 +139,9 @@ def _chess960_board(start_fen: str) -> chess.Board:
     return chess.Board(start_fen, chess960=True)
 
 
-def _canonical_fen_text(fen: str) -> str:
-    """Canonicalise a FEN without its move counters.
-
-    Some python-chess variants keep extra state in the FEN (Crazyhouse pockets,
-    Three-check counters), so only the trailing halfmove/fullmove pair is
-    dropped. Everything before it participates in the comparison.
-    """
-    fields = fen.split()
-    if len(fields) < 4:
-        raise ConfigError("not a FEN")
-    if len(fields) >= 7:
-        return " ".join(fields[:5]) + " 0 1"
-    return " ".join(fields[:4]) + " 0 1"
-
-
 def _canonical_board_fen(board: chess.Board) -> str:
     """Canonicalise a board's own FEN without its move counters."""
-    return _canonical_fen_text(board.fen())
+    return canonical_fen_text(board.fen())
 
 
 def _fixed_start_fen(
@@ -165,115 +164,6 @@ def _fixed_start_fen(
     return normalise
 
 
-_MOVE_NUMBER_PATTERN: Final = re.compile(r"^(?:[0-9]+\.+|\.\.\.)$")
-_RESULT_TOKENS: Final = frozenset({"1-0", "0-1", "1/2-1/2", "*"})
-
-
-def normalise_token_start_fen(ruleset: VariantRules | str, fen: str) -> str:
-    """Canonicalise a fixed token start FEN for ``ruleset``.
-
-    A token may pin the position its games start from instead of using the
-    ruleset's own initial position or a beacon-selected one. The position must be
-    a legal board with at least one move available; its halfmove and fullmove
-    counters are discarded so every node stores and certificates the same
-    spelling. A pinned position takes precedence over a ruleset's beacon
-    ``start_selector``, which is how a Chess960 token can fix one layout.
-    """
-    rules = ruleset_for(ruleset) if isinstance(ruleset, str) else ruleset
-    if not isinstance(fen, str) or not fen.strip():
-        raise ConfigError("a token start FEN must be a non-empty string")
-    try:
-        board = rules.board(fen)
-    except (ValueError, RuntimeError) as exc:
-        raise ConfigError(f"invalid token start FEN {fen!r}: {exc}") from None
-    if not board.is_valid():
-        raise ConfigError(f"invalid token start FEN {fen!r}: the position is not legal")
-    if board.is_game_over(claim_draw=False):
-        raise ConfigError(f"token start FEN {fen!r} is already terminal")
-    raw = board.shredder_fen() if rules.shredder_castling else board.fen()
-    return _canonical_fen_text(raw)
-
-
-def canonical_opening_line(
-    ruleset_name: str,
-    moves: str | Iterable[str],
-    *,
-    start_fen: str | None = None,
-) -> tuple[str, ...]:
-    """Replay a token's opening line and return canonical SAN.
-
-    A registration may spell its opening as SAN or UCI, with or without move
-    numbers. The chain stores SAN because that is what a transcript carries, so
-    the same replay rule decides the stored form and validates it. ``start_fen``
-    replays against a token's pinned start instead of the ruleset's fixed one.
-    Raises :class:`ConfigError` when the line is not legal for the named ruleset.
-    """
-    rules = ruleset_for(ruleset_name)
-    start = (
-        normalise_token_start_fen(rules, start_fen)
-        if start_fen is not None
-        else rules.normalise_start_fen(None)
-    )
-    board = rules.board(start)
-    tokens = moves.split() if isinstance(moves, str) else list(moves)
-    line: list[str] = []
-    for raw in tokens:
-        token = raw.strip()
-        if not token or _MOVE_NUMBER_PATTERN.match(token) or token in _RESULT_TOKENS:
-            continue
-        try:
-            move = board.parse_san(token)
-        except ValueError:
-            try:
-                move = board.parse_uci(token)
-            except ValueError:
-                raise ConfigError(
-                    f"{token!r} is not a legal move for ruleset {ruleset_name!r}"
-                ) from None
-        line.append(board.san(move))
-        board.push(move)
-    if not line:
-        raise ConfigError("an opening line needs at least one move")
-    return tuple(line)
-
-
-def opening_line_fits(
-    ruleset: VariantRules,
-    moves: Iterable[str],
-    *,
-    start_fen: str | None = None,
-) -> bool:
-    """Whether ``moves`` is a legal book prefix under ``ruleset``.
-
-    A network book is written for standard chess. Registered tokens may reuse a
-    ruleset whose fixed position or victory condition rejects some of those
-    lines, so the relay and verifier both ask this question before accepting a
-    selected line. ``start_fen`` checks the prefix from a token's pinned start
-    instead of the ruleset's fixed one.
-    """
-    line = tuple(moves)
-    if line and not ruleset.allow_book_moves:
-        return False
-    try:
-        start = (
-            normalise_token_start_fen(ruleset, start_fen)
-            if start_fen is not None
-            else ruleset.normalise_start_fen(None)
-        )
-        board = ruleset.board(start)
-    except (ConfigError, ValueError):
-        return False
-    for san in line:
-        if board.is_game_over(claim_draw=False):
-            return False
-        try:
-            move = board.parse_san(san)
-        except ValueError:
-            return False
-        board.push(move)
-    return not board.is_game_over(claim_draw=False)
-
-
 def _variant_board(factory: type[chess.Board]) -> Callable[[str | None], chess.Board]:
     """Adapt a python-chess board class to the ruleset callable shape."""
 
@@ -281,138 +171,6 @@ def _variant_board(factory: type[chess.Board]) -> Callable[[str | None], chess.B
         return factory() if fen is None else factory(fen)
 
     return build
-
-
-@dataclass(frozen=True, slots=True)
-class StartPosition:
-    """A deterministic start position selected from the beacon.
-
-    A ruleset whose start is not the ordinary initial position returns one of
-    these instead of an opening-book line. ``moves`` is empty for the variants
-    that ship today; a ruleset may still attach a short forced prefix.
-    """
-
-    line_id: int
-    start_fen: str
-    moves: tuple[str, ...] = ()
-    book_version: str = "none"
-
-
-@dataclass(frozen=True, slots=True)
-class VariantRules:
-    """Everything the protocol needs to know about one chess ruleset.
-
-    ``name`` is the network variant name (``certificate.variant``).
-    ``pgn_rules`` is the PGN ``Rules`` tag. ``board`` receives an already
-    normalised start FEN and must return a board that replays the game.
-    ``normalise_start_fen`` validates the PGN's optional ``FEN`` header and
-    returns the canonical form the certificate carries.
-
-    ``pgn_variant_tags`` lists acceptable ``Variant`` header values; ``None``
-    accepts any value, while an empty set accepts only an absent header.
-    ``pgn_variant_header`` is the canonical value a new certificate emits.
-    """
-
-    name: str
-    pgn_rules: str
-    board: Callable[[str], chess.Board] = chess.Board
-    normalise_start_fen: Callable[[str | None], str] = normalise_standard_start_fen
-    pgn_variant_tags: frozenset[str] | None = frozenset()
-    pgn_variant_header: str | None = None
-    """Canonical ``Variant`` header to emit, or ``None`` to omit it."""
-    chess960: bool = False
-    requires_start_fen: bool = False
-    shredder_castling: bool = False
-    allow_book_moves: bool = True
-    start_selector: Callable[[bytes | str, str], StartPosition] | None = None
-    description: str = ""
-
-    def accepts_variant_header(self, value: str) -> bool:
-        """Whether a PGN ``Variant`` header agrees with this ruleset."""
-        return self.pgn_variant_tags is None or value in self.pgn_variant_tags
-
-
-_REGISTRY: dict[str, VariantRules] = {}
-
-
-def register_variant_rules(rules: VariantRules, *, replace: bool = False) -> VariantRules:
-    """Register a ruleset for a token's ``VariantParams.rules``.
-
-    Registration is explicit because a verifier must know the rules before it
-    can validate a certificate. Re-registering an existing name is refused
-    unless ``replace`` is true, so a typo cannot silently change consensus.
-    """
-    if not rules.name or not rules.pgn_rules:
-        raise ConfigError("a variant ruleset needs a name and a PGN Rules value")
-    if rules.name in _REGISTRY and not replace:
-        raise ConfigError(f"variant ruleset {rules.name!r} is already registered")
-    _REGISTRY[rules.name] = rules
-    return rules
-
-
-def ruleset_for(name: str) -> VariantRules:
-    """Return the registered ruleset for variant ``name``."""
-    try:
-        return _REGISTRY[name]
-    except KeyError:
-        known = ", ".join(sorted(_REGISTRY)) or "none"
-        raise ConfigError(f"unknown variant {name!r}; known variants: {known}") from None
-
-
-def registered_rulesets() -> tuple[VariantRules, ...]:
-    """Every registered ruleset, in registration order."""
-    return tuple(_REGISTRY.values())
-
-
-def registered_variants() -> tuple[str, ...]:
-    """Every registered variant name, in registration order."""
-    return tuple(_REGISTRY)
-
-
-def ruleset_for_rules(pgn_rules: str) -> VariantRules:
-    """Map a PGN ``Rules`` tag back to a registered variant.
-
-    Built-in variants win when two rulesets share a tag. A token that reuses
-    ``Rules: chess`` for an alternative start position should always verify with
-    a certificate expectation, which names the variant explicitly.
-    """
-    matches = [rules for rules in _REGISTRY.values() if rules.pgn_rules == pgn_rules]
-    if not matches:
-        known = ", ".join(sorted({rules.pgn_rules for rules in _REGISTRY.values()}))
-        raise ConfigError(f"unsupported Rules tag {pgn_rules!r}; expected one of: {known}")
-    for rules in matches:
-        if rules.name in (STANDARD_VARIANT, CHESS960_VARIANT):
-            return rules
-    return matches[0]
-
-
-def is_registered_ruleset(name: str) -> bool:
-    """True when ``name`` has a registered ruleset."""
-    return name in _REGISTRY
-
-
-def supported_rules() -> frozenset[str]:
-    """Every PGN ``Rules`` value a registered ruleset may name."""
-    return frozenset(rules.pgn_rules for rules in _REGISTRY.values())
-
-
-def start_position_for(variant: str, beacon: bytes | str, match_id: str) -> StartPosition | None:
-    """Return the beacon-selected start for ``variant``, or ``None`` for a book.
-
-    The selected FEN is canonicalised through the ruleset so a relay and a
-    verifier cannot disagree about its spelling.
-    """
-    rules = ruleset_for(variant)
-    if rules.start_selector is None:
-        return None
-    selected = rules.start_selector(beacon, match_id)
-    canonical = rules.normalise_start_fen(selected.start_fen)
-    return StartPosition(
-        line_id=selected.line_id,
-        start_fen=canonical,
-        moves=selected.moves,
-        book_version=selected.book_version,
-    )
 
 
 def _select_chess960_start(beacon: bytes | str, match_id: str) -> StartPosition:
@@ -424,9 +182,12 @@ register_variant_rules(
     VariantRules(
         name=STANDARD_VARIANT,
         pgn_rules="chess",
+        board=chess.Board,
+        normalise_start_fen=normalise_standard_start_fen,
         pgn_variant_tags=frozenset({"Standard", "Chess"}),
         description="Ordinary chess from the initial position with an opening book.",
-    )
+    ),
+    replace=True,
 )
 
 register_variant_rules(
@@ -443,7 +204,8 @@ register_variant_rules(
         allow_book_moves=False,
         start_selector=_select_chess960_start,
         description="Fischer Random from a beacon-selected back rank.",
-    )
+    ),
+    replace=True,
 )
 
 

@@ -47,7 +47,6 @@ from sccp.errors import (
     SccpError,
 )
 from sccp.miner.epoch_pipeline import EpochPipeline, PipelineAction, TimeoutClaimAction
-from sccp.miner.matchmaker import ClockBundle, MatchView
 from sccp.protocol.clocks import (
     MatchClock,
     build_clock_evidence,
@@ -58,6 +57,7 @@ from sccp.protocol.clocks import (
     time_control_for,
     verify_clock_evidence,
 )
+from sccp.protocol.match import ClockBundle, MatchView
 from sccp.protocol.models import (
     ClockEvidence,
     Color,

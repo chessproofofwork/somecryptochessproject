@@ -197,6 +197,46 @@ def test_context_document_round_trips(signed_match) -> None:
     assert context.quotas is not None
 
 
+def test_context_document_carries_the_variant_registry(signed_match) -> None:
+    """A document that lists the chain's variants is verified against them (D-04).
+
+    ``NetworkParams`` only holds the built-ins. A chain-registered token keeps its
+    ``min_plies``, ``ruleset`` and ``start_fen`` in the ledger's registry, so an
+    offline context that cannot carry them can verify a token proof only by
+    accident.
+    """
+    document = _context_document(signed_match)
+    registry = {
+        variant.name: variant.model_dump(mode="json") for variant in signed_match.params.variants
+    }
+    document["variants"] = registry
+    context = context_from_document(document, params=signed_match.params, book=signed_match.book)
+    assert context.variants is not None
+    assert set(context.variants) == set(registry)
+    assert verify_win_proof(signed_match.proof, context).proof.proof_id
+
+
+def test_a_registry_without_the_proofs_variant_is_a_context_error(signed_match) -> None:
+    """A supplied registry that omits the variant is a gap, not a verdict (D-04).
+
+    Falling back to ``params.variant(name)`` here is what silently checked token
+    proofs against built-in parameters.
+    """
+    document = _context_document(signed_match)
+    document["variants"] = {
+        variant.name: variant.model_dump(mode="json")
+        for variant in signed_match.params.variants
+        if variant.name != signed_match.proof.variant
+    }
+    context = context_from_document(document, params=signed_match.params, book=signed_match.book)
+    _expect_failure(
+        signed_match.proof,
+        context,
+        ProofFailure.CONTEXT,
+        signed_match.proof.variant,
+    )
+
+
 def test_context_document_defaults_to_the_network_book(signed_match) -> None:
     document = _context_document(signed_match)
     document.pop("quotas")
@@ -218,6 +258,10 @@ def test_context_document_defaults_to_the_network_book(signed_match) -> None:
         lambda document: document.update(seen_game_hashes=["00"]),
         lambda document: document.update(seen_proof_ids=["zz" * 32]),
         lambda document: document.update(availability={"sccpt1bad": "00"}),
+        lambda document: document.update(variants=[]),
+        lambda document: document.update(variants={"standard": []}),
+        lambda document: document.update(variants={"standard": {"name": "other"}}),
+        lambda document: document.update(variants={"standard": {"name": "standard"}}),
     ],
 )
 def test_context_document_rejects_malformed_inputs(signed_match, mutate) -> None:

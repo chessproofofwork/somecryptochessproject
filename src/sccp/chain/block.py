@@ -19,8 +19,8 @@ A block that reaches step 8 but disagrees on ``state_root`` is invalid, not
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Mapping, Sequence, Set
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from functools import lru_cache
 from typing import Final, NoReturn
@@ -157,6 +157,8 @@ def header_payload(header: BlockHeader, *, include_finality: bool = True) -> dic
     if header.drand_signature is not None:
         payload["drand_round"] = header.drand_round
         payload["drand_signature"] = header.drand_signature
+    if header.rules_hash is not None:
+        payload["rules_hash"] = header.rules_hash
     if include_finality and header.finality is not None:
         payload["finality"] = header.finality.model_dump(mode="json")
     return payload
@@ -589,6 +591,10 @@ def _check_header_shape(
             f"height {header.height} is in epoch {epoch_of(header.height, params)}, "
             f"header declares {header.epoch}",
         )
+    if header.rules_hash is not None:
+        # Only height 0 commits the rule set; a later header carrying one would
+        # be a second, ambiguous signal for the same fact (audit D-14).
+        _fail(BlockFailure.SCHEMA, "only the genesis header may commit a rule set")
 
 
 def _check_timestamp(block: Block, parent_state: State, now: int | None) -> None:
@@ -695,12 +701,22 @@ def check_proof(  # noqa: C901  complexity 25
     header: BlockHeader,
     proof: WinProof,
     *,
-    opponents: frozenset[str],
-    game_hashes: frozenset[str],
-    proof_ids: frozenset[str],
+    opponents: Set[str],
+    game_hashes: Set[str],
+    proof_ids: Set[str],
     book: OpeningBook | None = None,
+    context: ProofContext | None = None,
 ) -> None:
-    """Run every proof rule that needs the chain, not just the proof."""
+    """Run every proof rule that needs the chain, not just the proof.
+
+    ``context`` is the block-level :class:`ProofContext` when the caller has one:
+    :func:`apply_block_body` builds it once per epoch per block, because the
+    ledger-wide indexes inside it (``public_keys``, the known game and proof id
+    sets, the variant registry) cannot change while one block is being validated
+    and rebuilding them per proof is O(k x ledger) work for nothing. The live
+    ``opponents``/``game_hashes``/``proof_ids`` sets are layered on top, so a
+    proof is still checked against everything already applied *in this block*.
+    """
     if proof.network != params.network_id:
         _fail(BlockFailure.PROOFS, f"proof is for {proof.network!r}")
     if proof.variant not in work.variant_names():
@@ -787,7 +803,14 @@ def check_proof(  # noqa: C901  complexity 25
             _fail(BlockFailure.PROOFS, "the timeout claim was disputed")
 
     try:
-        verify_win_proof(proof, _proof_context(work, params, proof.epoch, book))
+        verify_win_proof(
+            proof,
+            replace(
+                _proof_context(work, params, proof.epoch, book) if context is None else context,
+                seen_game_hashes=game_hashes,
+                seen_proof_ids=proof_ids,
+            ),
+        )
     except ProofVerificationError as exc:
         _fail(BlockFailure.PROOFS, f"proof {proof.proof_id} failed verification: {exc}")
 
@@ -1023,16 +1046,26 @@ def apply_block_body(
     opponents: set[str] = set()
     game_hashes = set(work.proofs)
     proof_ids = set(work.proof_ids)
+    # One context per epoch per block, not one per proof: the ledger-wide indexes
+    # it carries are the expensive part and cannot change while this block is
+    # validated. A block whose proofs span two epochs builds two, which is what
+    # the rules need; ten proofs in one epoch build one.
+    contexts: dict[int, ProofContext] = {}
     for proof in proofs:
+        context = contexts.get(proof.epoch)
+        if context is None:
+            context = _proof_context(work, params, proof.epoch, book)
+            contexts[proof.epoch] = context
         check_proof(
             work,
             params,
             header,
             proof,
-            opponents=frozenset(opponents),
-            game_hashes=frozenset(game_hashes),
-            proof_ids=frozenset(proof_ids),
+            opponents=opponents,
+            game_hashes=game_hashes,
+            proof_ids=proof_ids,
             book=book,
+            context=context,
         )
         _apply_proof(work, params, header, proof)
         opponents.add(proof.loser)

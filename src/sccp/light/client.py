@@ -36,7 +36,7 @@ from sccp.light.proofs import (
     verify_body_proof,
     verify_state_proof,
 )
-from sccp.node.p2p import validate_peer_url
+from sccp.peer_url import validate_peer_url
 
 DEFAULT_PAGE: Final = 500
 """Headers asked for per request; the node caps its own answer at 1,000."""
@@ -191,9 +191,9 @@ class HttpLightTransport:
 
     Pass ``client_for(app)`` from :mod:`sccp.transport` and the same code talks
     to an in-process node, which is how the tests run without opening a socket.
-    The URL is re-checked with the node's own rule (:func:`validate_peer_url`):
-    a light client dialling a URL it was handed deserves the same refusal a
-    node gives a peer.
+    The URL is re-checked with the shared rule
+    (:func:`sccp.peer_url.validate_peer_url`): a light client dialling a URL it
+    was handed deserves the same refusal a node gives a peer.
     """
 
     def __init__(

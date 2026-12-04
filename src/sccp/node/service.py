@@ -52,8 +52,6 @@ from sccp.chain.state import (
     ZERO_HASH,
     HtlcRecord,
     HtlcStatus,
-    ProofRecord,
-    State,
     TokenRecord,
 )
 from sccp.chain.storage import Storage, restore_chain
@@ -88,7 +86,6 @@ from sccp.node.models import (
     BlockBodyList,
     BlockIngest,
     BlockList,
-    BlockSummary,
     BlockView,
     BridgeView,
     DifficultyPoint,
@@ -141,12 +138,15 @@ from sccp.node.models import (
 from sccp.node.p2p import (
     MAX_FANOUT,
     MAX_SYNC_REQUESTS,
+    BroadcastReport,
     GossipCache,
+    GossipClient,
     GossipEnvelope,
     GossipKind,
     PeerClient,
     PeerRecord,
     PeerTable,
+    broadcast,
     choose_fanout,
     fetch_blocks,
     is_private_host,
@@ -155,6 +155,18 @@ from sccp.node.p2p import (
     validate_peer_url,
     verify_envelope,
 )
+from sccp.node.views import (
+    _before_game_cursor,
+    _block_summary,
+    _body_index,
+    _body_items,
+    _pending_summary,
+    _proof_in,
+    _rounded,
+    _rounded_volatility,
+    _settled_summary,
+    _token_transaction_matches,
+)
 from sccp.protocol.models import (
     Beacon,
     Block,
@@ -162,7 +174,6 @@ from sccp.protocol.models import (
     FinalitySet,
     Transaction,
     Transcript,
-    TxType,
     WinProof,
 )
 from sccp.ratings import (
@@ -213,189 +224,6 @@ def default_genesis_path(network: str) -> Path:
     )
 
 
-def _rounded(value: float) -> float:
-    """Two decimals: enough to compare two ratings, short enough to read."""
-    return round(value, 2)
-
-
-def _rounded_volatility(value: float) -> float:
-    """Volatility lives near 0.06, so it needs more than two decimals."""
-    return round(value, 5)
-
-
-def _body_items(block: Block) -> list[str]:
-    """``[coinbase_txid, txids..., proof_ids...]``, the order ``merkle_root`` commits to."""
-    items: list[str] = []
-    if block.coinbase is not None:
-        items.append(txid(block.coinbase))
-    items.extend(txid(transaction) for transaction in block.transactions)
-    items.extend(proof.proof_id for proof in block.proofs)
-    return items
-
-
-def _body_index(block: Block, digest: str) -> int | None:
-    """Where ``digest`` sits in ``block``'s body, or ``None`` if it is absent.
-
-    The same order :func:`_body_items` produces, resolved by comparing ids one at
-    a time and stopping at the match. A miss therefore costs one ``txid`` per
-    item instead of a hashed body per block, which is what the proof route needs
-    when it scans the chain backwards looking for one id.
-    """
-    index = 0
-    coinbase = block.coinbase
-    if coinbase is not None:
-        if txid(coinbase) == digest:
-            return 0
-        index = 1
-    for transaction in block.transactions:
-        if txid(transaction) == digest:
-            return index
-        index += 1
-    for proof in block.proofs:
-        if proof.proof_id == digest:
-            return index
-        index += 1
-    return None
-
-
-def _block_summary(stored: StoredBlock) -> BlockSummary:
-    """Project one stored block onto its list row."""
-    header = stored.header
-    variants: dict[str, int] = {}
-    for proof in stored.block.proofs:
-        variants[proof.variant] = variants.get(proof.variant, 0) + 1
-    return BlockSummary(
-        hash=stored.block_hash,
-        parent_hash=stored.parent_hash,
-        height=stored.height,
-        timestamp=header.timestamp,
-        epoch=header.epoch,
-        miner=header.miner,
-        transactions=len(stored.block.transactions),
-        proofs=len(stored.block.proofs),
-        variants=dict(sorted(variants.items())),
-        wins_required=header.wins_required,
-        seal_bits=header.seal_bits,
-    )
-
-
-def _before_game_cursor(
-    height: int,
-    game_hash: str,
-    before_height: int,
-    before_game_hash: str | None,
-) -> bool:
-    """Whether a settled game sorts strictly after the page cursor.
-
-    Games are ordered by ``(-height, game_hash)``. A block can hold several
-    proofs, so a height-only cursor is ambiguous: it would drop the rest of a
-    block's games on the next page. With the hash as a tie-break the boundary
-    is exact; without it the old height-only behaviour is unchanged.
-    """
-    if height != before_height:
-        return height < before_height
-    if before_game_hash is None:
-        return False
-    return game_hash > before_game_hash
-
-
-def _proof_in(stored: StoredBlock | None, game_hash: str) -> WinProof | None:
-    """The full proof for ``game_hash`` if the node still holds its block."""
-    if stored is None:
-        return None
-    for proof in stored.block.proofs:
-        if proof.game_hash == game_hash:
-            return proof
-    return None
-
-
-def _pending_summary(proof: WinProof) -> GameSummary:
-    """Project a mempool proof onto its list row."""
-    return GameSummary(
-        game_hash=proof.game_hash,
-        proof_id=proof.proof_id,
-        match_id=proof.match_id,
-        epoch=proof.epoch,
-        round=proof.round,
-        winner=proof.winner,
-        loser=proof.loser,
-        winner_seat=proof.winner_seat,
-        result=proof.result,
-        termination=proof.termination,
-        plies=proof.plies,
-        variant=proof.variant,
-        in_mempool=True,
-        low_ply=proof.low_ply,
-    )
-
-
-def _settled_summary(record: ProofRecord, proof: WinProof | None) -> GameSummary:
-    """Project a settled proof onto its list row.
-
-    The ledger keeps only ``(proof_id, height, winner)`` per game, so the result
-    fields come from the block body. A node that snapshotted away the body still
-    lists the game, it just cannot describe the game.
-    """
-    if proof is None:
-        return GameSummary(
-            game_hash=record.game_hash,
-            proof_id=record.proof_id,
-            winner=record.winner,
-            variant=record.variant,
-            height=record.height,
-        )
-    return GameSummary(
-        game_hash=proof.game_hash,
-        proof_id=record.proof_id,
-        match_id=proof.match_id,
-        epoch=proof.epoch,
-        round=proof.round,
-        winner=proof.winner,
-        loser=proof.loser,
-        winner_seat=proof.winner_seat,
-        result=proof.result,
-        termination=proof.termination,
-        plies=proof.plies,
-        variant=proof.variant,
-        height=record.height,
-        low_ply=proof.low_ply,
-    )
-
-
-def _trade_asset(payload: Mapping[str, object], key: str) -> str:
-    """Read one DEX pool side, where an omitted key means native ZQWX."""
-    value = payload.get(key)
-    return value if isinstance(value, str) else ""
-
-
-def _token_transaction_matches(tx: Transaction, token: TokenRecord, state: State) -> bool:
-    """Whether ``tx`` creates, moves, trades or locks the token's asset.
-
-    Registration is matched by ticket (or legacy variant name), never by display
-    name or ticker: those are shared metadata. Liquidity and swap rows carry only
-    a pool id, so the pool's immutable pair decides which tokens they touched.
-    """
-    asset = token.token_id
-    payload = tx.payload
-    if tx.type == TxType.REGISTER_TOKEN:
-        if token.ticket is not None:
-            return payload.get("ticket") == token.ticket
-        return payload.get("variant") == token.name
-    if tx.type in (TxType.TRANSFER, TxType.HTLC_LOCK):
-        return payload.get("asset") == asset
-    if tx.type == TxType.CREATE_POOL:
-        return asset in (_trade_asset(payload, "asset_a"), _trade_asset(payload, "asset_b"))
-    if tx.type in (TxType.ADD_LIQUIDITY, TxType.REMOVE_LIQUIDITY, TxType.SWAP):
-        pool_id = payload.get("pool_id")
-        pool = state.pools.get(pool_id) if isinstance(pool_id, str) else None
-        return pool is not None and asset in (pool.asset_a, pool.asset_b)
-    if tx.type in (TxType.HTLC_CLAIM, TxType.HTLC_REFUND):
-        htlc_id = payload.get("htlc_id")
-        record = state.htlcs.get(htlc_id) if isinstance(htlc_id, str) else None
-        return record is not None and record.asset == asset
-    return False
-
-
 @dataclass(slots=True)
 class NodeService:
     """One node's ledger, pools, peer table and transcript cache."""
@@ -406,9 +234,31 @@ class NodeService:
     storage: Storage | None = None
     clock: Callable[[], int] = unix_now
     transcripts: dict[str, Transcript] = field(default_factory=dict)
+    """Cached transcripts, keyed by ``match_id``. Guarded by :attr:`write_lock`."""
     beacons: dict[int, Beacon] = field(default_factory=dict)
+    """Beacons seeded for epochs this node did not witness (a relay or a test).
+
+    Written by whoever builds the service and only read afterwards, so it needs
+    no lock: there is no writer for a reader to race with (audit D-10).
+    """
     peers: PeerTable = field(default_factory=PeerTable)
     gossip: GossipCache = field(default_factory=GossipCache)
+    relay_client: Callable[[str], GossipClient] | None = None
+    """How the relay reaches one peer's ``POST /v1/gossip``, or ``None`` to not relay.
+
+    The process injects a client factory (``node run`` passes one that dials an
+    operator-named peer over HTTP); a unit test injects a recording one. ``None``
+    is the honest default for an embedded service: a node that was told about no
+    outbound transport must not acquire one, and the fanout plan is still
+    returned to the caller (audit D-03).
+    """
+    relay_enabled: bool = True
+    """Whether an accepted envelope is pushed to its fanout plan.
+
+    Separate from :attr:`relay_client` so an operator can keep the transport
+    configured and turn relaying off (``--no-relay``) without rebuilding the
+    service.
+    """
     guard: RequestGuard = field(default_factory=RequestGuard)
     """Per-client write limits in front of the expensive routes (node policy)."""
     read_guard: RequestGuard = field(default_factory=default_read_guard)
@@ -435,7 +285,16 @@ class NodeService:
     max_sync_blocks: int = 512
     max_sync_requests: int = MAX_SYNC_REQUESTS
     """HTTP requests one pull-sync may spend per peer (paged sync, see p2p)."""
+    snapshot_keep: int | None = 4
+    """How many full-state snapshots the store keeps, newest first (audit D-06).
+
+    A snapshot is a full copy of the ledger, so retention is a disk decision as
+    much as a restart-time one. Four is one to start from plus a few to fall
+    back on if the newest turns out to be unusable; ``None`` keeps them all.
+    """
     syncing: bool = False
+    """Whether a pull-sync owns this node. Read unlocked: a bool read is atomic,
+    and the flag only coarsens what ``/v1/status`` reports (audit D-10)."""
     approved_tokens: frozenset[str] | None = None
     """Tickets, token ids or internal variant names this operator approved.
 
@@ -488,8 +347,15 @@ class NodeService:
         book: OpeningBook | None = None,
         clock: Callable[[], int] = unix_now,
         approved_tokens: Sequence[str] | None = None,
+        from_scratch: bool = False,
+        snapshot_keep: int | None = 4,
     ) -> NodeService:
-        """Open a node, replaying ``storage`` when one is supplied."""
+        """Open a node, seeding ``storage`` from its newest snapshot.
+
+        ``from_scratch`` replays every block instead of trusting the snapshot
+        cache (audit D-06); ``snapshot_keep`` bounds how many full-state
+        snapshots the store retains.
+        """
         require_pq()
         params = get_network(network)
         path = (
@@ -499,7 +365,14 @@ class NodeService:
         )
         genesis_block, genesis_state = load_genesis(path, params)
         if storage is not None:
-            chain = restore_chain(params, genesis_block, genesis_state, storage)
+            chain = restore_chain(
+                params,
+                genesis_block,
+                genesis_state,
+                storage,
+                from_scratch=from_scratch,
+                snapshot_keep=snapshot_keep,
+            )
         else:
             chain = Chain(params=params, genesis_block=genesis_block, genesis_state=genesis_state)
         chain.book = book
@@ -511,6 +384,7 @@ class NodeService:
             storage=storage,
             clock=clock,
             approved_tokens=(None if approved_tokens is None else frozenset(approved_tokens)),
+            snapshot_keep=snapshot_keep,
         )
 
     def check_startup(self) -> None:
@@ -564,20 +438,31 @@ class NodeService:
 
         ``State.minted`` counts every native coinbase output, including the
         transaction fees folded into it. The dashboard needs actual issuance:
-        the genesis premine plus each block's subsidy. A block's fee total is
-        present in its body, so subtract it from the state delta. The walk is
-        cached by tip hash; a reorg changes the key and forces a recount.
+        the genesis premine plus each block's subsidy. Both halves of that are in
+        the block body -- validation requires the coinbase to pay exactly
+        ``subsidy + fees`` -- so the walk reads bodies and never a state, which
+        is what lets it stay correct now that only a window of states is
+        retained (audit D-01). The walk is cached by tip hash; a reorg changes
+        the key and forces a recount.
+
+        The key is read **before** the walk and stored with the result, so a
+        block that lands mid-walk is either counted or not counted under a key
+        it cannot be served from again (:meth:`sccp.chain.chain.Chain._adopt`
+        publishes the branch before the tip). Reading it twice -- once to check
+        the cache, once to store -- let a mid-walk block cache a pre-block total
+        under the post-block tip, permanently (audit D-10).
         """
         tip_hash = self.chain.tip_hash
         cached = self._minted_subsidy_cache
         if cached is not None and cached[0] == tip_hash:
             return cached[1]
         total = self.chain.genesis_state.minted
-        previous = self.chain.genesis_state
         for stored in self.chain.main_chain()[1:]:
+            coinbase = stored.block.coinbase
+            amount = None if coinbase is None else coinbase.payload.get("amount")
+            paid = amount if isinstance(amount, int) and not isinstance(amount, bool) else 0
             fees = sum(tx.fee for tx in stored.block.transactions)
-            total += stored.state.minted - previous.minted - fees
-            previous = stored.state
+            total += paid - fees
         self._minted_subsidy_cache = (tip_hash, total)
         return total
 
@@ -603,6 +488,7 @@ class NodeService:
             finalized_height=self.chain.state.finalized_height,
             finalized_hash=self.chain.state.finalized_hash,
             finality_lag=self.chain.height - self.chain.state.finalized_height,
+            rules_hash=self.params.rules_hash,
         )
 
     def latest_finality_checkpoint(self) -> FinalityCheckpoint | None:
@@ -620,7 +506,7 @@ class NodeService:
                 checkpoint = FinalityCheckpoint(
                     height=height,
                     block_hash=checkpoint_hash(stored.header),
-                    state=stored.state,
+                    state=self.chain.state_of(stored),
                 )
                 if eligible_weights(checkpoint.state, height):
                     return checkpoint
@@ -632,9 +518,17 @@ class NodeService:
     def _finality_attestations_for(
         self, checkpoint: FinalityCheckpoint
     ) -> tuple[FinalityAttestation, ...]:
-        """The collected signatures for ``checkpoint``, in signer order."""
-        entries = self._finality_attestations.get((checkpoint.height, checkpoint.block_hash), {})
-        return tuple(entries[signer] for signer in sorted(entries))
+        """The collected signatures for ``checkpoint``, in signer order.
+
+        Read under the write lock: the dict is filled by ``POST /v1/finality``
+        and cleared by a reorg, both from request threads (audit D-10). The lock
+        is re-entrant, so the callers that already hold it are unaffected.
+        """
+        with self.write_lock:
+            entries = self._finality_attestations.get(
+                (checkpoint.height, checkpoint.block_hash), {}
+            )
+            return tuple(entries[signer] for signer in sorted(entries))
 
     def _finality_set(self, checkpoint: FinalityCheckpoint) -> FinalitySet | None:
         """A valid set for ``checkpoint``, or ``None`` when nothing is collected."""
@@ -1368,12 +1262,18 @@ class NodeService:
         Rebuilding walks every block and is cheap, but the explorer polls this
         route, and a cache keyed by the tip hash cannot go stale: a reorg or a
         new block changes the key, and replaying an unchanged chain is pure.
+
+        The key is read once, before the replay, and stored with the ledger (see
+        :meth:`_minted_subsidy`): reading ``tip_hash`` again after the walk could
+        cache a pre-block ledger under the post-block tip, which the docstring
+        above would then promise cannot happen (audit D-10).
         """
+        tip_hash = self.chain.tip_hash
         cached = self._ratings
-        if cached is not None and cached[0] == self.chain.tip_hash:
+        if cached is not None and cached[0] == tip_hash:
             return cached[1]
         ledger = build_ledger(self.chain)
-        self._ratings = (self.chain.tip_hash, ledger)
+        self._ratings = (tip_hash, ledger)
         return ledger
 
     def _miner_rating_view(self, miner: MinerRating) -> MinerRatingView:
@@ -1583,11 +1483,18 @@ class NodeService:
         termination and ply count without a second request.
         """
         by_height = {stored.height: stored for stored in self.chain.main_chain()}
-        pending_count = len(self.mempool.proofs)
+        # A block that is being ingested is in the ledger before the mempool has
+        # forgotten its proofs, so for that window a proof is both settled and
+        # pending. The ledger wins: a game that has settled is not also waiting
+        # (audit D-10).
+        settled_games = self.chain.state.proofs
+        live_pending = [
+            proof for proof in self.mempool.proofs.values() if proof.game_hash not in settled_games
+        ]
+        pending_count = len(live_pending)
         pending: list[GameSummary] = []
         if before_height is None:
-            for proof in self.mempool.proofs.values():
-                pending.append(_pending_summary(proof))
+            pending = [_pending_summary(proof) for proof in live_pending]
         settled: list[GameSummary] = []
         for record in sorted(
             self.chain.state.proofs.values(), key=lambda item: (-item.height, item.game_hash)
@@ -1624,7 +1531,7 @@ class NodeService:
 
     def match(self, match_id: str) -> MatchInfo:
         """Transcript metadata for ``match_id``, from the chain or the cache."""
-        transcript = self.transcripts.get(match_id)
+        transcript = self._cached_transcript(match_id)
         record = self.chain.state.matches.get(match_id)
         if record is None and transcript is None:
             raise NotFoundError(f"unknown match {match_id!r}")
@@ -1813,7 +1720,7 @@ class NodeService:
                 last_seen=record.last_seen,
                 trusted=record.trusted,
             )
-            for _, record in sorted(self.peers.records.items())
+            for record in self.peers.snapshot()
         )
 
     def add_peer(self, url: str, *, trusted: bool = False) -> PeerRecord:
@@ -1827,13 +1734,31 @@ class NodeService:
 
     def transcript(self, match_id: str) -> Transcript:
         """The full transcript for ``match_id``, when the node has seen it."""
-        try:
-            return self.transcripts[match_id]
-        except KeyError:
-            raise NotFoundError(f"no transcript for match {match_id!r}") from None
+        transcript = self._cached_transcript(match_id)
+        if transcript is None:
+            raise NotFoundError(f"no transcript for match {match_id!r}")
+        return transcript
+
+    def _cached_transcript(self, match_id: str) -> Transcript | None:
+        """The cached transcript for ``match_id``, read under the write lock.
+
+        ``add_transcript`` can insert from a request thread while this runs
+        (audit D-10); a single ``get`` is atomic even unlocked, but taking the
+        lock costs nothing here and keeps every reader of the dict identical.
+        """
+        with self.write_lock:
+            return self.transcripts.get(match_id)
 
     def _transcript_for_game(self, game_hash: str) -> Transcript | None:
-        for transcript in self.transcripts.values():
+        """The cached transcript for ``game_hash``, if one was added for it.
+
+        The dict is copied before the scan: ``add_transcript`` can insert from a
+        request thread, and iterating a dict that grows is a ``RuntimeError``,
+        not a stale read (audit D-10).
+        """
+        with self.write_lock:
+            candidates = list(self.transcripts.values())
+        for transcript in candidates:
             if transcript.result.game_hash == game_hash:
                 return transcript
         return None
@@ -1881,7 +1806,8 @@ class NodeService:
                 f"transcript is for {certificate.network!r}, "
                 f"this node is {self.params.network_id!r}"
             )
-        self.transcripts[certificate.match_id] = transcript
+        with self.write_lock:
+            self.transcripts[certificate.match_id] = transcript
 
     def ingest_block(self, block: Block, *, now: int | None = None) -> BlockIngest:
         """Validate, store and persist ``block``; re-base the pool on a reorg."""
@@ -1936,6 +1862,12 @@ class NodeService:
             )
         if reorg is not None:
             self._finality_attestations.clear()
+        # Persist before reconciling the off-chain side tables: the block is the
+        # authoritative change, everything below is derived from it, and a crash
+        # in between must not leave the disk behind the ledger (audit D-10,
+        # which is also the disk-side half of D-02).
+        self._persist(stored)
+        if reorg is not None:
             self.mempool.rebroadcast(
                 reorg.orphaned_transactions,
                 reorg.orphaned_proofs,
@@ -1953,7 +1885,6 @@ class NodeService:
         self.mempool.prune(self.height)
         self._prune_finality()
         self._retire_settled_takes(block)
-        self._persist(stored)
         return BlockIngest(
             hash=digest,
             height=stored.height,
@@ -1967,7 +1898,7 @@ class NodeService:
             return
         self.storage.save_block(stored, tip=True)
         if stored.height % self.params.snapshot_interval == 0:
-            self.storage.save_snapshot(stored)
+            self.storage.save_snapshot(stored, keep=self.snapshot_keep)
 
     # -- gossip and sync ----------------------------------------------------
 
@@ -2014,7 +1945,7 @@ class NodeService:
         peer: str | None = None,
         public_key: str | None = None,
     ) -> GossipResult:
-        """Verify, deduplicate and apply an envelope; return the fanout plan.
+        """Verify, apply and relay an envelope; return the fanout plan.
 
         The signature is checked whenever the sender's public key is known
         (passed in, or registered in the ledger). Unknown senders may still
@@ -2033,6 +1964,15 @@ class NodeService:
 
         Fanout goes to trusted peers only, so a gossiped URL is never a target
         this node pushes traffic at.
+
+        Having computed the plan, this node actually dials it: :func:`broadcast`
+        delivers the envelope to those peers, verbatim, concurrently and under
+        ``MAX_BROADCAST_CONCURRENCY``. Only an object this node newly applied is
+        relayed -- a duplicate is not -- so two nodes that both know an object
+        cannot echo it back and forth: each relays an id at most once. Delivery
+        failures are recorded against the peer and never raised, because the
+        object is already applied here and the client that sent it is owed a
+        success, not a report about a third party.
         """
         if envelope.network != self.params.network_id:
             raise GossipError(
@@ -2060,6 +2000,8 @@ class NodeService:
             count=self.fanout,
             exclude=exclude,
         )
+        if not duplicate:
+            self._relay(envelope, targets)
         return GossipResult(
             network=self.params.network_id,
             kind=str(envelope.kind),
@@ -2067,6 +2009,24 @@ class NodeService:
             duplicate=duplicate,
             fanout=targets,
         )
+
+    def _relay(self, envelope: GossipEnvelope, targets: tuple[str, ...]) -> BroadcastReport | None:
+        """Push an applied envelope to ``targets``; ``None`` when nothing was sent.
+
+        The peers in the plan are the only ones dialled, so this cannot be used
+        to make the node POST a URL of the caller's choosing: a gossiped peer URL
+        is never eligible for fanout (see :meth:`PeerTable.eligible`).
+        """
+        factory = self.relay_client
+        if factory is None or not self.relay_enabled or not targets:
+            return None
+        report = broadcast(envelope, fanout=targets, client_for=factory)
+        now = self.clock()
+        for url in report.sent:
+            self.peers.record_success(url, now=now)
+        for url, _reason in report.failed:
+            self.peers.record_failure(url, now=now)
+        return report
 
     def sync_from(self, peer: PeerClient, *, url: str) -> SyncReport:
         """Pull every missing block from ``peer`` and adopt the heavier branch."""
@@ -2080,6 +2040,26 @@ class NodeService:
             remote_height = document.get("height")
             if not isinstance(remote_height, int) or isinstance(remote_height, bool):
                 raise GossipError(f"peer {url} reported a bad height {remote_height!r}")
+            # A pull from a peer on another rule set cannot converge: the first
+            # block at an activation height would be rejected, and the node would
+            # have spent a sync window learning what status already said
+            # (audit D-14). Both checks are refusals *before* planning a pull.
+            remote_rules = document.get("rules_hash")
+            if (
+                isinstance(remote_rules, str)
+                and remote_rules
+                and remote_rules != self.params.rules_hash
+            ):
+                raise GossipError(
+                    f"peer {url} runs rule set {remote_rules}, this node runs "
+                    f"{self.params.rules_hash}; the chains diverge from genesis"
+                )
+            remote_version = document.get("protocol_version")
+            if isinstance(remote_version, int) and remote_version != PROTOCOL_VERSION:
+                raise GossipError(
+                    f"peer {url} speaks protocol {remote_version}, this node speaks "
+                    f"{PROTOCOL_VERSION}; upgrade one of them before syncing"
+                )
         except GossipError:
             self.peers.record_failure(url, now=self.clock())
             raise
@@ -2180,6 +2160,14 @@ class HttpPeerClient:
             query += f"&before_height={before_height}"
         return self._get_json(f"/v1/blocks/bodies{query}")
 
+    def gossip(self, envelope: Mapping[str, object]) -> Mapping[str, object]:
+        """Push one envelope to the peer's ``/v1/gossip``.
+
+        This is the transport the relay uses: one ``POST`` per peer in the
+        fanout plan, and the peer's own ``GossipResult`` comes back (audit D-03).
+        """
+        return self._request_json("POST", "/v1/gossip", body=dict(envelope))
+
     def _pinned(self, url: str) -> tuple[str, dict[str, str], dict[str, Any]]:
         """Rewrite ``url`` to the pinned address, keeping Host and TLS SNI.
 
@@ -2200,16 +2188,31 @@ class HttpPeerClient:
         return rewritten, headers, extensions
 
     def _get_json(self, path: str) -> Mapping[str, object]:
+        return self._request_json("GET", path)
+
+    def _request_json(
+        self, method: str, path: str, *, body: Mapping[str, object] | None = None
+    ) -> Mapping[str, object]:
+        """One request to ``path``, returning its JSON object.
+
+        Both halves of the peer protocol go through here so the pinned-address
+        rewriting and the error mapping are applied once: a push to
+        ``/v1/gossip`` is dialled by the vetted address exactly like a pull of
+        ``/v1/status``.
+        """
         url = f"{self.base_url}{path}"
+        verb = "fetch" if method == "GET" else "post"
         headers: dict[str, str] = {}
         extensions: dict[str, Any] = {}
         if self.pinned_address is not None:
             url, headers, extensions = self._pinned(url)
         try:
-            response = self._client.get(url, headers=headers, extensions=extensions)
+            response = self._client.request(
+                method, url, headers=headers, extensions=extensions, json=body
+            )
             response.raise_for_status()
         except httpx.HTTPError as exc:
-            raise GossipError(f"cannot fetch {path} from {self.base_url}: {exc}") from exc
+            raise GossipError(f"cannot {verb} {path} from {self.base_url}: {exc}") from exc
         document = response.json()
         if not isinstance(document, Mapping):
             raise GossipError(f"{path} did not return a JSON object")

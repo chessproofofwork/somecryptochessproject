@@ -22,15 +22,9 @@ from ._helpers import _account_document, _devnet_address, _token_document, runne
 
 
 def test_node_run_serves_the_app(data_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    import uvicorn
     from fastapi import FastAPI
 
-    served: dict[str, Any] = {}
-
-    def fake_run(application: Any, *, host: str, port: int, **options: Any) -> None:
-        served.update(app=application, host=host, port=port, options=options)
-
-    monkeypatch.setattr(uvicorn, "run", fake_run)
+    served = capture_server(monkeypatch)
     result = runner.invoke(
         app,
         ["--data-dir", str(data_dir), "node", "run", "--network", "devnet", "--port", "18645"],
@@ -45,7 +39,6 @@ def test_node_run_forwards_approved_token_flags(
     data_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The node's approved registry is operator input, not a default guess."""
-    import uvicorn
 
     from sccp.node.service import NodeService
 
@@ -57,7 +50,7 @@ def test_node_run_forwards_approved_token_flags(
         return original(cls, network, **kwargs)
 
     monkeypatch.setattr(NodeService, "open", classmethod(spy))
-    monkeypatch.setattr(uvicorn, "run", lambda *args, **kwargs: None)
+    capture_server(monkeypatch)
     token_id = "a" * 64
     result = runner.invoke(
         app,
@@ -76,6 +69,67 @@ def test_node_run_forwards_approved_token_flags(
     )
     assert result.exit_code == 0, result.output
     assert seen["approved_tokens"] == ["0042", token_id]
+
+
+def test_node_run_forwards_the_startup_flags(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``--from-scratch`` and ``--snapshot-keep`` reach ``NodeService.open`` (D-06)."""
+    from sccp.node.service import NodeService
+
+    seen: dict[str, Any] = {}
+    original = NodeService.open.__func__
+
+    def spy(cls: Any, network: Any, **kwargs: Any) -> NodeService:
+        seen.update(kwargs)
+        return original(cls, network, **kwargs)
+
+    monkeypatch.setattr(NodeService, "open", classmethod(spy))
+    capture_server(monkeypatch)
+    result = runner.invoke(
+        app,
+        [
+            "--data-dir",
+            str(data_dir),
+            "node",
+            "run",
+            "--network",
+            "devnet",
+            "--from-scratch",
+            "--snapshot-keep",
+            "7",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert seen["from_scratch"] is True
+    assert seen["snapshot_keep"] == 7
+
+    # 0 means "keep every snapshot", which the service spells as ``None``.
+    result = runner.invoke(
+        app,
+        ["--data-dir", str(data_dir), "node", "run", "--network", "devnet", "--snapshot-keep", "0"],
+    )
+    assert result.exit_code == 0, result.output
+    assert seen["snapshot_keep"] is None
+    assert seen["from_scratch"] is False
+
+
+def test_node_run_rejects_a_negative_snapshot_keep(data_dir: Path) -> None:
+    result = runner.invoke(
+        app,
+        [
+            "--data-dir",
+            str(data_dir),
+            "node",
+            "run",
+            "--network",
+            "devnet",
+            "--snapshot-keep",
+            "-1",
+        ],
+    )
+    assert result.exit_code == 2
+    assert "--snapshot-keep must not be negative" in result.output
 
 
 def test_node_run_validates_the_mining_options(data_dir: Path) -> None:
@@ -144,12 +198,8 @@ def test_node_run_validates_the_mining_options(data_dir: Path) -> None:
 def test_node_run_starts_the_settlement_miner(
     data_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import uvicorn
 
-    served: dict[str, Any] = {}
-    monkeypatch.setattr(
-        uvicorn, "run", lambda application, *, host, port, **options: served.update(app=application)
-    )
+    served = capture_server(monkeypatch)
     result = runner.invoke(
         app,
         [
@@ -166,17 +216,13 @@ def test_node_run_starts_the_settlement_miner(
         ],
     )
     assert result.exit_code == 0, result.output
-    assert f"mining proof blocks for {_devnet_address()}" in result.stdout
+    assert f"mining proof blocks for {_devnet_address()}" in result.output
     assert served["app"] is not None
 
 
 def test_node_run_can_hide_the_faucet(data_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    import uvicorn
 
-    served: dict[str, Any] = {}
-    monkeypatch.setattr(
-        uvicorn, "run", lambda application, *, host, port, **options: served.update(app=application)
-    )
+    served = capture_server(monkeypatch)
     result = runner.invoke(
         app,
         ["--data-dir", str(data_dir), "node", "run", "--network", "devnet", "--no-faucet"],
@@ -191,9 +237,8 @@ def test_node_run_can_hide_the_faucet(data_dir: Path, monkeypatch: pytest.Monkey
 def test_node_run_warns_about_a_peer_that_is_down(
     data_dir: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import uvicorn
 
-    monkeypatch.setattr(uvicorn, "run", lambda *args, **kwargs: None)
+    capture_server(monkeypatch)
     result = runner.invoke(
         app,
         [
@@ -219,16 +264,59 @@ def test_node_run_needs_a_peer_before_it_polls_one(tmp_path: Path) -> None:
     assert "--peer-poll-seconds needs --peer" in result.output
 
 
+def test_the_relay_client_dials_a_loopback_peer() -> None:
+    """A local replica is a legitimate fanout target, so the relay must not pin.
+
+    The discovery client re-resolves and refuses a non-global answer; an
+    operator-named peer is dialled as written instead.
+    """
+    from sccp.node.service import HttpPeerClient
+
+    client = cli_node._relay_client("http://127.0.0.1:18646")
+    assert isinstance(client, HttpPeerClient)
+    client.close()
+
+
+def test_node_run_wires_the_gossip_relay(data_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``--relay`` (default) hands the service a transport; ``--no-relay`` does not."""
+
+    from sccp.node.service import NodeService
+
+    opened: list[NodeService] = []
+    original = NodeService.open.__func__
+
+    def spy(cls: Any, network: Any, **kwargs: Any) -> NodeService:
+        service = original(cls, network, **kwargs)
+        opened.append(service)
+        return service
+
+    monkeypatch.setattr(NodeService, "open", classmethod(spy))
+    capture_server(monkeypatch)
+    command = [
+        "--data-dir",
+        str(data_dir),
+        "node",
+        "run",
+        "--network",
+        "devnet",
+        "--port",
+        "18645",
+        "--peer",
+        "http://127.0.0.1:1",
+    ]
+    relays = runner.invoke(app, command)
+    assert relays.exit_code == 0, relays.output
+    assert opened[0].relay_client is cli_node._relay_client
+    assert opened[0].relay_enabled is True
+
+    leaf = runner.invoke(app, [*command, "--no-relay"])
+    assert leaf.exit_code == 0, leaf.output
+    assert opened[1].relay_client is None
+    assert opened[1].relay_enabled is False
+
+
 def _serve_normally(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    import uvicorn
-
-    served: dict[str, Any] = {}
-
-    def fake_run(application: Any, *, host: str, port: int, **options: Any) -> None:
-        served.update(host=host, port=port, options=options)
-
-    monkeypatch.setattr(uvicorn, "run", fake_run)
-    return served
+    return capture_server(monkeypatch)
 
 
 def test_node_run_reads_a_peer_file_and_warns_about_one_peer(
@@ -1051,3 +1139,36 @@ def test_node_tokens_and_local_token_notes_list_what_this_machine_approved(
     )
     assert empty.exit_code == 0, empty.output
     assert "notes:        none" in empty.stdout
+
+
+def capture_server(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """Stand in for uvicorn's server so ``node run`` returns immediately.
+
+    The supervisor is :class:`sccp.node.run.NodeRuntime`; it builds a
+    ``uvicorn.Server`` from a config and runs it. Replacing the server (rather
+    than patching a module-level ``uvicorn.run``) is what keeps this a test of
+    the real runtime path, including its start/stop of the workers (audit D-13).
+    """
+    import uvicorn
+
+    captured: dict[str, Any] = {}
+
+    class _Server:
+        should_exit = False
+        started = False
+
+        def __init__(self, config: Any) -> None:
+            captured["app"] = config.app
+            captured["host"] = config.host
+            captured["port"] = config.port
+            captured["options"] = {
+                "ssl_certfile": config.ssl_certfile,
+                "ssl_keyfile": config.ssl_keyfile,
+                "proxy_headers": config.proxy_headers,
+            }
+
+        def run(self) -> None:
+            captured["ran"] = True
+
+    monkeypatch.setattr(uvicorn, "Server", _Server)
+    return captured

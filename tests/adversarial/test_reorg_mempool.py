@@ -31,10 +31,11 @@ def _replay(chain: Chain, blocks: list[Any]) -> Chain:
 
 
 def _service(chain: Chain) -> NodeService:
+    """A node over ``chain``: its parameters must be the chain's own (D-14)."""
     return NodeService(
-        params=DEVNET,
+        params=chain.params,
         chain=chain,
-        mempool=Mempool(params=DEVNET, tip_state=chain.state, book=chain.book),
+        mempool=Mempool(params=chain.params, tip_state=chain.state, book=chain.book),
     )
 
 

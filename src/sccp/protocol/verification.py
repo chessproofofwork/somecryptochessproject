@@ -14,7 +14,7 @@ arbitrate it; see docs/design/PROTOCOL.md section 9.2.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Set
 from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import NoReturn
@@ -100,8 +100,8 @@ class ProofContext:
     availability: Mapping[str, str] | None = None
     drand_verifier: DrandVerifier | None = None
     expected_drand_round: int | None = None
-    seen_game_hashes: frozenset[str] = field(default_factory=frozenset)
-    seen_proof_ids: frozenset[str] = field(default_factory=frozenset)
+    seen_game_hashes: Set[str] = field(default_factory=frozenset)
+    seen_proof_ids: Set[str] = field(default_factory=frozenset)
     variants: Mapping[str, VariantParams] | None = None
     """Full variant registry, including chain-registered tokens.
 
@@ -178,7 +178,17 @@ def verify_win_proof(proof: WinProof, context: ProofContext) -> VerifiedProof:  
             f"beacon is for epoch {beacon.epoch}, proof claims epoch {proof.epoch}",
         )
     try:
-        registered = (context.variants or {}).get(proof.variant)
+        registered = context.variants.get(proof.variant) if context.variants is not None else None
+        if registered is None and context.variants is not None:
+            # A registry was supplied and does not list this variant. That is a
+            # gap in what the verifier was told, not a verdict on the proof:
+            # falling through to the built-ins would check a token proof against
+            # parameters the network never ran it under (audit D-04).
+            _fail(
+                ProofFailure.CONTEXT,
+                f"verification context lists {len(context.variants)} variants but not "
+                f"{proof.variant!r}",
+            )
         variant_params = registered if registered is not None else params.variant(proof.variant)
     except ConfigError as exc:
         _fail(ProofFailure.CERTIFICATE, str(exc))
@@ -531,12 +541,21 @@ def context_from_document(  # noqa: C901  complexity 26
          "roster": {"sccpt1...": {"public_key": "...", "max_games": 3}},
          "availability": {"sccpt1...": "<commitment>"},
          "quotas": {"sccpt1...": 2},
+         "variants": {"standard": {...VariantParams...},
+                      "token-00000000000000ab": {...VariantParams...}},
          "seen_game_hashes": [...],
          "seen_proof_ids": [...]}
 
     drand verification needs a callable, so it cannot come from JSON; pass
     ``drand_verifier`` when the beacon uses drand. ``sccp verify proof`` passes
     :data:`sccp.protocol.drand.QUICKNET_VERIFIER`, the only chain this build pins.
+
+    ``variants`` is the chain's full registry, token variants included. Omitting it
+    leaves a verifier that knows only the network's built-ins, which is fine for a
+    standard-chess proof and wrong for a token one: the token's ``min_plies``,
+    ``ruleset`` and ``start_fen`` live in the registry, not in ``NetworkParams``.
+    A proof whose variant is missing from a *supplied* registry is refused as a
+    context error rather than checked against a built-in of the same name.
     """
     if not isinstance(document, Mapping):
         _context_error("document must be a JSON object")
@@ -616,6 +635,24 @@ def context_from_document(  # noqa: C901  complexity 26
             _context_error("drand_round must be a non-negative integer")
         expected_round = raw_round
 
+    variants: dict[str, VariantParams] | None = None
+    raw_variants = document.get("variants")
+    if raw_variants is not None:
+        if not isinstance(raw_variants, Mapping):
+            _context_error("variants must be an object keyed by variant name")
+        variants = {}
+        for name, variant_document in raw_variants.items():
+            if not isinstance(name, str) or not isinstance(variant_document, Mapping):
+                _context_error("variants must map a name to an object")
+            payload = dict(variant_document)
+            payload.setdefault("name", name)
+            if payload["name"] != name:
+                _context_error(f"variant {name} declares itself as {payload['name']!r}")
+            try:
+                variants[name] = VariantParams.model_validate(payload)
+            except ValueError as exc:
+                _context_error(f"variant {name} is invalid: {exc}")
+
     if book is None and load_book:
         try:
             book = book_for(params)
@@ -634,6 +671,7 @@ def context_from_document(  # noqa: C901  complexity 26
         expected_drand_round=expected_round,
         seen_game_hashes=_digest_set(document, "seen_game_hashes"),
         seen_proof_ids=_digest_set(document, "seen_proof_ids"),
+        variants=variants,
     )
 
 

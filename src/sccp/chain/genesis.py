@@ -750,6 +750,7 @@ def build_genesis(
         seal_bits=difficulty.seal_bits,
         seal_nonce=0,
         miner=genesis_miner,
+        rules_hash=params.rules_hash,
     )
     block = Block(header=header)
     state.tip_hash = block_hash(header)

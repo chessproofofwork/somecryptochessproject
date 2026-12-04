@@ -21,18 +21,23 @@ Design rules:
 - Fanout goes to a random subset of eligible peers (default four) and never
   back to the sender.
 - Failures raise the peer's abuse score; enough failures ban it for a while.
+- :func:`broadcast` is the *send* half of the relay: it takes the fanout plan
+  :meth:`sccp.node.service.NodeService.handle_gossip` computes and delivers the
+  envelope to those peers, concurrently and under a cap. Without it the node
+  verifies, applies and then drops everything a client submitted to it (audit
+  D-03).
 """
 
 from __future__ import annotations
 
-import ipaddress
 import random
+import threading
 from collections.abc import Callable, Iterable, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from enum import StrEnum
 from hashlib import sha256
 from typing import Protocol
-from urllib.parse import urlsplit
 
 from pydantic import Field
 
@@ -43,6 +48,13 @@ from sccp.crypto.address import encode_address
 from sccp.crypto.keys import Keypair, sign_domain, verify_domain
 from sccp.crypto.pq import HybridKeypair, ed25519_public_key
 from sccp.errors import GossipError, KeyEncodingError
+from sccp.peer_url import (
+    PEER_SCHEMES,
+    PEER_URL_MAX_LENGTH,
+    is_private_host,
+    peer_bucket,
+    validate_peer_url,
+)
 from sccp.protocol.models import (
     AddressText,
     Block,
@@ -71,6 +83,14 @@ SYNC_PAGE = 200
 MAX_SYNC_REQUESTS = 16
 """HTTP requests one pull-sync may spend, so a sync is bounded work per peer."""
 
+MAX_BROADCAST_CONCURRENCY = 4
+"""Outbound push requests one broadcast runs at once.
+
+A relay has to be bounded like any other outbound work: a node with 64 eligible
+peers and a fanout of 4 must not spend a burst of 64 sockets on one envelope it
+received, because ``POST /v1/gossip`` is reachable by anyone (audit D-03).
+"""
+
 
 MAX_PEER_IDLE_SECONDS = 3_600
 """How long a gossiped peer may go unheard from before it is forgotten."""
@@ -80,114 +100,6 @@ MAX_PEER_PER_HOST = 2
 
 MAX_PEER_PER_SUBNET = 4
 """Untrusted table slots one IPv4 /24 or IPv6 /64 may hold."""
-
-PEER_URL_MAX_LENGTH = 256
-"""Longest peer base URL this node will store."""
-
-PEER_SCHEMES = frozenset({"http", "https"})
-"""Transports a peer URL may name."""
-
-
-def validate_peer_url(url: str, *, allow_private: bool = False) -> str:
-    """Check that ``url`` is a peer base URL and return it normalised.
-
-    A peer URL is fetched by this node, so it is a request the node makes on
-    somebody else's behalf: the shape is restricted to ``http``/``https`` with a
-    host and no credentials, query or fragment, and a literal address that is
-    not globally routable (loopback, RFC 1918, link-local -- the cloud metadata
-    endpoint is the one that matters -- CGNAT, multicast) is refused. Names are
-    not resolved here: this is the "cannot be talked into fetching an internal
-    endpoint" half of the check, and the dialer re-checks the same shape.
-
-    ``allow_private`` is for a URL the operator named (``sccp node run --peer
-    http://127.0.0.1:8645``): a local replica is a legitimate peer, an
-    advertised one must be reachable from the internet. A trailing slash is
-    dropped so the same peer cannot occupy two table slots.
-
-    Raises :class:`GossipError` for anything that is not a peer base URL.
-    """
-    if not isinstance(url, str) or not url:
-        raise GossipError("a peer url cannot be empty")
-    if len(url) > PEER_URL_MAX_LENGTH:
-        raise GossipError(f"peer url is longer than {PEER_URL_MAX_LENGTH} characters")
-    if any(character.isspace() or not character.isprintable() for character in url):
-        raise GossipError("peer url contains whitespace or control characters")
-    try:
-        parts = urlsplit(url)
-    except ValueError as exc:
-        raise GossipError(f"peer url {url!r} cannot be parsed: {exc}") from exc
-    if parts.scheme.lower() not in PEER_SCHEMES:
-        raise GossipError(
-            f"peer url {url!r} must be http or https, not {parts.scheme or 'nothing'!r}"
-        )
-    if not parts.hostname:
-        raise GossipError(f"peer url {url!r} names no host")
-    if parts.username is not None or parts.password is not None:
-        raise GossipError("peer url must not carry credentials")
-    if parts.query or parts.fragment:
-        raise GossipError("peer url must not carry a query or a fragment")
-    try:
-        port = parts.port
-    except ValueError as exc:
-        raise GossipError(f"peer url {url!r} has a bad port: {exc}") from exc
-    if port is not None and not 1 <= port <= 65_535:  # pragma: no cover - urlsplit checks
-        raise GossipError(f"peer url {url!r} has a port outside 1-65535")
-    if not allow_private and _private_host(parts.hostname):
-        raise GossipError(
-            f"peer url {url!r} points at a private address; gossip may only advertise "
-            "hosts reachable from the internet"
-        )
-    return url.rstrip("/")
-
-
-def is_private_host(host: str) -> bool:
-    """Whether ``host`` is a loopback, private, link-local or otherwise local name.
-
-    The checks cover the shapes that have historically slipped past a
-    ``is_private`` test: an unspecified address (``0.0.0.0``, ``::``) is not
-    global, an IPv6 zone id (``fe80::1%eth0``) is never a global unicast
-    address, and an IPv4-mapped IPv6 address (``::ffff:127.0.0.1``) is judged by
-    the IPv4 address it carries rather than by the IPv6 spelling.
-    """
-    lowered = host.lower().rstrip(".")
-    if lowered == "localhost" or lowered.endswith(".localhost"):
-        return True
-    if "%" in lowered:
-        # A scoped address or a zone id can only name a local interface, and
-        # ipaddress() does not parse it: refuse it rather than fall through to
-        # "it is a name".
-        return True
-    try:
-        address = ipaddress.ip_address(lowered)
-    except ValueError:
-        return False
-    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
-        return not address.ipv4_mapped.is_global
-    return not address.is_global
-
-
-_private_host = is_private_host
-"""Backwards-compatible private name for :func:`is_private_host`."""
-
-
-def peer_bucket(url: str) -> tuple[str, str]:
-    """A coarse diversity bucket for ``url``: a host limit or an IP subnet.
-
-    Peer diversity (PROTOCOL.md section 14) starts with the table: a single
-    operator should not be able to occupy it from one host name or one /24.
-    A literal IPv4 address is bucketed by its /24 and a literal IPv6 address by
-    its /64 block, because those are the units an operator hands out; a name is
-    bucketed by itself, since resolving it here is exactly what the dialer
-    refuses to do without vetting.
-    """
-    host = (urlsplit(url).hostname or "").lower().rstrip(".")
-    try:
-        address = ipaddress.ip_address(host)
-    except ValueError:
-        return ("host", host)
-    if isinstance(address, ipaddress.IPv6Address):
-        return ("subnet", str(ipaddress.ip_network(f"{address}/64", strict=False)))
-    return ("subnet", str(ipaddress.ip_network(f"{address}/24", strict=False)))
 
 
 class GossipKind(StrEnum):
@@ -348,7 +260,13 @@ class PeerRecord:
 
 @dataclass(slots=True)
 class PeerTable:
-    """A bounded table of peers, with failure-based banning and idle expiry."""
+    """A bounded table of peers, with failure-based banning and idle expiry.
+
+    The table is written by gossip handlers and read by the ``/v1/peers`` route
+    and by fanout, all on the anyio thread pool, so every method takes ``lock``
+    (audit D-10). ``lock`` is excluded from equality: two tables holding the same
+    peers are the same table, whatever lock object guards them.
+    """
 
     max_peers: int = 64
     idle_seconds: int = MAX_PEER_IDLE_SECONDS
@@ -358,17 +276,32 @@ class PeerTable:
     max_per_subnet: int = MAX_PEER_PER_SUBNET
     """How many untrusted slots one IPv4 /24 or IPv6 /64 may hold."""
     records: dict[str, PeerRecord] = field(default_factory=dict)
+    lock: threading.RLock = field(default_factory=threading.RLock, repr=False, compare=False)
+    """Guards ``records``. Re-entrant: :meth:`add` and :meth:`_admit` re-enter."""
 
     def __len__(self) -> int:
         """Number of known peers."""
-        return len(self.records)
+        with self.lock:
+            return len(self.records)
 
     def __contains__(self, url: object) -> bool:
-        return isinstance(url, str) and url in self.records
+        with self.lock:
+            return isinstance(url, str) and url in self.records
 
     def get(self, url: str) -> PeerRecord | None:
         """The record for ``url``, if known."""
-        return self.records.get(url)
+        with self.lock:
+            return self.records.get(url)
+
+    def snapshot(self) -> tuple[PeerRecord, ...]:
+        """Every record, sorted by URL, copied so a caller can read it unlocked.
+
+        Callers used to iterate :attr:`records` directly while gossip handlers
+        inserted into it, which is a ``RuntimeError`` rather than a stale read
+        (audit D-10).
+        """
+        with self.lock:
+            return tuple(record for _, record in sorted(self.records.items()))
 
     def add(
         self,
@@ -394,22 +327,23 @@ class PeerTable:
         if not url:
             raise GossipError("a peer url cannot be empty")
         url = validate_peer_url(url, allow_private=trusted)
-        record = self.records.get(url)
-        if record is None:
-            if len(self.records) >= self.max_peers:
-                self.forget_idle(now=now)
-            if len(self.records) >= self.max_peers:
-                raise GossipError(f"peer table is full ({self.max_peers} peers)")
-            if not trusted:
-                self._check_diversity(url)
-            record = PeerRecord(url=url)
-            self.records[url] = record
-        record.trusted = record.trusted or trusted
-        if address is not None:
-            record.address = address
-        record.height = max(record.height, height)
-        record.last_seen = max(record.last_seen, now)
-        return record
+        with self.lock:
+            record = self.records.get(url)
+            if record is None:
+                if len(self.records) >= self.max_peers:
+                    self.forget_idle(now=now)
+                if len(self.records) >= self.max_peers:
+                    raise GossipError(f"peer table is full ({self.max_peers} peers)")
+                if not trusted:
+                    self._check_diversity(url)
+                record = PeerRecord(url=url)
+                self.records[url] = record
+            record.trusted = record.trusted or trusted
+            if address is not None:
+                record.address = address
+            record.height = max(record.height, height)
+            record.last_seen = max(record.last_seen, now)
+            return record
 
     def _check_diversity(self, url: str) -> None:
         """Refuse an untrusted peer that would over-fill its host or subnet.
@@ -436,7 +370,8 @@ class PeerTable:
 
     def remove(self, url: str) -> None:
         """Forget one peer."""
-        self.records.pop(url, None)
+        with self.lock:
+            self.records.pop(url, None)
 
     def forget_idle(self, *, now: int) -> tuple[str, ...]:
         """Drop untrusted peers nobody has heard from for ``idle_seconds``.
@@ -447,14 +382,15 @@ class PeerTable:
         """
         if self.idle_seconds <= 0:
             return ()
-        stale = tuple(
-            url
-            for url, record in self.records.items()
-            if not record.trusted and self._idle(record, now=now)
-        )
-        for url in stale:
-            del self.records[url]
-        return stale
+        with self.lock:
+            stale = tuple(
+                url
+                for url, record in self.records.items()
+                if not record.trusted and self._idle(record, now=now)
+            )
+            for url in stale:
+                del self.records[url]
+            return stale
 
     def record_success(
         self, url: str, *, height: int | None = None, now: int = 0
@@ -468,27 +404,30 @@ class PeerTable:
         record = self._admit(url, now=now)
         if record is None:
             return None
-        record.failures = 0
-        record.banned_until = 0
-        record.last_seen = max(record.last_seen, now)
-        if height is not None:
-            record.height = height
-        return record
+        with self.lock:
+            record.failures = 0
+            record.banned_until = 0
+            record.last_seen = max(record.last_seen, now)
+            if height is not None:
+                record.height = height
+            return record
 
     def record_failure(self, url: str, *, now: int) -> PeerRecord | None:
         """Count one failure, banning the peer once ``MAX_PEER_FAILURES`` is hit."""
         record = self._admit(url, now=now)
         if record is None:
             return None
-        record.failures += 1
-        if record.failures >= MAX_PEER_FAILURES:
-            record.banned_until = max(record.banned_until, now + BAN_SECONDS)
-        return record
+        with self.lock:
+            record.failures += 1
+            if record.failures >= MAX_PEER_FAILURES:
+                record.banned_until = max(record.banned_until, now + BAN_SECONDS)
+            return record
 
     def is_banned(self, url: str, *, now: int) -> bool:
         """Whether ``url`` is currently ignored."""
-        record = self.records.get(url)
-        return record is not None and record.banned_until > now
+        with self.lock:
+            record = self.records.get(url)
+            return record is not None and record.banned_until > now
 
     def eligible(self, *, now: int) -> list[PeerRecord]:
         """Every trusted, unbanned, recently seen peer, sorted by URL.
@@ -497,11 +436,12 @@ class PeerTable:
         is used for pull-sync and scoring, never as a fanout target, so an
         attacker cannot make this node push traffic at a third party.
         """
-        return [
-            record
-            for _, record in sorted(self.records.items())
-            if record.trusted and record.banned_until <= now and not self._idle(record, now=now)
-        ]
+        with self.lock:
+            return [
+                record
+                for _, record in sorted(self.records.items())
+                if record.trusted and record.banned_until <= now and not self._idle(record, now=now)
+            ]
 
     def _idle(self, record: PeerRecord, *, now: int) -> bool:
         """Whether ``record`` has gone unheard from for longer than the TTL."""
@@ -531,16 +471,17 @@ class PeerTable:
         recently seen) and gives up, returning ``None``, only when every slot is
         held by a trusted peer.
         """
-        record = self.records.get(url)
-        if record is not None:
-            return record
-        if len(self.records) >= self.max_peers:
-            self.forget_idle(now=now)
-        if len(self.records) >= self.max_peers:
-            victim = self._weakest()
-            if victim is None:
-                return None
-            del self.records[victim]
+        with self.lock:
+            record = self.records.get(url)
+            if record is not None:
+                return record
+            if len(self.records) >= self.max_peers:
+                self.forget_idle(now=now)
+            if len(self.records) >= self.max_peers:
+                victim = self._weakest()
+                if victim is None:
+                    return None
+                del self.records[victim]
         try:
             return self.add(url, now=now)
         except GossipError:
@@ -619,6 +560,93 @@ class PeerClient(Protocol):
 
     def block(self, reference: str) -> Mapping[str, object]:
         """The peer's ``/v1/blocks/{reference}`` document."""
+
+
+class GossipClient(Protocol):
+    """What a relay needs from one peer's ``POST /v1/gossip``."""
+
+    def gossip(self, envelope: Mapping[str, object]) -> Mapping[str, object]:
+        """Delivery of one envelope; raises when the peer refuses or is down."""
+
+
+@dataclass(frozen=True, slots=True)
+class BroadcastReport:
+    """What one :func:`broadcast` did: the peers it reached and the ones it did not.
+
+    Failures are values, not exceptions. A relay is best effort by nature -- the
+    node already holds the object and another peer will serve it later -- so one
+    unreachable peer must not turn a gossip request this node accepted into an
+    error for the client that sent it. The caller feeds both halves into the peer
+    table's abuse score.
+    """
+
+    sent: tuple[str, ...]
+    failed: tuple[tuple[str, str], ...]
+    """``(url, reason)`` per peer that refused or did not answer."""
+
+    @property
+    def delivered(self) -> int:
+        """How many peers accepted the envelope."""
+        return len(self.sent)
+
+    @property
+    def attempted(self) -> int:
+        """How many peers were dialled."""
+        return len(self.sent) + len(self.failed)
+
+
+def broadcast(
+    envelope: GossipEnvelope,
+    *,
+    fanout: Iterable[str],
+    client_for: Callable[[str], GossipClient],
+    concurrency: int = MAX_BROADCAST_CONCURRENCY,
+    exclude: Iterable[str] = (),
+) -> BroadcastReport:
+    """Push ``envelope`` to every peer in ``fanout``, concurrently, and report.
+
+    The envelope is forwarded **verbatim**: it still carries the sender's
+    signature, so a relaying node can neither forge nor launder an object, and
+    the receiving peer attributes it to the identity that signed it rather than
+    to whoever happened to pass it on. Re-signing here would make the relay look
+    like the author of someone else's transaction.
+
+    ``exclude`` drops peers by URL (the sender of an envelope, when the caller
+    knows it). ``fanout`` is deduplicated, so a plan that names one peer twice
+    costs one request. Each client is closed after its request when it supports
+    ``close()``, which is what keeps a long-lived node from leaking a connection
+    pool per gossiped object.
+
+    At most ``concurrency`` requests are in flight at once (audit D-03): the
+    receive path is attacker-reachable, so the work one envelope may cause has to
+    be bounded like any other outbound request.
+    """
+    blocked = set(exclude)
+    targets = [url for url in dict.fromkeys(fanout) if url not in blocked]
+    if not targets:
+        return BroadcastReport(sent=(), failed=())
+    body = envelope.model_dump(mode="json")
+    workers = max(1, min(concurrency, len(targets)))
+
+    def deliver(url: str) -> tuple[str, str | None]:
+        """Send one copy; return ``(url, reason)`` with ``None`` for success."""
+        client: GossipClient | None = None
+        try:
+            client = client_for(url)
+            client.gossip(body)
+        except Exception as exc:
+            return (url, str(exc) or exc.__class__.__name__)
+        finally:
+            close = getattr(client, "close", None)
+            if callable(close):
+                close()
+        return (url, None)
+
+    with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="sccp-relay") as pool:
+        outcomes = list(pool.map(deliver, targets))
+    sent = tuple(url for url, reason in outcomes if reason is None)
+    failed = tuple((url, reason) for url, reason in outcomes if reason is not None)
+    return BroadcastReport(sent=sent, failed=failed)
 
 
 def plan_sync(local_height: int, remote_height: int, *, max_blocks: int = 512) -> tuple[int, int]:
@@ -775,6 +803,7 @@ def _page_block(row: Mapping[str, object]) -> Block:
 
 __all__ = [
     "BAN_SECONDS",
+    "MAX_BROADCAST_CONCURRENCY",
     "MAX_FANOUT",
     "MAX_PEER_FAILURES",
     "MAX_PEER_IDLE_SECONDS",
@@ -782,14 +811,18 @@ __all__ = [
     "MAX_PEER_PER_SUBNET",
     "MAX_SEEN_OBJECTS",
     "MAX_SYNC_REQUESTS",
+    "PEER_SCHEMES",
     "PEER_URL_MAX_LENGTH",
     "SYNC_PAGE",
+    "BroadcastReport",
     "GossipCache",
+    "GossipClient",
     "GossipEnvelope",
     "GossipKind",
     "PeerClient",
     "PeerRecord",
     "PeerTable",
+    "broadcast",
     "choose_fanout",
     "envelope_payload",
     "fetch_blocks",

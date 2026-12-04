@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "sccp"
-version = "0.59.0"
+version = "0.60.0"
 description = "Some Crypto Chess Project: a cryptocurrency whose proof of work is winning chess games"
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -103,8 +103,9 @@ asyncio_default_fixture_loop_scope = "function"
 addopts = "-ra -q -m 'not engine and not adversarial and not slow and not network and not container'"
 # CI invokes the `pytest` console script rather than `python -m pytest`, which
 # does not add the repository root to sys.path. The tests import root-level
-# helper packages such as `deploy`.
-pythonpath = ["."]
+# helper packages such as `deploy`, and `tests/` itself for shared helpers that
+# are not fixtures (`tests/support.py`).
+pythonpath = [".", "tests"]
 markers = [
   "engine: needs a real UCI engine binary (deselected by default)",
   "adversarial: cheat/self-play/tamper suites (deselected by default)",

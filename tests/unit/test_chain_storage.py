@@ -69,7 +69,7 @@ def test_restore_replays_the_chain_and_keeps_the_state(stored: tuple[Chain, Stor
     chain, storage = stored
     try:
         assert storage.latest_snapshot(DEVNET) is not None
-        restored = restore_chain(DEVNET, chain.genesis_block, chain.genesis_state, storage)
+        restored = restore_chain(chain.params, chain.genesis_block, chain.genesis_state, storage)
     finally:
         storage.close()
     assert restored.height == chain.height
@@ -86,7 +86,9 @@ def test_a_tampered_snapshot_is_ignored(
     Refusing to start would turn a disposable file into a second source of truth:
     an operator who loses or corrupts it could not boot a node whose blocks are
     all still intact. Every header's ``state_root`` is re-checked during replay,
-    which is what actually protects the chain.
+    which is what actually protects the chain -- and the tamper is caught even
+    earlier now that the snapshot is compared with its own block header before
+    the replay starts (audit D-06).
     """
     chain, storage = stored
     path = tmp_path / "chain.db"
@@ -109,12 +111,14 @@ def test_a_tampered_snapshot_is_ignored(
     reopened = Storage(path)
     try:
         with caplog.at_level(logging.WARNING, logger="sccp.chain.storage"):
-            restored = restore_chain(DEVNET, chain.genesis_block, chain.genesis_state, reopened)
+            restored = restore_chain(
+                chain.params, chain.genesis_block, chain.genesis_state, reopened
+            )
     finally:
         reopened.close()
     assert restored.state.state_root() == chain.state.state_root()
     assert restored.height == chain.height
-    assert "disagrees with the replayed state" in caplog.text
+    assert "does not match its own block header" in caplog.text
     assert "ignoring a state snapshot" in caplog.text
 
 
@@ -156,7 +160,9 @@ def test_a_snapshot_holding_a_debt_is_dropped_and_the_blocks_still_load(
         with pytest.raises(StorageError, match="is corrupt"):
             reopened.latest_snapshot(DEVNET)
         with caplog.at_level(logging.WARNING, logger="sccp.chain.storage"):
-            restored = restore_chain(DEVNET, chain.genesis_block, chain.genesis_state, reopened)
+            restored = restore_chain(
+                chain.params, chain.genesis_block, chain.genesis_state, reopened
+            )
     finally:
         reopened.close()
     assert restored.state.state_root() == chain.state.state_root()
@@ -164,7 +170,10 @@ def test_a_snapshot_holding_a_debt_is_dropped_and_the_blocks_still_load(
     assert "ignoring an unusable state snapshot" in caplog.text
 
 
-def test_a_disagreeing_tip_is_refused(stored: tuple[Chain, Storage], tmp_path: Path) -> None:
+def test_a_disagreeing_tip_that_names_no_block_is_refused(
+    stored: tuple[Chain, Storage], tmp_path: Path
+) -> None:
+    """A tip pointing at nothing cannot be repaired, so it stays fatal."""
     chain, storage = stored
     storage.close()
     path = tmp_path / "chain.db"
@@ -176,10 +185,45 @@ def test_a_disagreeing_tip_is_refused(stored: tuple[Chain, Storage], tmp_path: P
         connection.close()
     reopened = Storage(path)
     try:
-        with pytest.raises(StorageError, match="not the heaviest block"):
-            restore_chain(DEVNET, chain.genesis_block, chain.genesis_state, reopened)
+        with pytest.raises(StorageError, match="not a stored block"):
+            restore_chain(chain.params, chain.genesis_block, chain.genesis_state, reopened)
     finally:
         reopened.close()
+
+
+def test_a_torn_tip_write_is_repaired_in_place(
+    stored: tuple[Chain, Storage], tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The block committed but its tip row did not: repair, do not refuse (D-02).
+
+    This is the shape a crash between the block write and the ``meta`` write
+    leaves behind. The heaviest block the store holds *is* the tip by the
+    fork-choice rule replay has just applied, so refusing to start would be
+    refusing over a value the node can re-derive exactly.
+    """
+    chain, storage = stored
+    storage.close()
+    path = tmp_path / "chain.db"
+    behind = chain.block_at_height(1)
+    assert behind is not None
+    connection = sqlite3.connect(path)
+    try:
+        connection.execute("UPDATE meta SET value = ? WHERE key = 'tip'", (behind.block_hash,))
+        connection.commit()
+    finally:
+        connection.close()
+    reopened = Storage(path)
+    try:
+        with caplog.at_level(logging.WARNING, logger="sccp.chain.storage"):
+            restored = restore_chain(
+                chain.params, chain.genesis_block, chain.genesis_state, reopened
+            )
+        assert "repairing a torn tip write" in caplog.text
+    finally:
+        reopened.close()
+    assert restored.tip_hash == chain.tip_hash
+    with Storage(path) as check:
+        assert check.tip_hash() == chain.tip_hash  # the repair was persisted
 
 
 def test_a_corrupt_block_is_reported(stored: tuple[Chain, Storage], tmp_path: Path) -> None:
@@ -218,6 +262,240 @@ def test_an_incompatible_schema_fails_loudly(tmp_path: Path) -> None:
     storage.close()
     with pytest.raises(StorageError, match="expects"):
         Storage(path)
+
+
+def test_saving_a_block_does_not_rewrite_the_block_table(
+    stored: tuple[Chain, Storage],
+) -> None:
+    """The tip is two ``meta`` rows, not a column every stored block must clear (D-15).
+
+    A table-wide ``UPDATE blocks SET tip = 0`` made every block rewrite the whole
+    chain through the write-ahead log: O(chain) bytes and, at a thousand blocks,
+    tens of milliseconds per block. The assertion is on the SQL trace because the
+    cost is invisible in a five-block database.
+    """
+    chain, storage = stored
+    statements: list[str] = []
+    storage._connection.set_trace_callback(statements.append)  # type: ignore[attr-defined]
+    try:
+        storage.save_block(chain.tip, tip=True)
+    finally:
+        storage._connection.set_trace_callback(None)  # type: ignore[attr-defined]
+    lowered = " ".join(statements).lower()
+    assert "update blocks" not in lowered
+    assert lowered.count("insert or replace into blocks") == 1
+    assert storage.tip_hash() == chain.tip_hash
+
+
+def test_the_block_row_and_its_tip_commit_together(
+    stored: tuple[Chain, Storage], tmp_path: Path
+) -> None:
+    """A failure between the row and the ``meta`` rows leaves neither (D-02)."""
+    chain, _ = stored
+    path = tmp_path / "atomic.db"
+    block = chain.main_chain()[-1]
+    with Storage(path) as fresh:
+        original = fresh._set_tip  # type: ignore[attr-defined]
+        fresh._set_tip = lambda *args, **kwargs: (_ for _ in ()).throw(  # type: ignore[method-assign]
+            RuntimeError("power cut")
+        )
+        try:
+            with pytest.raises(RuntimeError, match="power cut"):
+                fresh.save_block(block, tip=True)
+        finally:
+            fresh._set_tip = original  # type: ignore[method-assign]
+        assert fresh.block_count() == 0
+        assert fresh.tip_hash() is None
+        assert fresh.meta("height") is None
+
+
+def test_restore_starts_at_the_snapshot(
+    stored: tuple[Chain, Storage], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A restart connects only the blocks above the snapshot (audit D-06).
+
+    The snapshot used to be parsed and then ignored: ``restore_chain`` replayed
+    every block from genesis and compared the two states afterwards, so the
+    cache made startup strictly more expensive. The replay now starts at the
+    snapshot, and the first block after it is what attests the seeded state --
+    its header commits to the root of the whole ledger that block produces.
+    """
+    chain, storage = stored
+    snapshot_block = chain.block_at_height(2)
+    assert snapshot_block is not None
+    storage.save_snapshot(snapshot_block, state=chain.state_of(snapshot_block))
+    seen: list[int] = []
+    original = Chain.add_block
+
+    def recording(self: Chain, block: Any, *, now: int | None = None) -> Any:
+        seen.append(block.header.height)
+        return original(self, block, now=now)
+
+    monkeypatch.setattr(Chain, "add_block", recording)
+    try:
+        restored = restore_chain(chain.params, chain.genesis_block, chain.genesis_state, storage)
+    finally:
+        storage.close()
+    assert seen == [3]
+    assert restored.height == chain.height
+    assert restored.tip_hash == chain.tip_hash
+    assert restored.state.state_root() == chain.state.state_root()
+
+
+def test_restore_from_scratch_replays_every_block(
+    stored: tuple[Chain, Storage], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``from_scratch`` is the operator's paranoid path: no snapshot at all."""
+    chain, storage = stored
+    snapshot_block = chain.block_at_height(2)
+    assert snapshot_block is not None
+    storage.save_snapshot(snapshot_block, state=chain.state_of(snapshot_block))
+    seen: list[int] = []
+    original = Chain.add_block
+
+    def recording(self: Chain, block: Any, *, now: int | None = None) -> Any:
+        seen.append(block.header.height)
+        return original(self, block, now=now)
+
+    monkeypatch.setattr(Chain, "add_block", recording)
+    try:
+        restored = restore_chain(
+            chain.params,
+            chain.genesis_block,
+            chain.genesis_state,
+            storage,
+            from_scratch=True,
+        )
+    finally:
+        storage.close()
+    assert seen == [0, 1, 2, 3]  # genesis is a stored row too, and a no-op to add
+    assert restored.state.state_root() == chain.state.state_root()
+
+
+def test_a_snapshot_that_fails_its_successor_falls_back_to_genesis(
+    stored: tuple[Chain, Storage],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A cache that cannot produce the next block is dropped, not trusted.
+
+    A snapshot the node cannot use must not stop it from starting. The seeded
+    chain holds genesis plus blocks 1 and 2, so a failure while connecting
+    block 3 is exactly the situation the fallback exists for: log it, rebuild
+    from genesis, and serve the same chain.
+    """
+    from sccp.chain.block import BlockFailure
+    from sccp.errors import BlockValidationError
+
+    chain, storage = stored
+    snapshot_block = chain.block_at_height(2)
+    assert snapshot_block is not None
+    storage.save_snapshot(snapshot_block, state=chain.state_of(snapshot_block))
+    original = Chain.add_block
+    seen: list[int] = []
+
+    def failing(self: Chain, block: Any, *, now: int | None = None) -> Any:
+        seen.append(block.header.height)
+        if block.header.height == 3 and seen.count(3) == 1:  # only the seeded attempt
+            raise BlockValidationError(BlockFailure.STATE_ROOT, "state root mismatch")
+        return original(self, block, now=now)
+
+    monkeypatch.setattr(Chain, "add_block", failing)
+    with caplog.at_level(logging.WARNING, logger="sccp.chain.storage"):
+        try:
+            restored = restore_chain(
+                chain.params, chain.genesis_block, chain.genesis_state, storage
+            )
+        finally:
+            storage.close()
+    assert restored.height == chain.height
+    assert restored.tip_hash == chain.tip_hash
+    assert restored.state.state_root() == chain.state.state_root()
+    assert "restarting the replay from genesis" in caplog.text
+
+
+def test_a_kept_snapshot_prunes_the_older_ones(stored: tuple[Chain, Storage]) -> None:
+    """Retention is bounded at write time, not by an operator's cron (D-06)."""
+    chain, storage = stored
+    try:
+        for height in (1, 2, 3):
+            block = chain.block_at_height(height)
+            assert block is not None
+            storage.save_snapshot(block, state=chain.state_of(block), keep=2)
+        assert storage.snapshot_heights() == [3, 2]
+    finally:
+        storage.close()
+
+
+def test_persist_chain_is_one_transaction(stored: tuple[Chain, Storage], tmp_path: Path) -> None:
+    """A failure halfway through a sync leaves the store where it started (D-02).
+
+    Five hundred blocks are adopted as one fact or not at all: a store holding
+    blocks past its own tip is the shape ``restore_chain`` used to refuse.
+    """
+    chain, _ = stored
+    path = tmp_path / "sync.db"
+    with Storage(path) as fresh:
+        original = fresh.save_block
+        calls: list[int] = []
+
+        def flaky(stored_block: Any, *, tip: bool) -> None:
+            calls.append(stored_block.height)
+            if len(calls) == 3:
+                raise RuntimeError("power cut")
+            original(stored_block, tip=tip)
+
+        fresh.save_block = flaky  # type: ignore[method-assign]
+        with pytest.raises(RuntimeError, match="power cut"):
+            persist_chain(chain, fresh)
+        assert len(calls) >= 3
+        assert fresh.block_count() == 0
+        assert fresh.tip_hash() is None
+
+
+def test_a_version_one_database_migrates_and_keeps_its_tip(tmp_path: Path) -> None:
+    """The ``blocks.tip`` column is dropped on open; ``meta.tip`` is untouched (D-15)."""
+    path = tmp_path / "v1.db"
+    connection = sqlite3.connect(path)
+    try:
+        connection.executescript(
+            """
+            CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE blocks (
+                hash TEXT PRIMARY KEY,
+                height INTEGER NOT NULL,
+                parent_hash TEXT NOT NULL,
+                chain_work TEXT NOT NULL,
+                block_json TEXT NOT NULL,
+                tip INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE TABLE snapshots (
+                height INTEGER PRIMARY KEY,
+                hash TEXT NOT NULL,
+                state_json TEXT NOT NULL
+            );
+            """
+        )
+        tip = "aa" * 32
+        connection.execute("INSERT INTO blocks VALUES(?, 0, ?, '1', '{}', 1)", (tip, "00" * 32))
+        connection.executemany(
+            "INSERT INTO meta(key, value) VALUES(?, ?)",
+            [
+                ("schema_version", "1"),
+                ("network", DEVNET.network_id),
+                ("tip", tip),
+                ("height", "0"),
+            ],
+        )
+        connection.commit()
+    finally:
+        connection.close()
+    with Storage(path) as migrated:
+        assert migrated.meta("schema_version") == str(SCHEMA_VERSION)
+        assert migrated.tip_hash() == "aa" * 32
+        assert migrated.meta("height") == "0"
+        columns = {str(row[1]) for row in migrated._connection.execute("PRAGMA table_info(blocks)")}
+    assert "tip" not in columns
 
 
 def test_a_node_worker_thread_can_persist_a_block(stored: tuple[Chain, Storage]) -> None:
@@ -274,7 +552,7 @@ def test_a_pruned_snapshot_still_restores_from_blocks(
         storage.close()
     reopened = Storage(tmp_path / "chain.db")
     try:
-        restored = restore_chain(DEVNET, chain.genesis_block, chain.genesis_state, reopened)
+        restored = restore_chain(chain.params, chain.genesis_block, chain.genesis_state, reopened)
         assert restored.tip_hash == chain.tip_hash
         assert restored.state.state_root() == chain.state.state_root()
     finally:

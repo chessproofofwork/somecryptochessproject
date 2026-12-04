@@ -1,10 +1,13 @@
 """Fork choice, block storage in memory and reorg handling (PROTOCOL.md sections 12-13).
 
-Every stored block keeps the state it produces. States are pure functions of the
-ancestor chain, so a side branch is validated exactly like the main chain and a
-reorg is just "adopt the other branch's tip". At prototype scale the memory cost
-of that cache is irrelevant; :mod:`sccp.chain.storage` keeps the durable copy and
-periodic snapshots for restarts.
+A stored block keeps the block itself and the cumulative work that makes it a
+fork-choice candidate. The state it produces is a *cache*: the chain retains one
+for the tip and the last :attr:`Chain.state_window` adopted blocks, and
+reconnects anything older from its nearest retained ancestor on demand. Keeping
+a full state per block forever costs O(height x accounts) -- ~20 MiB per block at
+50,000 accounts on mainnet's ten-minute blocks (audit D-01, appendix A.2) --
+while a reconnection is a few hundred milliseconds and happens when a branch is
+abandoned, not once per block.
 
 Fork choice sums the work each block *earns*: the seal, plus ``k * WIN_UNIT``
 only when the block carries the proofs it owes
@@ -14,7 +17,8 @@ block hash so two nodes always agree.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from collections.abc import Iterable
+from dataclasses import dataclass, field, replace
 
 from sccp.chain.block import ConnectedBlock, block_hash, checkpoint_hash, connect_block
 from sccp.chain.finality import FinalityCheckpoint
@@ -28,17 +32,33 @@ from sccp.protocol.models import Block, BlockHeader, Transaction, WinProof
 MAX_ORPHANS = 64
 """Blocks kept waiting for an unknown parent; the oldest is dropped past this."""
 
+DEFAULT_STATE_WINDOW = 4
+"""How many adopted states stay resident, tips included (audit D-01).
+
+Four covers what the request paths ask for without a reconnection: the tip
+itself, the parent a reorg compares against, and the two most recent blocks a
+client is likely to page through. Anything older is rebuilt from the nearest
+retained ancestor.
+"""
+
 
 @dataclass(slots=True)
 class StoredBlock:
-    """A validated block plus the state it produces and its cumulative work."""
+    """A validated block plus the state it produces and its cumulative work.
+
+    ``state`` is set only while the chain retains it: the tip and the last
+    :attr:`Chain.state_window` adopted blocks keep one, everything older is
+    reconnected on demand by :meth:`Chain.state_of` (audit D-01). A stored
+    block with ``state is None`` is still a complete block -- its header and
+    body are untouched -- so it can be served, indexed and replayed.
+    """
 
     block: Block
     block_hash: str
     parent_hash: str
     height: int
     chain_work: int
-    state: State
+    state: State | None = None
 
     @property
     def header(self) -> BlockHeader:
@@ -79,10 +99,51 @@ class Chain:
     """How many blocks may wait for an unknown parent before the oldest goes."""
     book: OpeningBook | None = None
     _tip: str = ""
+    _main: list[str] = field(default_factory=list)
+    """``_main[height] -> hash`` for the adopted branch.
+
+    Every block lookup used to walk parents: ``block_at_height`` materialised the
+    whole branch per call and ``is_main_chain`` walked every ancestor per call, on
+    request paths that call them per item (audit D-07). The index is rebuilt only
+    when the tip moves -- which never happens more often than once per block --
+    so a lookup is O(1) and the rebuild is paid once instead of per reader.
+    """
+    state_window: int = DEFAULT_STATE_WINDOW
+    """How many adopted states stay resident, tips included (audit D-01).
+
+    At least one: the tip's state is what the mempool, ``/v1/status`` and the
+    next block are all written against. Raising it trades memory for avoiding a
+    reconnection on a reorg deeper than the window.
+    """
+    _retained: set[str] = field(default_factory=set)
+    """Hashes whose :attr:`StoredBlock.state` is currently populated.
+
+    A set, not a scan of ``blocks``, so eviction stays O(window) per block
+    instead of making adoption O(height).
+    """
+    _pinned: dict[str, State] = field(default_factory=dict)
+    """Reconnected epoch-boundary states, oldest evicted first.
+
+    ``/v1/finality`` and a block's finality set both need the state at an epoch
+    boundary, which is older than the window on a running chain. Rebuilding one
+    is a replay from the nearest retained ancestor, so the result is kept here
+    instead of being thrown away after a single use.
+    """
 
     def __post_init__(self) -> None:
         if self.genesis_state.height != 0:
             raise ChainError("the genesis state must be at height 0")
+        if self.state_window < 1:
+            raise ChainError(f"state_window must be at least 1, not {self.state_window}")
+        committed = self.genesis_block.header.rules_hash
+        if committed is not None and committed != self.params.rules_hash:
+            # The genesis header is what attests the rule set; a node whose
+            # parameters derive a different one is on a different chain from
+            # height 0, and this is where that has to fail (audit D-14).
+            raise ChainError(
+                f"genesis commits rule set {committed}, these parameters are "
+                f"{self.params.rules_hash}; this node is on a different chain"
+            )
         root_hash = block_hash(self.genesis_block.header)
         if self.genesis_block.header.height != 0:
             raise ChainError("the genesis block must be at height 0")
@@ -94,7 +155,11 @@ class Chain:
             chain_work=self.genesis_state.difficulty.work if self.genesis_state.difficulty else 0,
             state=self.genesis_state,
         )
-        self._tip = root_hash
+        # The genesis state is never evicted: it is the base every reconnection
+        # replays from, so evicting it would turn a reorg into an impossible
+        # rebuild.
+        self._retained.add(root_hash)
+        self._adopt(root_hash)
 
     @classmethod
     def from_genesis_file(
@@ -134,7 +199,100 @@ class Chain:
     @property
     def state(self) -> State:
         """The state after applying the current best block."""
-        return self.tip.state
+        state = self.tip.state
+        assert state is not None  # the tip is always retained
+        return state
+
+    def state_of(self, block: StoredBlock | str) -> State:
+        """The state ``block`` produces, reconnecting it when it is not retained.
+
+        The block tree stores every block, but only a window of states (audit
+        D-01). An older block is reconnected from its nearest retained ancestor
+        -- the genesis state at worst -- by replaying each block on the way
+        through the same ``connect_block`` validation that admitted it. Every
+        intermediate state is retained up to the next eviction, and the queried
+        state is pinned so a request path that asks twice does not replay twice.
+
+        A replay re-derives the state, so it is also a second check: every
+        block's header commits to the root of the state it produces, and a
+        mismatch raises :class:`sccp.errors.BlockValidationError` here rather
+        than being served.
+        """
+        stored = self.blocks[block] if isinstance(block, str) else block
+        if stored.state is not None:
+            return stored.state
+        pinned = self._pinned.get(stored.block_hash)
+        if pinned is not None:
+            return pinned
+        path: list[StoredBlock] = []
+        current = stored
+        state: State | None = None
+        while state is None:
+            if current.state is not None:
+                state = current.state
+                break
+            base = self._pinned.get(current.block_hash)
+            if base is not None:
+                state = base
+                break
+            if current.height == 0:
+                raise ChainError("the genesis state is not retained")
+            path.append(current)
+            parent = self.blocks.get(current.parent_hash)
+            if parent is None:
+                raise ChainError(
+                    f"cannot reconnect {stored.block_hash}: parent {current.parent_hash} is "
+                    "not stored"
+                )
+            current = parent
+        for pending in reversed(path):
+            state = self._connect(pending, parent_state=state).state
+            self.blocks[pending.block_hash] = replace(pending, state=state)
+            self._retained.add(pending.block_hash)
+        self._pin(stored.block_hash, state)
+        self._prune_states()
+        return state
+
+    def _connect(
+        self, stored: StoredBlock, *, parent_state: State, now: int | None = None
+    ) -> ConnectedBlock:
+        """Run ``connect_block`` for a stored block against ``parent_state``."""
+        return connect_block(
+            stored.block,
+            params=self.params,
+            parent_state=parent_state,
+            parent_hash=stored.parent_hash,
+            now=now,
+            book=self.book,
+            checkpoint=self._checkpoint_for(stored.block),
+        )
+
+    def _pin(self, block_hash_hex: str, state: State) -> None:
+        """Keep a reconnected state for repeat reads, evicting the oldest."""
+        self._pinned.pop(block_hash_hex, None)
+        self._pinned[block_hash_hex] = state
+        while len(self._pinned) > self.state_window:
+            self._pinned.pop(next(iter(self._pinned)))
+
+    def retained_states(self) -> int:
+        """How many states are resident, for tests and ``sccp chain stats``."""
+        return len(self._retained | set(self._pinned))
+
+    def _prune_states(self) -> None:
+        """Drop every state outside the tip window and the pinned set (D-01).
+
+        Called after each connection. The window is read from the height index,
+        which :meth:`_adopt` has already brought up to date, so this is O(window)
+        and not a scan of the block tree.
+        """
+        keep = {self.genesis_hash}
+        keep.update(self._main[-self.state_window :])
+        keep.update(self._pinned)
+        for block_hash_hex in list(self._retained - keep):
+            stored = self.blocks.get(block_hash_hex)
+            if stored is not None:
+                self.blocks[block_hash_hex] = replace(stored, state=None)
+            self._retained.discard(block_hash_hex)
 
     def get(self, block_hash_hex: str) -> StoredBlock | None:
         """The stored block with this hash, if any."""
@@ -157,19 +315,39 @@ class Chain:
 
     def main_chain(self) -> list[StoredBlock]:
         """The adopted branch, genesis first."""
-        return list(reversed(self.ancestors(self._tip)))
+        return [self.blocks[hash_hex] for hash_hex in self._main]
 
     def block_at_height(self, height: int) -> StoredBlock | None:
         """The adopted block at ``height``, if it exists."""
-        if height < 0 or height > self.height:
+        if height < 0 or height >= len(self._main):
             return None
-        return self.main_chain()[height]
+        return self.blocks[self._main[height]]
 
     def is_main_chain(self, block_hash_hex: str) -> bool:
         """Whether ``block_hash_hex`` is on the adopted branch."""
-        if block_hash_hex not in self.blocks:
+        stored = self.blocks.get(block_hash_hex)
+        if stored is None:
             return False
-        return any(stored.block_hash == block_hash_hex for stored in self.ancestors(self._tip))
+        if stored.height >= len(self._main):
+            return False
+        return self._main[stored.height] == block_hash_hex
+
+    def _adopt(self, block_hash_hex: str) -> None:
+        """Make ``block_hash_hex`` the tip and rebuild the height index.
+
+        The only writer of ``_tip`` and ``_main``: keeping them in one function is
+        what makes the index impossible to leave stale. Rebuilding walks the new
+        tip's ancestors once, which is the same walk every reader used to do.
+
+        The branch is published *before* the tip. Request threads read
+        ``tip_hash`` first and then walk (a cache key, then the data it keys), so
+        this order means such a reader can only ever pair an old key with data
+        at least as new -- a dead cache entry -- and never a new tip with a stale
+        branch, which would be served forever (audit D-10).
+        """
+        branch = self.ancestors(block_hash_hex)
+        self._main = [stored.block_hash for stored in reversed(branch)]
+        self._tip = block_hash_hex
 
     def finality_checkpoint_at(self, height: int, block_hash_hex: str) -> FinalityCheckpoint | None:
         """The stored checkpoint a finality set names, if it is on this tip's branch.
@@ -179,15 +357,13 @@ class Chain:
         this to point at a side branch: only the adopted tip's ancestors are
         searched.
         """
-        for stored in self.ancestors(self._tip):
-            if stored.height != height:
-                continue
-            if checkpoint_hash(stored.header) == block_hash_hex:
-                return FinalityCheckpoint(
-                    height=stored.height,
-                    block_hash=block_hash_hex,
-                    state=stored.state,
-                )
+        stored = self.block_at_height(height)
+        if stored is not None and checkpoint_hash(stored.header) == block_hash_hex:
+            return FinalityCheckpoint(
+                height=stored.height,
+                block_hash=block_hash_hex,
+                state=self.state_of(stored),
+            )
         return None
 
     def _checkpoint_for(self, block: Block) -> FinalityCheckpoint | None:
@@ -205,17 +381,18 @@ class Chain:
                 return FinalityCheckpoint(
                     height=stored.height,
                     block_hash=requested.block_hash,
-                    state=stored.state,
+                    state=self.state_of(stored),
                 )
         return None
 
     def _crosses_finality(self, candidate: StoredBlock) -> bool:
         """Whether adopting ``candidate`` would replace the finalised checkpoint."""
-        current = self.blocks[self._tip]
-        finalized_height = current.state.finalized_height
+        tip_state = self.state
+        finalized_height = tip_state.finalized_height
         if finalized_height <= 0:
             return False
-        finalized_hash = current.state.finalized_hash
+        finalized_hash = tip_state.finalized_hash
+
         for stored in self.ancestors(candidate.block_hash):
             if stored.height != finalized_height:
                 continue
@@ -239,14 +416,16 @@ class Chain:
             self._remember_orphan(block)
             return None
 
-        connected: ConnectedBlock = connect_block(
-            block,
-            params=self.params,
-            parent_state=parent.state,
-            parent_hash=parent.block_hash,
+        connected: ConnectedBlock = self._connect(
+            StoredBlock(
+                block=block,
+                block_hash=hash_hex,
+                parent_hash=parent.block_hash,
+                height=block.header.height,
+                chain_work=parent.chain_work,
+            ),
+            parent_state=self.state_of(parent),
             now=now,
-            book=self.book,
-            checkpoint=self._checkpoint_for(block),
         )
         stored = StoredBlock(
             block=block,
@@ -257,6 +436,7 @@ class Chain:
             state=connected.state,
         )
         self.blocks[hash_hex] = stored
+        self._retained.add(hash_hex)
 
         pending = self.orphans.pop(hash_hex, [])
         reorg = self._adopt_if_better(stored)
@@ -264,7 +444,48 @@ class Chain:
             child_reorg = self.add_block(child, now=now)
             if reorg is None and child_reorg is not None:
                 reorg = child_reorg
+        self._prune_states()
         return reorg
+
+    def seed(self, stored: StoredBlock, *, ancestors: Iterable[StoredBlock] = ()) -> None:
+        """Insert a stored block (and its ancestors) without reconnecting them.
+
+        Used by :func:`sccp.chain.storage.restore_chain` to start a replay at a
+        snapshot instead of at genesis (audit D-06). The caller supplies the
+        snapshot's own block with its state -- the store parsed it -- and the
+        blocks below it as metadata only, which is what makes the seed cheap.
+
+        Nothing is trusted: the first block the caller connects afterwards
+        commits to the root of the state it produces, so a seeded state that
+        disagrees with the chain fails that block's ``state_root`` check.
+        """
+        for ancestor in ancestors:
+            if ancestor.block_hash not in self.blocks:
+                self.blocks[ancestor.block_hash] = ancestor
+        if stored.state is None:
+            raise ChainError("a seed needs the state its block produces")
+        missing = self._gap_below(stored)
+        if missing is not None:
+            # A branch that does not reach genesis cannot be indexed by height,
+            # and a snapshot is not a reason to pretend otherwise: refuse the
+            # seed so the caller replays from the blocks it does have.
+            raise ChainError(
+                f"cannot seed from {stored.block_hash}: ancestor {missing} is not stored"
+            )
+        self.blocks[stored.block_hash] = stored
+        self._retained.add(stored.block_hash)
+        self._adopt(stored.block_hash)
+        self._prune_states()
+
+    def _gap_below(self, stored: StoredBlock) -> str | None:
+        """The first ancestor of ``stored`` that is not stored, if any."""
+        current = stored
+        while current.height > 0:
+            parent = self.blocks.get(current.parent_hash)
+            if parent is None:
+                return current.parent_hash
+            current = parent
+        return None
 
     def add_blocks(
         self, blocks: list[Block] | tuple[Block, ...], *, now: int | None = None
@@ -323,7 +544,7 @@ class Chain:
             for stored in reversed(self.ancestors(candidate.block_hash))
             if stored.height > fork.height
         )
-        self._tip = candidate.block_hash
+        self._adopt(candidate.block_hash)
         return Reorg(
             old_tip=old_tip,
             new_tip=self._tip,
@@ -358,6 +579,7 @@ def new_chain_from_document(
 
 
 __all__ = [
+    "DEFAULT_STATE_WINDOW",
     "Chain",
     "Reorg",
     "StoredBlock",

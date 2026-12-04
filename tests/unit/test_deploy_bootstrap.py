@@ -19,6 +19,7 @@ from sccp.miner.block_builder import BlockBuilder
 from sccp.node.service import unix_now
 from sccp.protocol.models import Block, Transaction, TxType
 from sccp.wallet.service import WalletService
+from support import load_genesis_ignoring_declared_hash
 
 OFFLINE_TESTNET = NetworkParams.model_validate(
     {
@@ -26,6 +27,9 @@ OFFLINE_TESTNET = NetworkParams.model_validate(
         "drand_chain": None,
         "drand_period_seconds": None,
         "drand_genesis_time": None,
+        # A different rule set is a different chain, so the shipped pin (which
+        # names the drand-on genesis) cannot apply (audit D-14).
+        "genesis_hash": None,
     }
 )
 """Testnet with the drand switch off, for a chain built without a network.
@@ -40,6 +44,17 @@ is covered by ``test_drand_consensus.py`` and ``test_node_drand.py``.
 def _build(miners: Any, **kwargs: Any) -> Any:
     """``build_chain`` on the offline profile."""
     return bootstrap.build_chain(miners, params=OFFLINE_TESTNET, **kwargs)
+
+
+@pytest.fixture(autouse=True)
+def _offline_genesis(monkeypatch: Any) -> None:
+    """The offline profile is a different rule set, so its genesis is rebuilt.
+
+    The shipped document declares the *shipped* rule set's hash; the offline
+    profile (drand off) has a different genesis, so the declaration is dropped
+    (audit D-14).
+    """
+    monkeypatch.setattr("sccp.node.service.load_genesis", load_genesis_ignoring_declared_hash)
 
 
 def test_the_stack_publishes_an_availability_secret_per_miner(tmp_path: Path) -> None:
