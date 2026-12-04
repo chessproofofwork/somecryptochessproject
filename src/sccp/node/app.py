@@ -54,12 +54,18 @@ ROUTE_BODY_LIMITS: Final[Mapping[str, int]] = {
 }
 """Largest body each write route accepts.
 
-Every cap is above the largest object the route can legitimately carry: a
-transaction is bounded by ``NetworkParams.max_tx_bytes`` (far below 32 KiB), a
-proof carries a PGN of at most 256 KiB, and a block -- or a block in a gossip
+Every cap is above the largest object the route can legitimately carry: a proof
+carries a PGN of at most 256 KiB, and a block -- or a block in a gossip
 envelope -- is bounded by ``max_block_bytes`` (1 MiB). A request that exceeds its
 route's cap is refused with ``413`` before the body is parsed, so the process is
 never asked to hold an arbitrarily large document.
+
+The ``/v1/tx`` entry is a floor, not the final cap. A transaction is bounded by
+``NetworkParams.max_tx_bytes`` (128 KiB on the shipped networks), and a
+hybrid-signed claim really does run to tens of KiB, so :func:`create_app` raises
+this entry to the network's own ``max_tx_bytes`` -- the same bound the mempool
+and the block validator enforce. A transport cap below it refuses transactions
+consensus accepts, and the node never sees the bytes that would settle a game.
 """
 
 ORDER_ACTION_BODY_LIMIT: Final = 32 * 1024
@@ -83,9 +89,9 @@ envelopes could hold the queue that proof submissions need, and vice versa.
 """
 
 
-def body_limit_for(path: str) -> int:
+def body_limit_for(path: str, limits: Mapping[str, int] = ROUTE_BODY_LIMITS) -> int:
     """The body cap for ``path``: the route's own, or the global maximum."""
-    limit = ROUTE_BODY_LIMITS.get(path)
+    limit = limits.get(path)
     if limit is not None:
         return limit
     if path.startswith("/v1/orders/") and path.endswith(("/takes", "/cancels")):
@@ -103,14 +109,15 @@ class BodyLimitMiddleware:
     which is what makes ``curl -d @/dev/zero`` cheap to reject.
     """
 
-    def __init__(self, app: ASGIApp) -> None:
+    def __init__(self, app: ASGIApp, *, limits: Mapping[str, int] | None = None) -> None:
         self.app = app
+        self.limits: Mapping[str, int] = ROUTE_BODY_LIMITS if limits is None else limits
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
-        limit = body_limit_for(scope.get("path", ""))
+        limit = body_limit_for(scope.get("path", ""), self.limits)
         headers = {name.lower(): value for name, value in scope.get("headers", [])}
         declared = headers.get(b"content-length")
         if declared is not None:
@@ -291,7 +298,12 @@ def create_app(service: NodeService, *, web_root: Path | None = None) -> FastAPI
         lifespan=lifespan,
     )
     app.state.service = service
-    app.add_middleware(BodyLimitMiddleware)
+    # A transaction may be as large as the network's own ``max_tx_bytes``; the
+    # route's 32 KiB entry is only a floor for a caller that never reaches the
+    # mempool (see ``ROUTE_BODY_LIMITS``).
+    limits = dict(ROUTE_BODY_LIMITS)
+    limits["/v1/tx"] = max(limits["/v1/tx"], service.params.max_tx_bytes)
+    app.add_middleware(BodyLimitMiddleware, limits=limits)
     # Replaying a certified game is the most expensive thing a request can ask
     # for and it holds the GIL-free but CPU-bound chess verifier. Two at a time
     # keeps the node responsive under a proof flood; the write guard above it

@@ -5,6 +5,20 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
+## [Unreleased]
+
+### Fixed
+
+- **The write-transport cap on `/v1/tx` follows `max_tx_bytes` again.** The audit
+  release pinned every write route to a fixed 32 KiB, but a hybrid-signed claim
+  runs to tens of KiB and the shipped networks allow `max_tx_bytes` of 128 KiB.
+  Every such transaction was refused with `413 Content Too Large` before the
+  mempool saw it, so no timeout claim or settlement could land: the node kept
+  accepting (small) transfers while no game ever settled and the chain idled at
+  one height. `create_app` now raises the `/v1/tx` entry to the network's own
+  `max_tx_bytes`, so the transport never refuses a transaction consensus
+  accepts; the other routes keep their fixed caps.
+
 ## [0.60.0] - 2026-12-04
 
 The `SYSTEM_DESIGN_AUDIT_12_3_26` release. Every finding in that audit is closed
