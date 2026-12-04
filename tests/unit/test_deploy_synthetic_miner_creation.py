@@ -216,7 +216,6 @@ def test_the_pool_is_derived_from_published_seeds(tmp_path: Path) -> None:
     assert validate_address(first.address, TESTNET)
     assert first.keyfile == tmp_path / "keys" / "synthetic-miner-1.key"
     assert first.nonce_file == tmp_path / "keys" / "synthetic-miner-1.nonce"
-    assert first.endpoint == "http://synthetic-miner-1:8646"
     assert len(first.nonce_secret) == 64
     assert first.nonce_secret != miners.nonce_secret(1)
     with pytest.raises(ConfigError):
@@ -296,7 +295,7 @@ def test_the_registration_is_a_transaction_the_chain_accepts(tmp_path: Path) -> 
     )
     assert tx.fee > TESTNET.min_fee
     assert tx.payload["public_key"] == miner.keypair.public_key_hex
-    assert tx.payload["endpoint"] == miner.endpoint
+    assert "endpoint" not in tx.payload
     assert tx.payload["engine"] == ENGINE_DIGEST
     assert tx.payload["bond"] == TESTNET.min_bond
     assert tx.signature
@@ -367,7 +366,7 @@ def test_a_start_registers_and_runs_the_miner(fleet: _FleetFactory) -> None:
     assert (tx.sender, tx.nonce) == (miner.address, 0)
     assert tx.payload["engine"] == ENGINE_DIGEST
     assert tx.payload["bond"] == TESTNET.min_bond
-    assert tx.payload["endpoint"] == miner.endpoint
+    assert "endpoint" not in tx.payload
 
 
 def test_a_registered_miner_starts_without_another_registration(fleet: _FleetFactory) -> None:

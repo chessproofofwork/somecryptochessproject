@@ -216,7 +216,6 @@ def _bootstrap(service: NodeService, participants: Sequence[DevnetMiner]) -> Non
         pool.add_transaction(
             WalletService(params, pool.projection).build_register(
                 participant.keypair,
-                endpoint=f"tcp://{participant.address[-8:]}.devnet",
                 engine=participant.engine.fingerprint,
             )
         )
@@ -296,7 +295,6 @@ def _bootstrap_transactions(
             pool.add_transaction(
                 wallet().build_register(
                     participant.keypair,
-                    endpoint=f"tcp://{participant.address[-8:]}.{params.network_id}",
                     engine=participant.engine.fingerprint,
                     bond=params.min_bond,
                 )

@@ -143,6 +143,9 @@ def test_account_view_for_the_faucet() -> None:
     assert payload["variant"] == "standard"
     assert payload["assets"] == {}
     assert payload["immature_assets"] == {}
+    # A registration carries no network location (0.58.0): the field is gone from
+    # the ledger and from the view that reads it.
+    assert "endpoint" not in payload
     assert invalid.status_code == 400
 
 

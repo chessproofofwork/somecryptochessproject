@@ -27,16 +27,6 @@
             "minimum": 0.0,
             "type": "integer"
           },
-          "endpoint": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "engine": {
             "anyOf": [
               {
@@ -2971,33 +2961,12 @@
       "RosterMember": {
         "additionalProperties": false,
         "properties": {
-          "asn": {
-            "anyOf": [
-              {
-                "minimum": 0.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "engine": {
             "anyOf": [
               {
                 "maxLength": 128,
                 "minLength": 1,
                 "pattern": "^[\\x20-\\x7e]+$",
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "funder": {
-            "anyOf": [
-              {
                 "type": "string"
               },
               {
@@ -3023,16 +2992,6 @@
               "type": "string"
             },
             "type": "array"
-          },
-          "subnet": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
           },
           "variant": {
             "default": "standard",

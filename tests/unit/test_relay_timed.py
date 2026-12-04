@@ -659,7 +659,6 @@ def test_a_miner_submits_a_flag_claim_and_queues_its_proof(signed_match: Any) ->
         account.balance = 100 * 100_000_000
     chain_state.witnesses[witness_address] = WitnessRecord(
         public_key=witness.public_key_hex,
-        endpoint="tcp://witness.test",
         bond=DEVNET.clock_witness_bond,
         registered_at_height=0,
         until_epoch=1_000,

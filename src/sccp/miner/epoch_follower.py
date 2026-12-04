@@ -122,12 +122,6 @@ def relay_config_from_epoch(
             "variant": entry.variant,
             "recent_opponents": list(entry.recent_opponents),
         }
-        if entry.funder is not None:
-            member["funder"] = entry.funder
-        if entry.subnet is not None:
-            member["subnet"] = entry.subnet
-        if entry.asn is not None:
-            member["asn"] = entry.asn
         roster[address] = member
 
     document: dict[str, object] = {}
@@ -307,9 +301,6 @@ def _roster_entries(
         entries[address] = RosterEntry(
             address=address,
             max_games=quota,
-            funder=member.funder,
-            subnet=member.subnet,
-            asn=member.asn,
             recent_opponents=tuple(member.recent_opponents),
             variant=member.variant,
         )

@@ -46,7 +46,6 @@ def timeout_state(protocol_params: NetworkParams, protocol_accounts: Mapping[str
     carol.balance -= protocol_params.clock_witness_bond
     state.witnesses[protocol_accounts["carol"].address] = WitnessRecord(
         public_key=protocol_accounts["carol"].keypair.public_key_hex,
-        endpoint="tcp://carol.test",
         bond=protocol_params.clock_witness_bond,
         registered_at_height=0,
         until_epoch=1_000,

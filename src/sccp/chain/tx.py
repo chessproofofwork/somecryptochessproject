@@ -417,11 +417,9 @@ def _credit_trade_asset(state: State, address: str, asset: str, amount: int) -> 
 
 ALLOWED: dict[TxType, frozenset[str]] = {
     TxType.TRANSFER: frozenset({"to", "amount", "asset", "public_key"}),
-    TxType.REGISTER: frozenset({"public_key", "endpoint", "engine", "bond", "variant"}),
-    TxType.REGISTER_WITNESS: frozenset({"public_key", "endpoint", "bond"}),
-    TxType.UPDATE_REGISTRATION: frozenset(
-        {"endpoint", "engine", "extend_epochs", "bond", "public_key"}
-    ),
+    TxType.REGISTER: frozenset({"public_key", "engine", "bond", "variant"}),
+    TxType.REGISTER_WITNESS: frozenset({"public_key", "bond"}),
+    TxType.UPDATE_REGISTRATION: frozenset({"engine", "extend_epochs", "bond", "public_key"}),
     TxType.UNREGISTER: frozenset({"public_key"}),
     TxType.WITHDRAW_BOND: frozenset({"public_key"}),
     TxType.AVAILABILITY: frozenset({"epoch", "max_games", "commitment", "public_key"}),
@@ -513,8 +511,7 @@ def _validate_transfer(params: NetworkParams, state: State, tx: Transaction, hei
 def _validate_register(params: NetworkParams, state: State, tx: Transaction, height: int) -> None:
     _check_unknown_keys(tx.payload, ALLOWED[TxType.REGISTER])
     bond = _field_int(tx.payload, "bond")
-    endpoint = _field_text(tx.payload, "endpoint")
-    engine = _field_text(tx.payload, "engine")
+    _field_text(tx.payload, "engine")
     variant = tx.payload.get("variant", "standard")
     if not isinstance(variant, str) or not variant:
         _fail(TxFailure.SCHEMA, "payload field 'variant' must be a variant name")
@@ -539,7 +536,6 @@ def _validate_register(params: NetworkParams, state: State, tx: Transaction, hei
     if height < account.banned_until:
         _fail(TxFailure.REGISTRATION, f"{tx.sender} is banned until height {account.banned_until}")
     _require_balance(state, tx.sender, bond + tx.fee, "the registration bond")
-    assert endpoint is not None and engine is not None
 
 
 def _field_ticket(payload: Mapping[str, object]) -> str:
@@ -791,7 +787,6 @@ def _validate_register_witness(
         )
     if tx.sender in state.witnesses:
         _fail(TxFailure.REGISTRATION, f"{tx.sender} is already a registered witness")
-    _field_text(tx.payload, "endpoint")
     _require_balance(state, tx.sender, bond + tx.fee, "the witness bond")
 
 
@@ -804,11 +799,10 @@ def _validate_update_registration(
         _fail(TxFailure.REGISTRATION, f"{tx.sender} is not registered")
     extend = _field_int(tx.payload, "extend_epochs") if "extend_epochs" in tx.payload else 0
     top_up = _field_int(tx.payload, "bond") if "bond" in tx.payload else 0
-    if extend == 0 and top_up == 0 and "endpoint" not in tx.payload and "engine" not in tx.payload:
+    if extend == 0 and top_up == 0 and "engine" not in tx.payload:
         _fail(TxFailure.TYPE, "update_registration changes nothing")
-    for key in ("endpoint", "engine"):
-        if key in tx.payload:
-            _field_text(tx.payload, key)
+    if "engine" in tx.payload:
+        _field_text(tx.payload, "engine")
     _require_balance(state, tx.sender, top_up + tx.fee, "the bond top-up")
 
 
@@ -1172,7 +1166,6 @@ def _apply_register(state: State, tx: Transaction, height: int) -> None:
     account = state.ensure(tx.sender)
     account.balance -= bond
     account.bonded += bond
-    account.endpoint = _field_text(tx.payload, "endpoint")
     account.engine = _field_text(tx.payload, "engine")
     if "variant" in tx.payload:
         account.variant = _field_text(tx.payload, "variant") or "standard"
@@ -1202,13 +1195,11 @@ def _apply_register_witness(state: State, tx: Transaction, height: int) -> None:
     from sccp.chain.state import WitnessRecord
 
     bond = _field_int(tx.payload, "bond")
-    endpoint = _field_text(tx.payload, "endpoint") or ""
     account = state.ensure(tx.sender)
     account.balance -= bond
     account.bonded += bond
     state.witnesses[tx.sender] = WitnessRecord(
         public_key=account.public_key or "",
-        endpoint=endpoint,
         bond=bond,
         registered_at_height=height,
         until_epoch=epoch_of(height, state.params) + state.params.registration_epochs,
@@ -1225,8 +1216,6 @@ def _apply_update_registration(state: State, tx: Transaction, height: int) -> No
         top_up = _field_int(tx.payload, "bond")
         account.balance -= top_up
         account.bonded += top_up
-    if "endpoint" in tx.payload:
-        account.endpoint = _field_text(tx.payload, "endpoint")
     if "engine" in tx.payload:
         account.engine = _field_text(tx.payload, "engine")
 

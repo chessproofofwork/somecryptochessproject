@@ -29,8 +29,8 @@ There are three ways to see a miner run:
 
 ## 1. What the miner does
 
-1. **Registers** on chain: locks a bond and publishes an endpoint and an engine
-   label (`miner register`).
+1. **Registers** on chain: locks a bond and publishes an engine label
+   (`miner register`).
 2. **Commits availability** for a future epoch with a secret nonce
    (`miner availability`), then **reveals** the nonce one epoch later
    (`miner reveal`) so the epoch beacon can be derived.
@@ -434,7 +434,7 @@ sccp --network testnet faucet send --node http://127.0.0.1:8645 \
 #    certificate will carry; miner run prints the binary's real fingerprint.
 sccp --data-dir ./data --passphrase-file alice.passphrase miner register \
     --network testnet --key alice.key \
-    --endpoint tcp://alice.example:8646 --bond 10 --engine stockfish-19 \
+    --bond 10 --engine stockfish-19 \
     --node http://127.0.0.1:8645
 
 # 3. Give the miner one persistent availability secret, then run it. The
@@ -549,7 +549,6 @@ the minimum bond is 10 coins; on mainnet 500; on devnet 0.
 sccp --data-dir ./data miner register \
     --network testnet \
     --key alice.key \
-    --endpoint http://alice.example:8646 \
     --bond 10 \
     --engine stockfish-19
 ```
@@ -559,7 +558,6 @@ registered sccpt1... with a 10.00000000 bond
 txid: 1c9d...
 ```
 
-- `--endpoint` is the public endpoint the relay dials (required).
 - `--bond` is in whole coins and must be at least the network minimum.
 - `--engine` is a printable label; use the fingerprint `miner run` prints.
 - The bond moves from `spendable` to `bonded`; it is not spent, but it is locked.
@@ -686,7 +684,7 @@ sccp --data-dir ./data wallet balance --network testnet --key alice.key
 sccp --data-dir ./data wallet history --network testnet --key alice.key
 ```
 
-`chain account` prints `registered until epoch N (engine, endpoint)` once the
+`chain account` prints `registered until epoch N (engine)` once the
 registration is in the adopted chain, or `not registered` before that.
 
 Always finish a debugging session with a full replay check:

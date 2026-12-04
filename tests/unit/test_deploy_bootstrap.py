@@ -133,7 +133,6 @@ def test_the_bootstrap_registers_every_witness_on_chain(tmp_path: Path) -> None:
         for witness in witnesses:
             record = registered[witness.address]
             assert record.public_key == witness.public_key
-            assert record.endpoint == witness.endpoint
             assert record.bond == bootstrap.TESTNET.clock_witness_bond
         # Block 4 is the registration block; block 1 funded them first.
         assert [tx.type for tx in blocks[3].transactions] == [TxType.REGISTER_WITNESS] * len(

@@ -112,10 +112,7 @@ def chain_account(
     )
     typer.echo(f"nonce {account.nonce}")
     if account.registered_until_epoch is not None:
-        typer.echo(
-            f"registered until epoch {account.registered_until_epoch} "
-            f"({account.engine}, {account.endpoint})"
-        )
+        typer.echo(f"registered until epoch {account.registered_until_epoch} ({account.engine})")
     else:
         typer.echo("not registered")
 

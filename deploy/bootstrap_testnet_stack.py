@@ -347,7 +347,6 @@ def _transactions_for(
         for miner in miners:
             tx = wallet().build_register(
                 miner.keypair,
-                endpoint=f"http://{miner.name}:8647",
                 engine=engine,
                 bond=params.min_bond,
                 variant=miner.variant,
@@ -385,7 +384,6 @@ def _transactions_for(
         for witness in witnesses:
             tx = wallet().build_register_witness(
                 witness.keypair,
-                endpoint=witness.endpoint,
                 bond=params.clock_witness_bond,
                 fee=params.min_fee,
             )

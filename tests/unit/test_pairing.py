@@ -143,10 +143,11 @@ def test_quotas_limit_rounds_and_are_strictly_validated() -> None:
         )
 
 
-def test_soft_constraints_are_repaired_by_swapping(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_round_pairs_strictly_by_score(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No roster fact other than the score may reorder a round's pairs."""
     roster = [
-        RosterEntry(address="sccpt1aaaa", funder="fund-1"),
-        RosterEntry(address="sccpt1bbbb", funder="fund-1"),
+        RosterEntry(address="sccpt1aaaa"),
+        RosterEntry(address="sccpt1bbbb"),
         RosterEntry(address="sccpt1cccc"),
         RosterEntry(address="sccpt1dddd"),
     ]
@@ -169,9 +170,10 @@ def test_soft_constraints_are_repaired_by_swapping(monkeypatch: pytest.MonkeyPat
         round_number=0,
         rounds_per_epoch=3,
     )
-    pairs = {frozenset((matchup.white, matchup.black)) for matchup in matchups}
-    assert frozenset(("sccpt1aaaa", "sccpt1bbbb")) not in pairs
-    assert len(_addresses(matchups)) == len(set(_addresses(matchups))) == 4
+    assert [frozenset((matchup.white, matchup.black)) for matchup in matchups] == [
+        frozenset(("sccpt1aaaa", "sccpt1bbbb")),
+        frozenset(("sccpt1cccc", "sccpt1dddd")),
+    ]
 
 
 def test_recent_opponents_are_a_soft_constraint(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -213,10 +215,10 @@ def test_recent_opponents_are_a_soft_constraint(monkeypatch: pytest.MonkeyPatch)
     }
 
 
-def test_soft_constraint_is_accepted_when_no_swap_exists() -> None:
+def test_a_cooldown_clash_is_accepted_when_no_swap_exists() -> None:
     roster = [
-        RosterEntry(address="sccpt1aaaa", funder="same"),
-        RosterEntry(address="sccpt1bbbb", funder="same"),
+        RosterEntry(address="sccpt1aaaa", recent_opponents=("sccpt1bbbb",)),
+        RosterEntry(address="sccpt1bbbb", recent_opponents=("sccpt1aaaa",)),
     ]
     matchups = pair(
         roster,
@@ -225,6 +227,7 @@ def test_soft_constraint_is_accepted_when_no_swap_exists() -> None:
         epoch=3,
         round_number=0,
         rounds_per_epoch=3,
+        opponent_cooldown=1,
     )
     assert len(matchups) == 1
 

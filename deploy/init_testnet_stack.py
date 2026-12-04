@@ -110,7 +110,8 @@ def witness_endpoint(index: int) -> str:
 
     Witness 1 is the relay's own identity, so it serves receipts on the relay's
     API port. Witnesses 2 and 3 are separate ``sccp witness run`` services on the
-    next two ports; the endpoint is what ``register_witness`` records on chain.
+    next two ports. The chain stores only the witness's public key: this address
+    is deployment wiring, written to ``stack.json`` for the containers.
     """
     if index == 0:
         return "http://relay:8646"

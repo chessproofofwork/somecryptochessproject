@@ -565,8 +565,8 @@ def chain_match(
         assert record is not None and record.matchable and record.beacon is not None
         # The record is the pairing authority: a proof has to carry the matchup
         # this roster and beacon produce, so the fixture pairs from exactly the
-        # fields the chain's own context carries (``roster_root`` covers neither
-        # recency nor provenance).
+        # fields the chain's own context carries (``roster_root`` covers them
+        # all).
         roster = {
             address: RosterEntry(
                 address=address,
@@ -636,7 +636,6 @@ def live_chain(
         pool.add_transaction(
             WalletService(params, pool.projection).build_register(
                 protocol_accounts[name].keypair,
-                endpoint=f"tcp://{name}.test",
                 engine="mock-v1",
             )
         )

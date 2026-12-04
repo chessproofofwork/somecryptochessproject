@@ -426,7 +426,7 @@ def test_plan_builders_sign_real_transactions(live_chain: Any) -> None:
     secret = live_chain.nonce_secrets["alice"]
     availability = miner.plan_availability(state, nonce_secret=secret)
     reveal = miner.plan_reveal(state, nonce_secret=secret)
-    register = miner.plan_register(state, bond=params.min_bond, endpoint="tcp://alice.test")
+    register = miner.plan_register(state, bond=params.min_bond)
     assert availability.type == "availability"
     assert reveal.type == "reveal"
     assert register.type == "register"

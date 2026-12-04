@@ -781,14 +781,12 @@ class EngineMiner:
         state: State,
         *,
         bond: int,
-        endpoint: str,
         engine: str | None = None,
     ) -> Transaction:
         """A signed registration transaction for ``state``'s next nonce."""
         service = WalletService(self.config.params, state)
         return service.build_register(
             self.config.keypair,
-            endpoint=endpoint,
             engine=engine or self.engine.fingerprint,
             bond=bond,
         )

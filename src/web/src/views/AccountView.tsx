@@ -92,9 +92,6 @@ export function AccountView({ address }: { address: string }): ReactNode {
         <KeyValue label="Variant" mono>
           {`${variantLabel(view.variant)} · ${view.variant}`}
         </KeyValue>
-        <KeyValue label="Endpoint" mono>
-          {view.endpoint ?? "-"}
-        </KeyValue>
         <KeyValue label="Engine" mono>
           {view.engine ?? "-"}
         </KeyValue>

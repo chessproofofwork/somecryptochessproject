@@ -407,7 +407,6 @@ def miner_run(
 def miner_register(
     ctx: typer.Context,
     key: Annotated[Path, typer.Option("--key", help="Keyfile to register.")],
-    endpoint: Annotated[str, typer.Option("--endpoint", help="Public endpoint the relay dials.")],
     bond: Annotated[int, typer.Option("--bond", help="Bond to lock, in whole coins.")] = 10,
     engine: Annotated[
         str,
@@ -441,7 +440,6 @@ def miner_register(
         tx = _run(
             lambda: WalletService(params, service.chain.state, chain=service.chain).build_register(
                 wallet.signer,
-                endpoint=endpoint,
                 engine=engine,
                 bond=coins_to_units(bond),
                 variant=variant,
@@ -452,7 +450,6 @@ def miner_register(
         "txid": txid(tx),
         "network": params.network_id,
         "miner": wallet.address,
-        "endpoint": endpoint,
         "engine": engine,
         "variant": variant,
         "bond": coins_to_units(bond),
