@@ -378,7 +378,7 @@ Anvil (chain id `31337`), testnet to Sepolia (`11155111`) and mainnet to Ethereu
 
 ## 5. Repository layout
 
-Every module below ships in the 0.60.0 tree. Comments name the module's main
+Every module below ships in the 0.61.0 tree. Comments name the module's main
 responsibility rather than a construction phase.
 
 ```text
@@ -475,6 +475,7 @@ responsibility rather than a construction phase.
 │   ├── light/                    # light client: verified headers, merkle proofs
 │   ├── ratings.py                # Glicko-2 miner ratings
 │   ├── token_notes.py            # local token review notes
+│   ├── telemetry.py              # the apps' opt-out from FastAPI's OTel hooks
 │   ├── transport.py              # synchronous ASGI transport for httpx
 │   ├── devnet.py                 # in-process local network
 │   └── cli/                      # Typer CLI, one module per sub-app:

@@ -5,6 +5,33 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
+## [0.61.0] - 2026-12-04
+
+The testnet recovery release. It undoes the change that stopped games from
+settling on the public chain, and makes the apps immune to the dependency skew
+that broke CI on the same commit.
+
+### Fixed
+
+- **The write-transport cap on `/v1/tx` follows `max_tx_bytes` again.** The audit
+  release pinned every write route to a fixed 32 KiB, but a hybrid-signed claim
+  runs to tens of KiB and the shipped networks allow `max_tx_bytes` of 128 KiB.
+  Every such transaction was refused with `413 Content Too Large` before the
+  mempool saw it, so no timeout claim or settlement could land: the node kept
+  accepting (small) transfers while no game ever settled and the chain idled at
+  one height. `create_app` now raises the `/v1/tx` entry to the network's own
+  `max_tx_bytes`, so the transport never refuses a transaction consensus
+  accepts; the other routes keep their fixed caps.
+- **The node, relay and witness opt out of FastAPI's own OpenTelemetry.** FastAPI
+  0.162 wraps every request in native telemetry as soon as an OTel provider is
+  installed, and that path calls `opentelemetry._logs.get_logger` with positional
+  arguments; `opentelemetry-api` 1.46.0 made them keyword-only, so any request
+  entering the hook raised `TypeError` (144 unit tests failed in CI while the
+  same commit passed locally on 1.45.2). Every app is now built with
+  `telemetry=FASTAPI_TELEMETRY_OFF` ([telemetry.py](src/sccp/telemetry.py)),
+  which is what the project wants regardless: sccp logs to stdout and
+  `/v1/status` and emits no traces, metrics or OTel logs.
+
 ## [0.60.0] - 2026-12-04
 
 The `SYSTEM_DESIGN_AUDIT_12_3_26` release. Every finding in that audit is closed

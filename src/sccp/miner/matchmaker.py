@@ -101,6 +101,7 @@ from sccp.protocol.transcript import (
     token_opening_ref,
 )
 from sccp.serialization import Domain
+from sccp.telemetry import FASTAPI_TELEMETRY_OFF
 
 STORE_FORMAT = 2
 """Relay store version. Format 2 adds clocks, receipts and round history."""
@@ -1525,7 +1526,12 @@ def create_app(matchmaker: Matchmaker, *, origins: Sequence[str] = ()) -> FastAP
     empty, because a deployment that never serves a browser should not start
     answering preflights.
     """
-    app = FastAPI(title="sccp matchmaker", version="1")
+    app = FastAPI(
+        title="sccp matchmaker",
+        version="1",
+        # No OpenTelemetry: see sccp.telemetry.
+        telemetry=FASTAPI_TELEMETRY_OFF,
+    )
     if origins:
         app.add_middleware(
             CORSMiddleware,

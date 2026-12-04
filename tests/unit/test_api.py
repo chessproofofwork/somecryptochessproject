@@ -912,14 +912,15 @@ def test_policy_route_reports_node_limits_separately_from_consensus() -> None:
 
 def test_an_oversized_request_body_is_refused_before_it_is_parsed() -> None:
     service = _node()
+    cap = service.params.max_tx_bytes
     with _client(service) as client:
         declared = client.post(
             "/v1/tx",
-            content=b"x" * (32 * 1024 + 1),
+            content=b"x" * (cap + 1),
             headers={"content-type": "application/json"},
         )
         assert declared.status_code == 413
-        assert "32" in declared.json()["detail"]
+        assert str(cap) in declared.json()["detail"]
 
         # A body with no declared length is counted as it streams.
         def body() -> Any:
@@ -935,6 +936,55 @@ def test_an_oversized_request_body_is_refused_before_it_is_parsed() -> None:
         # Cheap reads stay uncapped by either guard, even after that flood.
         assert client.get("/v1/status").status_code == 200
         assert client.get("/v1/headers").status_code == 200
+    service.close()
+
+
+def test_a_transaction_within_the_networks_own_size_cap_reaches_the_parser() -> None:
+    """The transport cap follows ``max_tx_bytes``, not the 32 KiB floor.
+
+    A hybrid-signed claim runs to tens of KiB. With ``/v1/tx`` pinned at 32 KiB
+    every claim on testnet was refused with ``413`` before the mempool saw it,
+    so no game could settle and the chain sat at one height. A body the chain
+    itself accepts must reach the route that parses it.
+    """
+    service = _node()
+    assert service.params.max_tx_bytes > 32 * 1024
+    body = b'{"padding":"' + b"x" * (64 * 1024) + b'"}'
+    with _client(service) as client:
+        response = client.post(
+            "/v1/tx",
+            content=body,
+            headers={"content-type": "application/json"},
+        )
+    # Not a transaction, so the parser refuses it -- but the transport must not.
+    assert response.status_code != 413
+    assert response.status_code < 500
+    service.close()
+
+
+def test_a_request_never_enters_fastapis_opentelemetry_path(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A FastAPI/OpenTelemetry skew must not be able to break every route.
+
+    FastAPI 0.162's native telemetry calls ``opentelemetry._logs.get_logger`` with
+    positional arguments; ``opentelemetry-api`` 1.46.0 made them keyword-only, so
+    every request that entered the hook raised ``TypeError`` -- 144 tests in CI
+    while the same commit passed locally on 1.45.2. sccp emits no OpenTelemetry,
+    so every app opts out (``sccp.telemetry``). This fakes an *installed*
+    provider -- the only way the hook turns itself on -- and then refuses the OTel
+    logger outright: the request still has to be served.
+    """
+    from fastapi.telemetry import _asgi
+
+    def refuse(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("the request entered FastAPI's OpenTelemetry path")
+
+    monkeypatch.setattr(_asgi, "_unconfigured", lambda provider: False)
+    monkeypatch.setattr(_asgi._logs, "get_logger", refuse)
+    service = _node()
+    with _client(service) as client:
+        assert client.get("/v1/status").status_code == 200
     service.close()
 
 
