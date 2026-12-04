@@ -6,7 +6,6 @@ import ipaddress
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from threading import Event, Thread
 from typing import Annotated
 from urllib.parse import quote
 
@@ -16,17 +15,13 @@ from sccp.chain.storage import Storage
 from sccp.config import NetworkParams
 from sccp.crypto.address import validate_address
 from sccp.errors import SccpError
-from sccp.node.abuse import forwarded_allow_ips, trust_proxy_enabled
-from sccp.node.app import create_app as create_node_app
 from sccp.node.app import web_dist_root
 from sccp.node.discovery import (
-    discover,
     load_seed_lists,
     load_seeds,
-    vet_peer,
 )
 from sccp.node.drand import DEFAULT_DRAND_URL, DrandFeed
-from sccp.node.miner import NodeMiner, proof_summary
+from sccp.node.run import MinerOptions, NodeRuntime
 from sccp.node.service import HttpPeerClient, NodeService, sync_peers
 from sccp.token_notes import (
     token_is_locally_approved,
@@ -231,45 +226,6 @@ def _report_node_startup(
         typer.echo(f"synced {report.peer}: +{report.adopted} blocks to height {report.height}")
 
 
-def _start_peer_replication(
-    service: NodeService, peer: list[str], peer_poll_seconds: float
-) -> tuple[Event, Thread]:
-    """Keep pulling from --peer in the background, for a read replica."""
-    peer_stop = Event()
-
-    def replicate() -> None:  # pragma: no cover - runs in the node process
-        while not peer_stop.wait(peer_poll_seconds):
-            try:
-                pulled = sync_peers(service, tuple(peer))
-            except SccpError as exc:
-                typer.echo(f"peer sync failed: {exc}", err=True)
-                continue
-            for report in pulled:
-                if report.adopted:
-                    typer.echo(
-                        f"replicated {report.peer}: +{report.adopted} blocks "
-                        f"to height {report.height}",
-                        err=True,
-                    )
-
-    peer_thread = Thread(target=replicate, name="sccp-peer-sync", daemon=True)
-    peer_thread.start()
-    typer.echo(f"replicating from {', '.join(peer)} every {peer_poll_seconds:g}s")
-    return peer_stop, peer_thread
-
-
-def _pinned_peer_client(url: str) -> HttpPeerClient:
-    """A client for a discovered peer: re-vet, then pin the connection.
-
-    The name is resolved again for every sync, not once at startup: a seed that
-    moved is followed, and a seed that now answers with a private address is
-    refused instead of dialled. The request itself goes to a vetted address, so
-    a second answer cannot redirect an in-flight connection.
-    """
-    peer = vet_peer(url)
-    return HttpPeerClient(url, pinned_address=peer.address, trust_env=False)
-
-
 def _relay_client(url: str) -> HttpPeerClient:
     """The client the gossip relay dials one fanout target with.
 
@@ -286,84 +242,6 @@ def _relay_client(url: str) -> HttpPeerClient:
     than a transaction is worth.
     """
     return HttpPeerClient(url, trust_env=False, timeout=5.0)
-
-
-def _start_peer_discovery(
-    service: NodeService, seeds: tuple[str, ...], discover_seconds: float
-) -> tuple[Event, Thread]:
-    """Pull-sync from the seed list now, then every ``discover_seconds``."""
-    stop = Event()
-
-    def discover_once() -> None:
-        peers = discover(seeds)
-        if not peers:
-            typer.echo("discovery: no seed answered; keeping the static peers", err=True)
-            return
-        urls: list[str] = []
-        for peer in peers:
-            try:
-                service.add_peer(peer.url)
-            except SccpError as exc:
-                typer.echo(f"discovery: {peer.url}: {exc}", err=True)
-                continue
-            urls.append(peer.url)
-        if not urls:
-            return
-        for report in sync_peers(service, tuple(urls), client_factory=_pinned_peer_client):
-            if report.adopted:
-                typer.echo(
-                    f"discovered {report.peer}: +{report.adopted} blocks to height {report.height}",
-                    err=True,
-                )
-
-    def loop() -> None:  # pragma: no cover - runs in the node process
-        discover_once()
-        while not stop.wait(discover_seconds):
-            try:
-                discover_once()
-            except SccpError as exc:
-                typer.echo(f"discovery failed: {exc}", err=True)
-
-    thread = Thread(target=loop, name="sccp-discovery", daemon=True)
-    thread.start()
-    typer.echo(
-        f"discovering peers from {len(seeds)} seed(s) every {discover_seconds:g}s",
-        err=True,
-    )
-    return stop, thread
-
-
-def _start_node_miner(
-    service: NodeService,
-    miner_address: str,
-    *,
-    mine_bootstrap: bool,
-    mine_interval_seconds: int,
-    mine_poll_seconds: float,
-) -> tuple[Event, Thread]:
-    """Settle eligible proofs in the background around one miner address."""
-    node_miner = NodeMiner(
-        service,
-        miner_address,
-        clock=service.clock,
-        mine_bootstrap=mine_bootstrap,
-        min_interval_seconds=mine_interval_seconds,
-        drand=service.drand,
-    )
-    stop = Event()
-    thread = Thread(
-        target=node_miner.run,
-        kwargs={
-            "stop": stop,
-            "poll_seconds": mine_poll_seconds,
-            "on_block": lambda block: typer.echo(f"mined {proof_summary(block)}", err=True),
-        },
-        name="sccp-node-miner",
-        daemon=True,
-    )
-    thread.start()
-    typer.echo(f"mining proof blocks for {miner_address}")
-    return stop, thread
 
 
 def _configure_drand(service: NodeService, url: str | None) -> None:
@@ -385,44 +263,6 @@ def _configure_drand(service: NodeService, url: str | None) -> None:
     typer.echo(f"drand: {feed.base_url}", err=True)
 
 
-def _serve_node(
-    service: NodeService,
-    *,
-    host: str,
-    port: int,
-    web_root: Path | None,
-    trust_proxy: bool | None,
-    tls_cert: Path | None = None,
-    tls_key: Path | None = None,
-) -> None:
-    """Hand the service to uvicorn, which blocks until the process is stopped."""
-    import uvicorn
-
-    # The proxy headers are an explicit decision, not a default: without
-    # --trust-proxy the client address is the socket's peer, which is what
-    # the write guard and the faucet key on. With it, uvicorn rewrites
-    # request.client from X-Forwarded-For, and only for a connection from a
-    # trusted proxy -- so a direct caller cannot pick its own bucket.
-    believe_proxy = trust_proxy_enabled() if trust_proxy is None else trust_proxy
-    uvicorn.run(
-        create_node_app(service, web_root=web_root),
-        host=host,
-        port=port,
-        proxy_headers=believe_proxy,
-        forwarded_allow_ips=",".join(forwarded_allow_ips()),
-        ssl_certfile=None if tls_cert is None else str(tls_cert),
-        ssl_keyfile=None if tls_key is None else str(tls_key),
-    )
-
-
-def _stop_worker(stop: Event | None, thread: Thread | None) -> None:
-    """Ask a background worker to stop and wait briefly for it."""
-    if stop is not None:
-        stop.set()
-    if thread is not None:
-        thread.join(timeout=5)
-
-
 @node_app.command("run")
 def node_run(
     ctx: typer.Context,
@@ -436,6 +276,27 @@ def node_run(
         Path | None,
         typer.Option("--genesis", help="Genesis document override (tests)."),
     ] = None,
+    from_scratch: Annotated[
+        bool,
+        typer.Option(
+            "--from-scratch",
+            help=(
+                "Replay every stored block at startup instead of seeding the chain from "
+                "the newest state snapshot (audit D-06). Slower, and the path an operator "
+                "uses when they do not want to trust the cache at all."
+            ),
+        ),
+    ] = False,
+    snapshot_keep: Annotated[
+        int,
+        typer.Option(
+            "--snapshot-keep",
+            help=(
+                "Full-state snapshots to keep, newest first (default 4). 0 keeps every "
+                "one; each is a copy of the ledger."
+            ),
+        ),
+    ] = 4,
     peer: Annotated[
         list[str] | None,
         typer.Option("--peer", help="Peer base URL to pull-sync from at startup (repeatable)."),
@@ -672,6 +533,8 @@ def node_run(
     elif seed_urls or seed_file:
         _fail("--seed/--seed-file only apply with --discover", code=2)
     _check_node_run_limits(limits, peers, peer_poll_seconds)
+    if snapshot_keep < 0:
+        _fail("--snapshot-keep must not be negative (0 keeps every snapshot)", code=2)
     _check_node_mining(params, mine, miner_address, mine_poll_seconds, mine_interval_seconds)
     _check_node_serving(
         host,
@@ -696,14 +559,34 @@ def node_run(
             genesis_path=genesis,
             storage=Storage(data_dir / "chain.sqlite"),
             approved_tokens=approved_token,
+            from_scratch=from_scratch,
+            snapshot_keep=None if snapshot_keep == 0 else snapshot_keep,
         )
     )
-    stop: Event | None = None
-    thread: Thread | None = None
-    peer_stop: Event | None = None
-    peer_thread: Thread | None = None
-    discovery_stop: Event | None = None
-    discovery_thread: Thread | None = None
+    runtime = NodeRuntime(
+        service,
+        host=host,
+        port=port,
+        peers=tuple(peers) if peer_poll_seconds > 0 else (),
+        peer_poll_seconds=peer_poll_seconds,
+        seeds=tuple(seed_urls) if discover else (),
+        discover_seconds=discover_seconds,
+        miner=(
+            MinerOptions(
+                address=miner_address or "",
+                bootstrap=mine_bootstrap,
+                interval_seconds=mine_interval_seconds,
+                poll_seconds=mine_poll_seconds,
+            )
+            if mine
+            else None
+        ),
+        web_root=web_root,
+        trust_proxy=trust_proxy,
+        tls_cert=tls_cert,
+        tls_key=tls_key,
+        notify=lambda message: typer.echo(message, err=True),
+    )
     try:
         _configure_node_service(service, limits, no_faucet)
         _configure_drand(service, drand_url)
@@ -716,34 +599,12 @@ def node_run(
         else:
             service.relay_enabled = False
         _report_node_startup(ctx, service, host=host, port=port, data_dir=data_dir, peers=peers)
-        if peers and peer_poll_seconds > 0:
-            peer_stop, peer_thread = _start_peer_replication(service, peers, peer_poll_seconds)
-        if discover:
-            discovery_stop, discovery_thread = _start_peer_discovery(
-                service, tuple(seed_urls), discover_seconds
-            )
-        if mine:
-            assert miner_address is not None
-            stop, thread = _start_node_miner(
-                service,
-                miner_address,
-                mine_bootstrap=mine_bootstrap,
-                mine_interval_seconds=mine_interval_seconds,
-                mine_poll_seconds=mine_poll_seconds,
-            )
-        _serve_node(
-            service,
-            host=host,
-            port=port,
-            web_root=web_root,
-            trust_proxy=trust_proxy,
-            tls_cert=tls_cert,
-            tls_key=tls_key,
-        )
+        # ``serve`` starts the workers, hands the app to uvicorn and stops them
+        # again on the way out; the supervisor lives in ``sccp.node.run`` so it is
+        # reachable from a test and from an embedder (audit D-13).
+        runtime.serve()
     finally:
-        _stop_worker(stop, thread)
-        _stop_worker(peer_stop, peer_thread)
-        _stop_worker(discovery_stop, discovery_thread)
+        runtime.stop()
         service.close()
 
 

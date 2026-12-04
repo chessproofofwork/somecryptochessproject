@@ -5,6 +5,56 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
+## [Unreleased]
+
+The `SYSTEM_DESIGN_AUDIT_12_3_26` release. Every finding in that audit is closed
+(`docs/audits/SYSTEM_DESIGN_AUDIT_12_3_26.md` §1.1 records which change closed
+which), including the last two structural ones: a node keeps a bounded window of
+block states instead of one per block forever, and a chain's genesis header now
+commits the rule set it was built under.
+
+### Changed
+
+- **State retention is a window (D-01, breaking for embedders).** `StoredBlock.state`
+  is optional. `Chain` keeps the tip's last `state_window` (4) states plus genesis
+  and reconnects anything older with `Chain.state_of`, which replays through the
+  same `connect_block` validation. A reorg beyond the window is a replay, not an
+  impossibility; `Mempool` still holds one projection. Code that read
+  `stored.state` directly must call `chain.state_of(stored)`.
+- **Restart starts at the snapshot (D-06).** `restore_chain` seeds the chain from
+  the newest snapshot, replays only the tail, and falls back to a full replay if
+  the snapshot cannot produce the next block. `sccp node run --from-scratch`
+  skips the cache; `--snapshot-keep N` (default 4) bounds how many full-state
+  snapshots the store keeps.
+- **The genesis header commits `rules_hash` (D-14, genesis hash change).** A
+  digest of every consensus-relevant `NetworkParams` field, so a node on another
+  rule set fails at connect instead of at an activation height. `/v1/status`
+  publishes it and `sync_from` refuses a peer that disagrees (and one speaking
+  another `protocol_version`). **Every shipped genesis hash moved** -- devnet
+  `129466283f14381b…`, testnet `72174d30bd5e40a6…`, mainnet `b74624ed8bcc120c…`
+  -- so a database written by an earlier build must be recreated; `NetworkParams`
+  pins in this tree already name the new ones.
+- **The variant registry is a leaf module (D-09).** `sccp.variants` holds
+  `VariantRules` and the registry; `sccp.chess.rulesets` registers the board
+  factories and is imported lazily on first use. `import sccp.config` no longer
+  loads python-chess. `sccp.chess.rulesets` re-exports everything it used to.
+- **Wire models moved out of the relay (D-12).** `MatchView` and `ClockBundle` are
+  `sccp.protocol.match`; `sccp.miner.matchmaker` re-exports them. The witness no
+  longer imports `sccp.miner`.
+- **The node supervisor is a library object (D-13).** `sccp.node.run.NodeRuntime`
+  starts the replication, discovery and mining workers, serves, and joins them on
+  `stop()`; `sccp node run` is argument parsing over it. Operational messages go
+  through an injected `notify`, so an embedder keeps its own logging.
+
+### Added
+
+- `tests/architecture`: import contracts (`sccp.config` without chess,
+  `sccp.protocol.match` without a web framework, the witness without the miner
+  package) and size budgets for `NodeService`/`State` (D-09, D-11, D-12).
+- `Chain.state_of`, `Chain.retained_states`, `Chain.seed`, `Storage.iter_stored_blocks`,
+  `Storage.save_snapshot(..., state=, keep=)`, `sccp.config.rules_hash`,
+  `NodeStatus.rules_hash`, `sccp.node.run`.
+
 ## [0.59.0] - 2026-12-03
 
 The cooldown-settles release. `State.open_epoch` fills each roster member's

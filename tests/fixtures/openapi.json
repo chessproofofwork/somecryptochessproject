@@ -323,6 +323,17 @@
             "pattern": "^[0-9a-f]{64}$",
             "type": "string"
           },
+          "rules_hash": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "seal_bits": {
             "maximum": 32.0,
             "minimum": 0.0,
@@ -2338,6 +2349,10 @@
           "protocol_version": {
             "minimum": 1.0,
             "type": "integer"
+          },
+          "rules_hash": {
+            "default": "",
+            "type": "string"
           },
           "syncing": {
             "type": "boolean"

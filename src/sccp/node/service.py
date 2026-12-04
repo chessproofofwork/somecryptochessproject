@@ -52,8 +52,6 @@ from sccp.chain.state import (
     ZERO_HASH,
     HtlcRecord,
     HtlcStatus,
-    ProofRecord,
-    State,
     TokenRecord,
 )
 from sccp.chain.storage import Storage, restore_chain
@@ -88,7 +86,6 @@ from sccp.node.models import (
     BlockBodyList,
     BlockIngest,
     BlockList,
-    BlockSummary,
     BlockView,
     BridgeView,
     DifficultyPoint,
@@ -158,6 +155,18 @@ from sccp.node.p2p import (
     validate_peer_url,
     verify_envelope,
 )
+from sccp.node.views import (
+    _before_game_cursor,
+    _block_summary,
+    _body_index,
+    _body_items,
+    _pending_summary,
+    _proof_in,
+    _rounded,
+    _rounded_volatility,
+    _settled_summary,
+    _token_transaction_matches,
+)
 from sccp.protocol.models import (
     Beacon,
     Block,
@@ -165,7 +174,6 @@ from sccp.protocol.models import (
     FinalitySet,
     Transaction,
     Transcript,
-    TxType,
     WinProof,
 )
 from sccp.ratings import (
@@ -214,189 +222,6 @@ def default_genesis_path(network: str) -> Path:
         f"no genesis document for {network!r}; set {GENESIS_DIR_ENV} or pass an explicit path "
         f"(searched: {searched})"
     )
-
-
-def _rounded(value: float) -> float:
-    """Two decimals: enough to compare two ratings, short enough to read."""
-    return round(value, 2)
-
-
-def _rounded_volatility(value: float) -> float:
-    """Volatility lives near 0.06, so it needs more than two decimals."""
-    return round(value, 5)
-
-
-def _body_items(block: Block) -> list[str]:
-    """``[coinbase_txid, txids..., proof_ids...]``, the order ``merkle_root`` commits to."""
-    items: list[str] = []
-    if block.coinbase is not None:
-        items.append(txid(block.coinbase))
-    items.extend(txid(transaction) for transaction in block.transactions)
-    items.extend(proof.proof_id for proof in block.proofs)
-    return items
-
-
-def _body_index(block: Block, digest: str) -> int | None:
-    """Where ``digest`` sits in ``block``'s body, or ``None`` if it is absent.
-
-    The same order :func:`_body_items` produces, resolved by comparing ids one at
-    a time and stopping at the match. A miss therefore costs one ``txid`` per
-    item instead of a hashed body per block, which is what the proof route needs
-    when it scans the chain backwards looking for one id.
-    """
-    index = 0
-    coinbase = block.coinbase
-    if coinbase is not None:
-        if txid(coinbase) == digest:
-            return 0
-        index = 1
-    for transaction in block.transactions:
-        if txid(transaction) == digest:
-            return index
-        index += 1
-    for proof in block.proofs:
-        if proof.proof_id == digest:
-            return index
-        index += 1
-    return None
-
-
-def _block_summary(stored: StoredBlock) -> BlockSummary:
-    """Project one stored block onto its list row."""
-    header = stored.header
-    variants: dict[str, int] = {}
-    for proof in stored.block.proofs:
-        variants[proof.variant] = variants.get(proof.variant, 0) + 1
-    return BlockSummary(
-        hash=stored.block_hash,
-        parent_hash=stored.parent_hash,
-        height=stored.height,
-        timestamp=header.timestamp,
-        epoch=header.epoch,
-        miner=header.miner,
-        transactions=len(stored.block.transactions),
-        proofs=len(stored.block.proofs),
-        variants=dict(sorted(variants.items())),
-        wins_required=header.wins_required,
-        seal_bits=header.seal_bits,
-    )
-
-
-def _before_game_cursor(
-    height: int,
-    game_hash: str,
-    before_height: int,
-    before_game_hash: str | None,
-) -> bool:
-    """Whether a settled game sorts strictly after the page cursor.
-
-    Games are ordered by ``(-height, game_hash)``. A block can hold several
-    proofs, so a height-only cursor is ambiguous: it would drop the rest of a
-    block's games on the next page. With the hash as a tie-break the boundary
-    is exact; without it the old height-only behaviour is unchanged.
-    """
-    if height != before_height:
-        return height < before_height
-    if before_game_hash is None:
-        return False
-    return game_hash > before_game_hash
-
-
-def _proof_in(stored: StoredBlock | None, game_hash: str) -> WinProof | None:
-    """The full proof for ``game_hash`` if the node still holds its block."""
-    if stored is None:
-        return None
-    for proof in stored.block.proofs:
-        if proof.game_hash == game_hash:
-            return proof
-    return None
-
-
-def _pending_summary(proof: WinProof) -> GameSummary:
-    """Project a mempool proof onto its list row."""
-    return GameSummary(
-        game_hash=proof.game_hash,
-        proof_id=proof.proof_id,
-        match_id=proof.match_id,
-        epoch=proof.epoch,
-        round=proof.round,
-        winner=proof.winner,
-        loser=proof.loser,
-        winner_seat=proof.winner_seat,
-        result=proof.result,
-        termination=proof.termination,
-        plies=proof.plies,
-        variant=proof.variant,
-        in_mempool=True,
-        low_ply=proof.low_ply,
-    )
-
-
-def _settled_summary(record: ProofRecord, proof: WinProof | None) -> GameSummary:
-    """Project a settled proof onto its list row.
-
-    The ledger keeps only ``(proof_id, height, winner)`` per game, so the result
-    fields come from the block body. A node that snapshotted away the body still
-    lists the game, it just cannot describe the game.
-    """
-    if proof is None:
-        return GameSummary(
-            game_hash=record.game_hash,
-            proof_id=record.proof_id,
-            winner=record.winner,
-            variant=record.variant,
-            height=record.height,
-        )
-    return GameSummary(
-        game_hash=proof.game_hash,
-        proof_id=record.proof_id,
-        match_id=proof.match_id,
-        epoch=proof.epoch,
-        round=proof.round,
-        winner=proof.winner,
-        loser=proof.loser,
-        winner_seat=proof.winner_seat,
-        result=proof.result,
-        termination=proof.termination,
-        plies=proof.plies,
-        variant=proof.variant,
-        height=record.height,
-        low_ply=proof.low_ply,
-    )
-
-
-def _trade_asset(payload: Mapping[str, object], key: str) -> str:
-    """Read one DEX pool side, where an omitted key means native ZQWX."""
-    value = payload.get(key)
-    return value if isinstance(value, str) else ""
-
-
-def _token_transaction_matches(tx: Transaction, token: TokenRecord, state: State) -> bool:
-    """Whether ``tx`` creates, moves, trades or locks the token's asset.
-
-    Registration is matched by ticket (or legacy variant name), never by display
-    name or ticker: those are shared metadata. Liquidity and swap rows carry only
-    a pool id, so the pool's immutable pair decides which tokens they touched.
-    """
-    asset = token.token_id
-    payload = tx.payload
-    if tx.type == TxType.REGISTER_TOKEN:
-        if token.ticket is not None:
-            return payload.get("ticket") == token.ticket
-        return payload.get("variant") == token.name
-    if tx.type in (TxType.TRANSFER, TxType.HTLC_LOCK):
-        return payload.get("asset") == asset
-    if tx.type == TxType.CREATE_POOL:
-        return asset in (_trade_asset(payload, "asset_a"), _trade_asset(payload, "asset_b"))
-    if tx.type in (TxType.ADD_LIQUIDITY, TxType.REMOVE_LIQUIDITY, TxType.SWAP):
-        pool_id = payload.get("pool_id")
-        pool = state.pools.get(pool_id) if isinstance(pool_id, str) else None
-        return pool is not None and asset in (pool.asset_a, pool.asset_b)
-    if tx.type in (TxType.HTLC_CLAIM, TxType.HTLC_REFUND):
-        htlc_id = payload.get("htlc_id")
-        record = state.htlcs.get(htlc_id) if isinstance(htlc_id, str) else None
-        return record is not None and record.asset == asset
-    return False
 
 
 @dataclass(slots=True)
@@ -460,6 +285,13 @@ class NodeService:
     max_sync_blocks: int = 512
     max_sync_requests: int = MAX_SYNC_REQUESTS
     """HTTP requests one pull-sync may spend per peer (paged sync, see p2p)."""
+    snapshot_keep: int | None = 4
+    """How many full-state snapshots the store keeps, newest first (audit D-06).
+
+    A snapshot is a full copy of the ledger, so retention is a disk decision as
+    much as a restart-time one. Four is one to start from plus a few to fall
+    back on if the newest turns out to be unusable; ``None`` keeps them all.
+    """
     syncing: bool = False
     """Whether a pull-sync owns this node. Read unlocked: a bool read is atomic,
     and the flag only coarsens what ``/v1/status`` reports (audit D-10)."""
@@ -515,8 +347,15 @@ class NodeService:
         book: OpeningBook | None = None,
         clock: Callable[[], int] = unix_now,
         approved_tokens: Sequence[str] | None = None,
+        from_scratch: bool = False,
+        snapshot_keep: int | None = 4,
     ) -> NodeService:
-        """Open a node, replaying ``storage`` when one is supplied."""
+        """Open a node, seeding ``storage`` from its newest snapshot.
+
+        ``from_scratch`` replays every block instead of trusting the snapshot
+        cache (audit D-06); ``snapshot_keep`` bounds how many full-state
+        snapshots the store retains.
+        """
         require_pq()
         params = get_network(network)
         path = (
@@ -526,7 +365,14 @@ class NodeService:
         )
         genesis_block, genesis_state = load_genesis(path, params)
         if storage is not None:
-            chain = restore_chain(params, genesis_block, genesis_state, storage)
+            chain = restore_chain(
+                params,
+                genesis_block,
+                genesis_state,
+                storage,
+                from_scratch=from_scratch,
+                snapshot_keep=snapshot_keep,
+            )
         else:
             chain = Chain(params=params, genesis_block=genesis_block, genesis_state=genesis_state)
         chain.book = book
@@ -538,6 +384,7 @@ class NodeService:
             storage=storage,
             clock=clock,
             approved_tokens=(None if approved_tokens is None else frozenset(approved_tokens)),
+            snapshot_keep=snapshot_keep,
         )
 
     def check_startup(self) -> None:
@@ -591,9 +438,12 @@ class NodeService:
 
         ``State.minted`` counts every native coinbase output, including the
         transaction fees folded into it. The dashboard needs actual issuance:
-        the genesis premine plus each block's subsidy. A block's fee total is
-        present in its body, so subtract it from the state delta. The walk is
-        cached by tip hash; a reorg changes the key and forces a recount.
+        the genesis premine plus each block's subsidy. Both halves of that are in
+        the block body -- validation requires the coinbase to pay exactly
+        ``subsidy + fees`` -- so the walk reads bodies and never a state, which
+        is what lets it stay correct now that only a window of states is
+        retained (audit D-01). The walk is cached by tip hash; a reorg changes
+        the key and forces a recount.
 
         The key is read **before** the walk and stored with the result, so a
         block that lands mid-walk is either counted or not counted under a key
@@ -607,11 +457,12 @@ class NodeService:
         if cached is not None and cached[0] == tip_hash:
             return cached[1]
         total = self.chain.genesis_state.minted
-        previous = self.chain.genesis_state
         for stored in self.chain.main_chain()[1:]:
+            coinbase = stored.block.coinbase
+            amount = None if coinbase is None else coinbase.payload.get("amount")
+            paid = amount if isinstance(amount, int) and not isinstance(amount, bool) else 0
             fees = sum(tx.fee for tx in stored.block.transactions)
-            total += stored.state.minted - previous.minted - fees
-            previous = stored.state
+            total += paid - fees
         self._minted_subsidy_cache = (tip_hash, total)
         return total
 
@@ -637,6 +488,7 @@ class NodeService:
             finalized_height=self.chain.state.finalized_height,
             finalized_hash=self.chain.state.finalized_hash,
             finality_lag=self.chain.height - self.chain.state.finalized_height,
+            rules_hash=self.params.rules_hash,
         )
 
     def latest_finality_checkpoint(self) -> FinalityCheckpoint | None:
@@ -654,7 +506,7 @@ class NodeService:
                 checkpoint = FinalityCheckpoint(
                     height=height,
                     block_hash=checkpoint_hash(stored.header),
-                    state=stored.state,
+                    state=self.chain.state_of(stored),
                 )
                 if eligible_weights(checkpoint.state, height):
                     return checkpoint
@@ -2046,7 +1898,7 @@ class NodeService:
             return
         self.storage.save_block(stored, tip=True)
         if stored.height % self.params.snapshot_interval == 0:
-            self.storage.save_snapshot(stored)
+            self.storage.save_snapshot(stored, keep=self.snapshot_keep)
 
     # -- gossip and sync ----------------------------------------------------
 
@@ -2188,6 +2040,26 @@ class NodeService:
             remote_height = document.get("height")
             if not isinstance(remote_height, int) or isinstance(remote_height, bool):
                 raise GossipError(f"peer {url} reported a bad height {remote_height!r}")
+            # A pull from a peer on another rule set cannot converge: the first
+            # block at an activation height would be rejected, and the node would
+            # have spent a sync window learning what status already said
+            # (audit D-14). Both checks are refusals *before* planning a pull.
+            remote_rules = document.get("rules_hash")
+            if (
+                isinstance(remote_rules, str)
+                and remote_rules
+                and remote_rules != self.params.rules_hash
+            ):
+                raise GossipError(
+                    f"peer {url} runs rule set {remote_rules}, this node runs "
+                    f"{self.params.rules_hash}; the chains diverge from genesis"
+                )
+            remote_version = document.get("protocol_version")
+            if isinstance(remote_version, int) and remote_version != PROTOCOL_VERSION:
+                raise GossipError(
+                    f"peer {url} speaks protocol {remote_version}, this node speaks "
+                    f"{PROTOCOL_VERSION}; upgrade one of them before syncing"
+                )
         except GossipError:
             self.peers.record_failure(url, now=self.clock())
             raise

@@ -13,21 +13,17 @@ from typing import Final, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from sccp.chess.rulesets import (
-    CHESS960_VARIANT as CHESS960_VARIANT,
-)
-from sccp.chess.rulesets import (
-    STANDARD_VARIANT as STANDARD_VARIANT,
-)
-from sccp.chess.rulesets import (
+from sccp.errors import ConfigError, NetworkError
+from sccp.serialization import Domain, domain_hex
+from sccp.variants import CHESS960_VARIANT as CHESS960_VARIANT
+from sccp.variants import STANDARD_VARIANT as STANDARD_VARIANT
+from sccp.variants import (
     canonical_opening_line,
     normalise_token_start_fen,
     opening_line_fits,
     ruleset_for,
     supported_rules,
 )
-from sccp.errors import ConfigError, NetworkError
-from sccp.serialization import Domain, domain_hex
 
 UNITS_PER_COIN: Final = 100_000_000
 """Base units per coin. All consensus amounts are integers of this unit."""
@@ -610,6 +606,18 @@ class NetworkParams(BaseModel):
         """
         return self.roster_recency_height is None or height >= self.roster_recency_height
 
+    @property
+    def rules_hash(self) -> str:
+        """Digest of every consensus-relevant field of this parameter set.
+
+        The genesis header commits this value, so two nodes that agree on the
+        genesis hash necessarily agree on the rules it was built under --
+        including the activation heights, which are otherwise invisible in a
+        header (audit D-14). It is also what ``/v1/status`` publishes for a peer
+        to compare before planning a pull.
+        """
+        return rules_hash(self)
+
     def variant(self, name: str) -> VariantParams:
         """Resolve a variant by name, or raise :class:`ConfigError`."""
         for candidate in self.variants:
@@ -771,7 +779,7 @@ TESTNET: Final = NetworkParams(
     max_block_bytes=1_048_576,
     max_pgn_bytes=262_144,
     max_tx_bytes=131_072,
-    genesis_hash="4ab29cb0c563727ff6f31ae171a1295af802f8463d9e742432953a4e9aa6d5d4",
+    genesis_hash="72174d30bd5e40a6272bb7710f8f945f4326ec2f86ac16e1644a7b70d99e49ff",
 )
 
 MAINNET: Final = NetworkParams(
@@ -811,7 +819,7 @@ MAINNET: Final = NetworkParams(
     max_block_bytes=1_048_576,
     max_pgn_bytes=262_144,
     max_tx_bytes=131_072,
-    genesis_hash="8c880ff49a67ec6a3dd6211ab93ff8a84913513a08f180ba32f8463e1857c78a",
+    genesis_hash="b74624ed8bcc120cbdf7e609d3a3651d16a237eb9f4e967e233161207175dd2e",
 )
 
 DEVNET: Final = NetworkParams.model_validate(
@@ -841,7 +849,7 @@ DEVNET: Final = NetworkParams.model_validate(
         "drand_period_seconds": None,
         "drand_genesis_time": None,
         "genesis_timestamp": 1_700_000_000,
-        "genesis_hash": "93ee38785cfe7c206f9b78a998671bd7aa76e1c467f4e4e582ab48a3342e7be7",
+        "genesis_hash": "129466283f14381bae019488c21fd8937d21d30e28cea3778bcb86415b06f063",
     }
 )
 """In-process network for tests and CI: mock engines, zero seal difficulty."""
@@ -849,6 +857,37 @@ DEVNET: Final = NetworkParams.model_validate(
 NETWORKS: Final[dict[str, NetworkParams]] = {
     params.network_id: params for params in (TESTNET, MAINNET, DEVNET)
 }
+
+
+RULES_HASH_EXCLUDED: Final[frozenset[str]] = frozenset(
+    {
+        # Identity and deployment, not rules. ``genesis_hash`` would be circular
+        # (the header that commits the digest *is* what the pin names), and
+        # ``genesis_timestamp`` is committed by the genesis document instead.
+        "network_id",
+        "address_hrp",
+        "genesis_timestamp",
+        "genesis_hash",
+        # Node policy: what this process keeps and how much it fetches. A node
+        # with a different mempool TTL validates every block identically.
+        "snapshot_interval",
+        "mempool_ttl_blocks",
+        "reorg_depth",
+    }
+)
+"""Fields of :class:`NetworkParams` that are not part of the rule set.
+
+Everything else is consensus: two nodes that disagree about one of the remaining
+fields will disagree about some block, and the genesis header's ``rules_hash``
+is what makes that disagreement visible at connect instead of at height N
+(audit D-14).
+"""
+
+
+def rules_hash(params: NetworkParams) -> str:
+    """``H("sccp/v1/rules", consensus-relevant NetworkParams)`` as lowercase hex."""
+    payload = params.model_dump(mode="json", exclude=set(RULES_HASH_EXCLUDED))
+    return domain_hex(Domain.RULES, payload)
 
 
 def get_network(network: str | NetworkParams) -> NetworkParams:

@@ -15,13 +15,14 @@ from __future__ import annotations
 from pathlib import Path
 
 from sccp.chain.chain import Chain
-from sccp.chain.genesis import faucet_keypair, load_genesis
+from sccp.chain.genesis import faucet_keypair
 from sccp.chain.mempool import Mempool
 from sccp.chess.openings import books_from_document
 from sccp.config import DEVNET, NetworkParams
 from sccp.protocol.pairing import RosterEntry, pair
 from sccp.protocol.verification import verify_win_proof
 from sccp.wallet.service import WalletService
+from support import load_test_genesis
 
 GENESIS_DIR = Path(__file__).resolve().parents[2] / "genesis"
 
@@ -43,11 +44,13 @@ def _params(cooldown: int) -> NetworkParams:
     document["min_plies"] = 1
     document["variants"] = [{**variant, "min_plies": 1} for variant in document["variants"]]
     document["opponent_cooldown"] = cooldown
+    # A different rule set is a different chain: the shipped pin does not name it.
+    document["genesis_hash"] = None
     return NetworkParams.model_validate(document)
 
 
 def _chain(params: NetworkParams) -> Chain:
-    """The pinned devnet genesis under ``params``, with a one-line-per-game book."""
+    """The devnet genesis rebuilt under ``params``, with a one-line-per-game book."""
     books = books_from_document(
         {
             "format": 1,
@@ -61,7 +64,7 @@ def _chain(params: NetworkParams) -> Chain:
             },
         }
     )
-    block, state = load_genesis(GENESIS_DIR / "devnet.json", params)
+    block, state = load_test_genesis(GENESIS_DIR / "devnet.json", params)
     return Chain(
         params=params,
         genesis_block=block,

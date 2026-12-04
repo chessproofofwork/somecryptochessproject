@@ -69,7 +69,7 @@ def test_restore_replays_the_chain_and_keeps_the_state(stored: tuple[Chain, Stor
     chain, storage = stored
     try:
         assert storage.latest_snapshot(DEVNET) is not None
-        restored = restore_chain(DEVNET, chain.genesis_block, chain.genesis_state, storage)
+        restored = restore_chain(chain.params, chain.genesis_block, chain.genesis_state, storage)
     finally:
         storage.close()
     assert restored.height == chain.height
@@ -86,7 +86,9 @@ def test_a_tampered_snapshot_is_ignored(
     Refusing to start would turn a disposable file into a second source of truth:
     an operator who loses or corrupts it could not boot a node whose blocks are
     all still intact. Every header's ``state_root`` is re-checked during replay,
-    which is what actually protects the chain.
+    which is what actually protects the chain -- and the tamper is caught even
+    earlier now that the snapshot is compared with its own block header before
+    the replay starts (audit D-06).
     """
     chain, storage = stored
     path = tmp_path / "chain.db"
@@ -109,12 +111,14 @@ def test_a_tampered_snapshot_is_ignored(
     reopened = Storage(path)
     try:
         with caplog.at_level(logging.WARNING, logger="sccp.chain.storage"):
-            restored = restore_chain(DEVNET, chain.genesis_block, chain.genesis_state, reopened)
+            restored = restore_chain(
+                chain.params, chain.genesis_block, chain.genesis_state, reopened
+            )
     finally:
         reopened.close()
     assert restored.state.state_root() == chain.state.state_root()
     assert restored.height == chain.height
-    assert "disagrees with the replayed state" in caplog.text
+    assert "does not match its own block header" in caplog.text
     assert "ignoring a state snapshot" in caplog.text
 
 
@@ -156,7 +160,9 @@ def test_a_snapshot_holding_a_debt_is_dropped_and_the_blocks_still_load(
         with pytest.raises(StorageError, match="is corrupt"):
             reopened.latest_snapshot(DEVNET)
         with caplog.at_level(logging.WARNING, logger="sccp.chain.storage"):
-            restored = restore_chain(DEVNET, chain.genesis_block, chain.genesis_state, reopened)
+            restored = restore_chain(
+                chain.params, chain.genesis_block, chain.genesis_state, reopened
+            )
     finally:
         reopened.close()
     assert restored.state.state_root() == chain.state.state_root()
@@ -180,7 +186,7 @@ def test_a_disagreeing_tip_that_names_no_block_is_refused(
     reopened = Storage(path)
     try:
         with pytest.raises(StorageError, match="not a stored block"):
-            restore_chain(DEVNET, chain.genesis_block, chain.genesis_state, reopened)
+            restore_chain(chain.params, chain.genesis_block, chain.genesis_state, reopened)
     finally:
         reopened.close()
 
@@ -209,7 +215,9 @@ def test_a_torn_tip_write_is_repaired_in_place(
     reopened = Storage(path)
     try:
         with caplog.at_level(logging.WARNING, logger="sccp.chain.storage"):
-            restored = restore_chain(DEVNET, chain.genesis_block, chain.genesis_state, reopened)
+            restored = restore_chain(
+                chain.params, chain.genesis_block, chain.genesis_state, reopened
+            )
         assert "repairing a torn tip write" in caplog.text
     finally:
         reopened.close()
@@ -299,6 +307,124 @@ def test_the_block_row_and_its_tip_commit_together(
         assert fresh.block_count() == 0
         assert fresh.tip_hash() is None
         assert fresh.meta("height") is None
+
+
+def test_restore_starts_at_the_snapshot(
+    stored: tuple[Chain, Storage], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A restart connects only the blocks above the snapshot (audit D-06).
+
+    The snapshot used to be parsed and then ignored: ``restore_chain`` replayed
+    every block from genesis and compared the two states afterwards, so the
+    cache made startup strictly more expensive. The replay now starts at the
+    snapshot, and the first block after it is what attests the seeded state --
+    its header commits to the root of the whole ledger that block produces.
+    """
+    chain, storage = stored
+    snapshot_block = chain.block_at_height(2)
+    assert snapshot_block is not None
+    storage.save_snapshot(snapshot_block, state=chain.state_of(snapshot_block))
+    seen: list[int] = []
+    original = Chain.add_block
+
+    def recording(self: Chain, block: Any, *, now: int | None = None) -> Any:
+        seen.append(block.header.height)
+        return original(self, block, now=now)
+
+    monkeypatch.setattr(Chain, "add_block", recording)
+    try:
+        restored = restore_chain(chain.params, chain.genesis_block, chain.genesis_state, storage)
+    finally:
+        storage.close()
+    assert seen == [3]
+    assert restored.height == chain.height
+    assert restored.tip_hash == chain.tip_hash
+    assert restored.state.state_root() == chain.state.state_root()
+
+
+def test_restore_from_scratch_replays_every_block(
+    stored: tuple[Chain, Storage], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``from_scratch`` is the operator's paranoid path: no snapshot at all."""
+    chain, storage = stored
+    snapshot_block = chain.block_at_height(2)
+    assert snapshot_block is not None
+    storage.save_snapshot(snapshot_block, state=chain.state_of(snapshot_block))
+    seen: list[int] = []
+    original = Chain.add_block
+
+    def recording(self: Chain, block: Any, *, now: int | None = None) -> Any:
+        seen.append(block.header.height)
+        return original(self, block, now=now)
+
+    monkeypatch.setattr(Chain, "add_block", recording)
+    try:
+        restored = restore_chain(
+            chain.params,
+            chain.genesis_block,
+            chain.genesis_state,
+            storage,
+            from_scratch=True,
+        )
+    finally:
+        storage.close()
+    assert seen == [0, 1, 2, 3]  # genesis is a stored row too, and a no-op to add
+    assert restored.state.state_root() == chain.state.state_root()
+
+
+def test_a_snapshot_that_fails_its_successor_falls_back_to_genesis(
+    stored: tuple[Chain, Storage],
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A cache that cannot produce the next block is dropped, not trusted.
+
+    A snapshot the node cannot use must not stop it from starting. The seeded
+    chain holds genesis plus blocks 1 and 2, so a failure while connecting
+    block 3 is exactly the situation the fallback exists for: log it, rebuild
+    from genesis, and serve the same chain.
+    """
+    from sccp.chain.block import BlockFailure
+    from sccp.errors import BlockValidationError
+
+    chain, storage = stored
+    snapshot_block = chain.block_at_height(2)
+    assert snapshot_block is not None
+    storage.save_snapshot(snapshot_block, state=chain.state_of(snapshot_block))
+    original = Chain.add_block
+    seen: list[int] = []
+
+    def failing(self: Chain, block: Any, *, now: int | None = None) -> Any:
+        seen.append(block.header.height)
+        if block.header.height == 3 and seen.count(3) == 1:  # only the seeded attempt
+            raise BlockValidationError(BlockFailure.STATE_ROOT, "state root mismatch")
+        return original(self, block, now=now)
+
+    monkeypatch.setattr(Chain, "add_block", failing)
+    with caplog.at_level(logging.WARNING, logger="sccp.chain.storage"):
+        try:
+            restored = restore_chain(
+                chain.params, chain.genesis_block, chain.genesis_state, storage
+            )
+        finally:
+            storage.close()
+    assert restored.height == chain.height
+    assert restored.tip_hash == chain.tip_hash
+    assert restored.state.state_root() == chain.state.state_root()
+    assert "restarting the replay from genesis" in caplog.text
+
+
+def test_a_kept_snapshot_prunes_the_older_ones(stored: tuple[Chain, Storage]) -> None:
+    """Retention is bounded at write time, not by an operator's cron (D-06)."""
+    chain, storage = stored
+    try:
+        for height in (1, 2, 3):
+            block = chain.block_at_height(height)
+            assert block is not None
+            storage.save_snapshot(block, state=chain.state_of(block), keep=2)
+        assert storage.snapshot_heights() == [3, 2]
+    finally:
+        storage.close()
 
 
 def test_persist_chain_is_one_transaction(stored: tuple[Chain, Storage], tmp_path: Path) -> None:
@@ -426,7 +552,7 @@ def test_a_pruned_snapshot_still_restores_from_blocks(
         storage.close()
     reopened = Storage(tmp_path / "chain.db")
     try:
-        restored = restore_chain(DEVNET, chain.genesis_block, chain.genesis_state, reopened)
+        restored = restore_chain(chain.params, chain.genesis_block, chain.genesis_state, reopened)
         assert restored.tip_hash == chain.tip_hash
         assert restored.state.state_root() == chain.state.state_root()
     finally:

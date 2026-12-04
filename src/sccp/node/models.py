@@ -80,6 +80,14 @@ class NodeStatus(ProtocolModel):
     """The signed checkpoint hash at ``finalized_height`` (without its finality set)."""
     finality_lag: int = Field(default=0, ge=0)
     """``height - finalized_height``: how far the attested checkpoint trails the tip."""
+    rules_hash: str = ""
+    """The rule set this node validates under, as its genesis header commits it.
+
+    A digest of every consensus-relevant ``NetworkParams`` field (audit D-14).
+    Empty on a node that predates the field. ``sync_from`` refuses a peer whose
+    value differs, and so does a client that wants to know whether two endpoints
+    would agree about a block at the activation height.
+    """
 
 
 class FinalityCheckpointView(ProtocolModel):

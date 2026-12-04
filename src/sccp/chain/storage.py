@@ -1,9 +1,11 @@
 """SQLite persistence with snapshots (PROTOCOL.md sections 12-13).
 
 The store keeps three things: canonical block JSON, the adopted tip, and periodic
-state snapshots. A restart replays blocks from the last snapshot, so it never
-trusts the stored state blindly -- the snapshot is only a cache and its
-``state_root`` is checked against the replayed state.
+state snapshots. A restart seeds the chain from the newest snapshot and replays
+only the blocks above it, so the cache shortens startup instead of adding a parse
+to a full replay. The snapshot is still never trusted: it is checked against its
+own block header, and the first block after it commits to the root of the whole
+state it produces, so a bad cache fails a block rather than being believed.
 
 WAL mode is enabled so a node can read while a block is being written, and a
 schema version is stored in ``meta`` so an incompatible database fails loudly
@@ -37,7 +39,7 @@ from pathlib import Path
 from sccp.chain.chain import Chain, StoredBlock
 from sccp.chain.state import State
 from sccp.config import NetworkParams
-from sccp.errors import StateError, StorageError
+from sccp.errors import BlockValidationError, ChainError, StateError, StorageError
 from sccp.protocol.models import Block
 
 SCHEMA_VERSION = 2
@@ -292,14 +294,28 @@ class Storage:
         with self._write():
             self._set_tip(stored.block_hash, stored.height)
 
-    def save_snapshot(self, stored: StoredBlock) -> None:
-        """Persist a state snapshot for ``stored`` (cache only, never trusted)."""
-        payload = json.dumps(stored.state.snapshot(), sort_keys=True, separators=(",", ":"))
+    def save_snapshot(
+        self, stored: StoredBlock, *, state: State | None = None, keep: int | None = None
+    ) -> None:
+        """Persist a state snapshot for ``stored`` (cache only, never trusted).
+
+        ``state`` overrides ``stored.state`` for a block whose state the caller
+        has already reconnected (audit D-01: only a window of states is
+        resident). ``keep`` prunes older snapshots in the same transaction, so a
+        long-running node keeps a bounded number of full-state caches instead of
+        one per ``snapshot_interval`` blocks forever (audit D-06).
+        """
+        resolved = state if state is not None else stored.state
+        if resolved is None:
+            raise StorageError(f"no state to snapshot for block {stored.block_hash}")
+        payload = json.dumps(resolved.snapshot(), sort_keys=True, separators=(",", ":"))
         with self._write():
             self._connection.execute(
                 "INSERT OR REPLACE INTO snapshots(height, hash, state_json) VALUES(?, ?, ?)",
                 (stored.height, stored.block_hash, payload),
             )
+            if keep is not None:
+                self._prune_snapshots_locked(keep)
 
     def prune_snapshots(self, *, keep: int) -> int:
         """Delete all but the newest ``keep`` state snapshots; return the count.
@@ -312,15 +328,19 @@ class Storage:
         replayed state root, so keeping a bounded number of them changes how
         long a restart takes, never what the node believes.
         """
+        with self._write():
+            return self._prune_snapshots_locked(keep)
+
+    def _prune_snapshots_locked(self, keep: int) -> int:
+        """``prune_snapshots`` body; the caller owns the transaction."""
         if keep < 1:
             raise StorageError(f"keep at least one snapshot, not {keep}")
         rows = self._connection.execute(
             "SELECT height FROM snapshots ORDER BY height DESC"
         ).fetchall()
         doomed = [int(height) for (height,) in rows[keep:]]
-        with self._write():
-            for height in doomed:
-                self._connection.execute("DELETE FROM snapshots WHERE height = ?", (height,))
+        for height in doomed:
+            self._connection.execute("DELETE FROM snapshots WHERE height = ?", (height,))
         return len(doomed)
 
     def snapshot_heights(self) -> list[int]:
@@ -386,16 +406,48 @@ class Storage:
         """The persisted tip hash, if any."""
         return self.meta("tip")
 
-    def iter_blocks(self) -> Iterator[Block]:
-        """Every stored block, lowest height first."""
+    def iter_blocks(self, *, from_height: int = 0) -> Iterator[Block]:
+        """Every stored block at or above ``from_height``, lowest height first."""
         cursor = self._connection.execute(
-            "SELECT block_json FROM blocks ORDER BY height ASC, hash ASC"
+            "SELECT block_json FROM blocks WHERE height >= ? ORDER BY height ASC, hash ASC",
+            (from_height,),
         )
         for (payload,) in cursor:
             try:
                 yield Block.model_validate(json.loads(payload))
             except ValueError as exc:
                 raise StorageError(f"stored block is corrupt: {exc}") from exc
+
+    def iter_stored_blocks(self, *, to_height: int | None = None) -> Iterator[StoredBlock]:
+        """Stored blocks as metadata-only :class:`StoredBlock`s, lowest first.
+
+        No state is attached: this is the ancestor chain a snapshot replay needs
+        to insert so height lookups and fork choice work below the seed. The
+        state is exactly what the replay deliberately does not re-derive for
+        those blocks (audit D-06).
+        """
+        query = (
+            "SELECT hash, height, parent_hash, chain_work, block_json FROM blocks "
+            "WHERE height <= ? ORDER BY height ASC, hash ASC"
+            if to_height is not None
+            else "SELECT hash, height, parent_hash, chain_work, block_json FROM blocks "
+            "ORDER BY height ASC, hash ASC"
+        )
+        parameters: tuple[object, ...] = () if to_height is None else (to_height,)
+        for block_hash, height, parent_hash, chain_work, payload in self._connection.execute(
+            query, parameters
+        ):
+            try:
+                block = Block.model_validate(json.loads(payload))
+            except ValueError as exc:
+                raise StorageError(f"stored block is corrupt: {exc}") from exc
+            yield StoredBlock(
+                block=block,
+                block_hash=str(block_hash),
+                parent_hash=str(parent_hash),
+                height=int(height),
+                chain_work=int(chain_work),
+            )
 
     def latest_snapshot(self, params: NetworkParams) -> StoredBlock | None:
         """The highest stored snapshot, rebuilt as a partial :class:`StoredBlock`."""
@@ -433,6 +485,11 @@ def persist_chain(chain: Chain, storage: Storage, *, tip: StoredBlock | None = N
     Returns the number of blocks written. Snapshots are taken every
     ``snapshot_interval`` blocks.
 
+    A snapshot needs a state, and the chain retains only a window of them
+    (audit D-01), so one is reconnected here for each snapshot height. That is a
+    batch cost paid once per call: the normal node path writes each block as it
+    is accepted, where the state is still in hand.
+
     The whole branch is one transaction: "these blocks arrived and this one is the
     tip" is a single fact, and a crash halfway through a 512-block sync must leave
     the store at the height it started from rather than at a height whose tip
@@ -445,7 +502,7 @@ def persist_chain(chain: Chain, storage: Storage, *, tip: StoredBlock | None = N
         for stored in chain.main_chain():
             storage.save_block(stored, tip=False)
             if stored.height % chain.params.snapshot_interval == 0:
-                storage.save_snapshot(stored)
+                storage.save_snapshot(stored, state=chain.state_of(stored))
             written += 1
         storage.save_block(target, tip=True)
     return written
@@ -454,18 +511,69 @@ def persist_chain(chain: Chain, storage: Storage, *, tip: StoredBlock | None = N
 def _cached_state(storage: Storage, params: NetworkParams) -> StoredBlock | None:
     """The latest snapshot, or ``None`` when the cache cannot be used.
 
-    A snapshot is a cache: :func:`restore_chain` re-derives the state from the
-    blocks in either case, and every block it replays is checked against its own
-    header ``state_root``. So a snapshot that will not load -- a corrupt row, or
-    one written by a build whose ledger arithmetic differed, such as the balance
-    bug in audit C-01 -- is a cache miss, not a reason to refuse to start. The
-    node logs it and replays, which is what an operator needs to be able to do.
+    A snapshot is a cache, and its own block header is what makes it checkable
+    *before* anything is replayed: the header commits to the root of the state
+    that block produces, so comparing the parsed state's root to
+    ``header.state_root`` (and its height to the header's) rejects a truncated,
+    tampered or stale row without touching the block table. A snapshot that
+    fails -- a corrupt row, or one written by a build whose ledger arithmetic
+    differed, such as the balance bug in audit C-01 -- is a cache miss, not a
+    reason to refuse to start.
     """
     try:
-        return storage.latest_snapshot(params)
+        snapshot = storage.latest_snapshot(params)
     except StorageError as exc:
         logger.warning("ignoring an unusable state snapshot: %s", exc)
         return None
+    if snapshot is None or snapshot.state is None:
+        return None
+    if snapshot.state.height != snapshot.height:
+        logger.warning(
+            "ignoring a state snapshot at height %d: it holds a height-%d state",
+            snapshot.height,
+            snapshot.state.height,
+        )
+        return None
+    if snapshot.state.state_root() != snapshot.block.header.state_root:
+        logger.warning(
+            "ignoring a state snapshot at height %d: it does not match its own block header "
+            "(snapshot %s, header %s)",
+            snapshot.height,
+            snapshot.state.state_root(),
+            snapshot.block.header.state_root,
+        )
+        return None
+    return snapshot
+
+
+def _seed_chain(chain: Chain, storage: Storage, snapshot: StoredBlock) -> None:
+    """Insert the snapshot's branch up to its block and adopt it (audit D-06).
+
+    The blocks below the snapshot are inserted as metadata only: fork choice
+    needs their hashes, heights and cumulative work, and their states are
+    precisely what the snapshot replaces.
+    """
+    ancestors = list(storage.iter_stored_blocks(to_height=snapshot.height - 1))
+    chain.seed(snapshot, ancestors=ancestors)
+
+
+def _replay(
+    storage: Storage,
+    params: NetworkParams,
+    genesis_block: Block,
+    genesis_state: State,
+    *,
+    snapshot: StoredBlock | None = None,
+) -> Chain:
+    """Connect the stored blocks, from ``snapshot`` when one is usable."""
+    chain = Chain(params=params, genesis_block=genesis_block, genesis_state=genesis_state)
+    start = 0
+    if snapshot is not None:
+        _seed_chain(chain, storage, snapshot)
+        start = snapshot.height + 1
+    for block in storage.iter_blocks(from_height=start):
+        chain.add_block(block)
+    return chain
 
 
 def restore_chain(
@@ -473,14 +581,21 @@ def restore_chain(
     genesis_block: Block,
     genesis_state: State,
     storage: Storage,
+    *,
+    from_scratch: bool = False,
+    snapshot_keep: int | None = None,
 ) -> Chain:
-    """Rebuild a chain from ``storage`` by replaying blocks through validation.
+    """Rebuild a chain from ``storage``, starting at the latest snapshot.
 
-    The latest snapshot is loaded as a cache and then checked: the replayed
-    state's root must match the snapshot's. A mismatch means the cache is stale
-    or corrupt, so the snapshot is discarded and logged rather than trusted --
-    the replay is authoritative either way, because ``Chain.add_block`` checks
-    each header's ``state_root`` against the state that block actually produces.
+    A snapshot is a cache that can now actually shorten startup (audit D-06):
+    the blocks it covers are inserted, never connected, and the replay runs from
+    ``snapshot.height + 1``. Trust does not move to the disk. The snapshot is
+    checked against its own block header before it is used, and the **first block
+    after it** commits to the root of the entire state it produces -- a header
+    whose ``state_root`` differs is rejected by :mod:`sccp.chain.block` -- so a
+    wrong balance, a missing account or a stale registry in the cache fails that
+    block and the replay is retried from genesis. ``from_scratch`` skips the
+    cache entirely, for an operator who wants the paranoid path.
 
     The stored tip is *not* a cache, but it is repairable. A tip that names a
     block the store holds but is not the heaviest block is exactly the shape a
@@ -491,25 +606,22 @@ def restore_chain(
     nothing to repair it from, and guessing would hide a real database swap.
     """
     storage.bind_network(params)
-    chain = Chain(params=params, genesis_block=genesis_block, genesis_state=genesis_state)
-    snapshot = _cached_state(storage, params)
-    for block in storage.iter_blocks():
-        chain.add_block(block)
-    if snapshot is not None:
-        replayed = chain.get(snapshot.block_hash)
-        if replayed is None:
+    snapshot = None if from_scratch else _cached_state(storage, params)
+    if snapshot is None:
+        chain = _replay(storage, params, genesis_block, genesis_state)
+    else:
+        try:
+            chain = _replay(storage, params, genesis_block, genesis_state, snapshot=snapshot)
+        except (ChainError, BlockValidationError) as exc:
             logger.warning(
-                "ignoring a state snapshot at height %d: its block is not on a known branch",
+                "ignoring a state snapshot at height %d: connecting its successor failed "
+                "(%s); restarting the replay from genesis",
                 snapshot.height,
+                exc,
             )
-        elif replayed.state.state_root() != snapshot.state.state_root():
-            logger.warning(
-                "ignoring a state snapshot at height %d: it disagrees with the replayed state "
-                "(snapshot %s, replay %s)",
-                snapshot.height,
-                snapshot.state.state_root(),
-                replayed.state.state_root(),
-            )
+            chain = _replay(storage, params, genesis_block, genesis_state)
+    if snapshot_keep is not None:
+        storage.prune_snapshots(keep=snapshot_keep)
     stored_tip = storage.tip_hash()
     if stored_tip is not None and stored_tip != chain.tip_hash:
         if chain.get(stored_tip) is None:

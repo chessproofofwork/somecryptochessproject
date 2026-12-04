@@ -29,6 +29,7 @@ from sccp.errors import BlockValidationError
 from sccp.miner.block_builder import BlockBuilder
 from sccp.protocol.beacon import compute_beacon
 from sccp.protocol.pairing import RosterEntry
+from support import load_test_genesis
 
 GENESIS_DIR = Path(__file__).resolve().parents[2] / "genesis"
 
@@ -54,6 +55,7 @@ HEADER_KEYS = {
     "seal_bits",
     "seal_nonce",
     "miner",
+    "rules_hash",
 }
 
 
@@ -99,7 +101,7 @@ def _header(block: Any, **updates: Any) -> Any:
 def test_genesis_header_commits_to_the_documented_fields(
     protocol_params: NetworkParams,
 ) -> None:
-    block, state = load_genesis(GENESIS_DIR / "devnet.json", protocol_params)
+    block, state = load_test_genesis(GENESIS_DIR / "devnet.json", protocol_params)
     payload = header_payload(block.header)
     assert set(payload) == HEADER_KEYS
     assert block.header.version == HEADER_VERSION
@@ -107,7 +109,8 @@ def test_genesis_header_commits_to_the_documented_fields(
     assert block.header.prev_hash == ZERO_HASH
     assert block.header.wins_required == protocol_params.wins_required
     assert block.header.seal_bits == protocol_params.seal_bits
-    assert state.tip_hash == block_hash(block.header) == protocol_params.genesis_hash
+    assert block.header.rules_hash == protocol_params.rules_hash
+    assert state.tip_hash == block_hash(block.header)
     assert block.coinbase is None
     assert block.transactions == ()
     assert block.proofs == ()
@@ -563,8 +566,8 @@ def test_the_fee_upgrade_forgets_a_debt_at_the_height_it_names(
     """
     from sccp.chain.chain import Chain
 
-    params = DEVNET.model_copy(update={"balance_invariant_height": 3})
-    genesis_block, genesis_state = load_genesis(GENESIS_DIR / "devnet.json", params)
+    params = DEVNET.model_copy(update={"balance_invariant_height": 3, "genesis_hash": None})
+    genesis_block, genesis_state = load_test_genesis(GENESIS_DIR / "devnet.json", params)
     chain = Chain(
         params=params,
         genesis_block=genesis_block,

@@ -120,7 +120,7 @@ sccp devnet up --miners 2 --blocks 4
 ```text
 devnet up: height 4 after 2.060s
 tip: 3f423dba23a95c326b2bd54d369a13226732de3d2599f31277404d2d788c9d6f
-genesis: 93ee38785cfe7c206f9b78a998671bd7aa76e1c467f4e4e582ab48a3342e7be7
+genesis: 129466283f14381bae019488c21fd8937d21d30e28cea3778bcb86415b06f063
 epochs: 3; 3 matches; 1 proofs mined
   sccpt1q9ejahp48496x4zw7d6qsj020kq3l9tly9tgt5el4km824nnjpzmwddqavq 99.99990000
   sccpt1q8c97qs6ehcm6c6aw6pwlqjt9jlmqgdjxfsvq4vu7k6jsysfkwme79lm4gn 99.99990000
@@ -215,6 +215,16 @@ and then waits for something to carry.
 > created for and the node refuses the wrong one:
 > `error: database /tmp/devnet-e2e/chain.sqlite holds devnet, not testnet`.
 
+Two flags control how the node starts from that database. A node keeps its chain
+in blocks plus a periodic full-state snapshot, and a restart starts at the newest
+snapshot and replays only the blocks above it — the first block after the
+snapshot is what attests the state it seeded, so a snapshot that disagrees with
+the chain is dropped and the replay starts from genesis instead.
+`--from-scratch` skips the cache deliberately (slower, and the paranoid path), and
+`--snapshot-keep N` (default 4) bounds how many full-state snapshots are kept;
+`--snapshot-keep 0` keeps every one. Blocks are never pruned: a body that is gone
+cannot be re-served to a peer or replayed.
+
 ### 3.3 The whole multi-process stack at once
 
 `scripts/devnet_up.py` starts the real services as separate processes and stops
@@ -255,7 +265,7 @@ sccp --network devnet --data-dir .devnet node run --port 8645 --web \
 ```text
 node on 127.0.0.1:8645 for devnet height 4 (0 txs, 0 proofs pending)
 tip: 74452877a72510a3db5707af28250df30b84572bfa4cf9a681f89e5d14343a67
-genesis: 93ee38785cfe7c206f9b78a998671bd7aa76e1c467f4e4e582ab48a3342e7be7
+genesis: 129466283f14381bae019488c21fd8937d21d30e28cea3778bcb86415b06f063
 mining proof blocks for sccpt1q82apcjl8txcz7qkf2s966p6s4thg7kjf736cd37acxra828sa757r6geqr
 INFO:     Uvicorn running on http://127.0.0.1:8645 (Press Ctrl+C to quit)
 ```
@@ -322,7 +332,7 @@ curl -s http://127.0.0.1:8645/v1/status
 ```json
 {"network":"devnet","protocol_version":1,"height":4,
  "tip_hash":"74452877a72510a3db5707af28250df30b84572bfa4cf9a681f89e5d14343a67",
- "genesis_hash":"93ee38785cfe7c206f9b78a998671bd7aa76e1c467f4e4e582ab48a3342e7be7",
+ "genesis_hash":"129466283f14381bae019488c21fd8937d21d30e28cea3778bcb86415b06f063",
  "peers":0,"syncing":false,"mempool":{"transactions":0,"proofs":0}}
 ```
 

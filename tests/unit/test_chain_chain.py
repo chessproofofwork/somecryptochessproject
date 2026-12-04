@@ -42,8 +42,11 @@ def _replay(chain: Chain, blocks: list[Any]) -> Chain:
 def test_a_new_chain_holds_only_its_genesis(devnet_chain: Chain) -> None:
     chain = devnet_chain
     assert chain.height == 0
-    assert chain.tip_hash == DEVNET.genesis_hash
-    assert chain.genesis_hash == DEVNET.genesis_hash
+    assert chain.tip_hash == chain.genesis_hash
+    # The fixture's one-ply rule set is its own chain, so its genesis hash is
+    # computed rather than pinned (audit D-14). Length is the property that
+    # matters here: it is a header digest, and the chain is at its height 0.
+    assert len(chain.genesis_hash) == 64
     assert chain.tip.block_hash == chain.tip_hash
     assert chain.has(chain.tip_hash) is True
     assert chain.get("00" * 32) is None
@@ -228,6 +231,103 @@ def test_block_lookups_are_served_from_the_height_index(
     ]
     assert chain.is_main_chain("aa" * 32) is False
     assert walked == []
+
+
+def test_only_the_state_window_and_genesis_keep_a_state(
+    devnet_chain: Chain, protocol_accounts: Any
+) -> None:
+    """Retention is a window, not a property of the chain (audit D-01).
+
+    The genesis state is the base every reconnection replays from, and the tip
+    is what the mempool and the next block are written against; everything
+    between them is dropped at the next adoption.
+    """
+    chain = devnet_chain
+    chain.state_window = 1
+    miner = protocol_accounts["carol"].keypair
+    first = _mine(chain, miner, offset=0)
+    chain.add_block(first)
+    second = _mine(chain, miner, offset=1)
+    chain.add_block(second)
+
+    retained = {digest for digest, stored in chain.blocks.items() if stored.state is not None}
+    assert retained == {chain.genesis_hash, chain.tip_hash}
+    assert chain.get(block_hash(first.header)).state is None
+    assert chain.tip.state is not None
+    assert chain.retained_states() == 2
+
+
+def test_a_pruned_state_is_reconnected_from_its_nearest_ancestor(
+    devnet_chain: Chain, protocol_accounts: Any
+) -> None:
+    """Asking for an old state replays it, and the replay is itself a check.
+
+    Every block header commits to the root of the state it produces, so a
+    reconnected state that disagrees with consensus cannot be served: the
+    replay raises before the caller sees it.
+    """
+    chain = devnet_chain
+    chain.state_window = 1
+    miner = protocol_accounts["carol"].keypair
+    first = _mine(chain, miner, offset=0)
+    chain.add_block(first)
+    chain.add_block(_mine(chain, miner, offset=1))
+
+    stored = chain.get(block_hash(first.header))
+    assert stored is not None and stored.state is None
+    reconnected = chain.state_of(stored)
+    assert reconnected.height == 1
+    assert reconnected.state_root() == stored.block.header.state_root
+    # The answer is kept: a request path that asks twice does not replay twice.
+    assert chain.state_of(stored) is reconnected
+
+
+def test_a_side_branch_is_reconnected_when_its_parent_state_was_evicted(
+    devnet_chain: Chain, protocol_accounts: Any
+) -> None:
+    """The behaviour retention exists for: a branch nobody adopted is replayed.
+
+    Three blocks are mined on a side branch and connected to a chain that never
+    makes them its tip. With a window of one, a block's state is evicted as soon
+    as the next connection runs, so connecting the branch replays from the
+    nearest retained ancestor -- and the state it lands on is the root that the
+    side chain computed when the block was first connected.
+    """
+    chain = devnet_chain
+    chain.state_window = 1
+    miner = protocol_accounts["carol"].keypair
+    for offset in range(3):
+        chain.add_block(_mine(chain, miner, offset=offset))
+    assert chain.height == 3
+
+    # A different miner and its own genesis state object, mined one block at a
+    # time so each block is a child of the one before it, not a sibling.
+    side = Chain(
+        params=chain.params,
+        genesis_block=chain.genesis_block,
+        genesis_state=chain.genesis_state.copy(),
+        book=chain.book,
+    )
+    other = protocol_accounts["alice"].keypair
+    branch = []
+    for offset in range(3):
+        block = _mine(side, other, offset=offset)
+        side.add_block(block)
+        branch.append(block)
+    for block in branch:
+        chain.add_block(block)
+
+    for block in branch:
+        stored = chain.get(block_hash(block.header))
+        side_stored = side.get(block_hash(block.header))
+        assert stored is not None and side_stored is not None
+        assert chain.state_of(stored).state_root() == block.header.state_root
+        assert chain.state_of(stored).state_root() == side.state_of(side_stored).state_root()
+    retained = {digest for digest, stored in chain.blocks.items() if stored.state is not None}
+    # Bounded by the window, its genesis base and the pinned read cache -- not by
+    # how many blocks the chain holds (nine here).
+    assert len(retained) <= 2 * chain.state_window + 1
+    assert chain.retained_states() <= 2 * chain.state_window + 1
 
 
 def test_add_blocks_reports_every_reorg(devnet_chain: Chain, protocol_accounts: Any) -> None:

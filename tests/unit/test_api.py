@@ -42,6 +42,7 @@ from sccp.node.service import NodeService
 from sccp.transport import client_for
 from sccp.version import PROTOCOL_VERSION
 from sccp.wallet.service import WalletService
+from support import open_test_node
 
 FAUCET = faucet_keypair("devnet")
 FAUCET_ADDRESS = encode_address(FAUCET.public_key_bytes, DEVNET)
@@ -50,8 +51,9 @@ MINER_ADDRESS = encode_address(MINER.public_key_bytes, DEVNET)
 OPENAPI_FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "openapi.json"
 
 
-def _node(network: Any = DEVNET) -> NodeService:
-    return NodeService.open(network)
+def _node(network: Any = None) -> NodeService:
+    """A node on the fixture's rule set, which is what its blocks come from."""
+    return open_test_node() if network is None else NodeService.open(network)
 
 
 def _client(service: NodeService) -> httpx.Client:
@@ -92,9 +94,9 @@ def test_status_separates_subsidy_issuance_from_transaction_fees(live_chain: Any
     chain = live_chain.chain
     fees = sum(tx.fee for stored in chain.main_chain()[1:] for tx in stored.block.transactions)
     service = NodeService(
-        params=DEVNET,
+        params=chain.params,
         chain=chain,
-        mempool=Mempool(params=DEVNET, tip_state=chain.state, book=chain.book),
+        mempool=Mempool(params=chain.params, tip_state=chain.state, book=chain.book),
     )
     payload = service.status()
     service.close()
@@ -452,9 +454,11 @@ def test_a_confirmed_transaction_records_its_block_and_body(
     pool.add_transaction(transfer)
     block = mine_block(devnet_chain, MINER, mempool=pool)
     service = NodeService(
-        params=DEVNET,
+        params=devnet_chain.params,
         chain=devnet_chain,
-        mempool=Mempool(params=DEVNET, tip_state=devnet_chain.state, book=devnet_chain.book),
+        mempool=Mempool(
+            params=devnet_chain.params, tip_state=devnet_chain.state, book=devnet_chain.book
+        ),
     )
     record = service.transaction(txid(transfer))
     service.close()
@@ -473,9 +477,11 @@ def test_a_body_proof_hashes_one_body_per_request(
     """A miss is a scan, not one hashed body per block (audit M-03)."""
     blocks = [mine_block(devnet_chain, MINER) for _ in range(2)]
     service = NodeService(
-        params=DEVNET,
+        params=devnet_chain.params,
         chain=devnet_chain,
-        mempool=Mempool(params=DEVNET, tip_state=devnet_chain.state, book=devnet_chain.book),
+        mempool=Mempool(
+            params=devnet_chain.params, tip_state=devnet_chain.state, book=devnet_chain.book
+        ),
     )
     hashed: list[int] = []
     original = node_service._body_items

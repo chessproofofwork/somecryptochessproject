@@ -74,6 +74,30 @@ expensive to reverse and is already costing correctness or clarity"; **Low** is
 "the layering is not what the tree claims"; **Info** is "no defect, but the code
 says something different from what it means".
 
+### 1.1 Resolution status
+
+Every finding below has been addressed on branch `audit-12-3-26`. The section for
+each one is left as written -- it is the record of what was wrong -- and the
+column on the right says what replaced it.
+
+| ID | Closed by |
+| --- | --- |
+| D-01 | `Chain.state_window`: the tip's last four states stay resident, older ones are reconnected from the nearest retained ancestor by `Chain.state_of`. Genesis is never evicted; `Mempool` still holds one projection. Tests pin the bound and the reconnect-equals-replay contract (`tests/unit/test_chain_chain.py`). |
+| D-02 | `Storage._write` is one explicit `BEGIN IMMEDIATE` … `COMMIT` under a lock; `restore_chain` repairs a torn tip instead of refusing to start. |
+| D-03 | `NodeService._relay` dials the fanout plan with an injected `relay_client`; `--relay/--no-relay` wires it. Envelopes, not local writes -- documented in PROTOCOL.md §14.2. |
+| D-04 | `context_from_document` carries the variant registry, so the offline verifier agrees with the chain. |
+| D-05 | `_proof_context` is built once per block and the replay rule is checked once. |
+| D-06 | `restore_chain` seeds the chain from the newest snapshot and replays only the tail; the snapshot is checked against its own block header, the first block after it attests the rest, and `--from-scratch` skips the cache. `save_snapshot(keep=…)` bounds retention. |
+| D-07 | `Chain._main` is a height index rebuilt when the tip moves, so `block_at_height` and `is_main_chain` are O(1). |
+| D-08 | The URL validator moved to `sccp/peer_url.py`, so `sccp.light` no longer imports `sccp.node`: the light client -> node edge is gone and the remaining node -> light edge points one way. |
+| D-09 | The variant registry is `sccp/variants.py`, a leaf with no third-party imports; `sccp.chess.rulesets` registers the board factories lazily. `tests/architecture` pins that `import sccp.config` loads no chess. |
+| D-10 | One guarded façade: mutating entry points take `NodeService.write_lock`, derived caches are keyed by tip and published after the work. |
+| D-11 | `tests/architecture/test_size_budgets.py` pins file length and method count; the extraction order (views → sync → registries) is recorded there. |
+| D-12 | `MatchView` and `ClockBundle` are `sccp/protocol/match.py`; the witness no longer imports `sccp.miner` (`tests/architecture`). |
+| D-13 | `sccp/node/run.py`: `NodeRuntime` starts the workers, serves, and joins them on `stop()`. The `# pragma: no cover` thread bodies are gone and `tests/unit/test_node_run.py` serves a real socket and asserts the teardown. |
+| D-14 | The genesis header commits `rules_hash` (a digest of every consensus-relevant `NetworkParams` field), `Chain` refuses a genesis that names another rule set, `/v1/status` publishes the digest and `sync_from` refuses a peer that disagrees. |
+| D-15 | `blocks.tip` (and its table-wide `UPDATE`) is gone; schema 2 migrates a version-1 database by dropping the column. |
+
 ---
 
 ## 2. The design as built

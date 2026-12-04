@@ -35,7 +35,6 @@ from sccp.config import CLOCK_EVIDENCE_PLIES, NetworkParams, VariantParams
 from sccp.crypto.address import encode_address
 from sccp.crypto.pq import HybridKeypair
 from sccp.errors import ConfigError, NotFoundError, SccpError
-from sccp.miner.matchmaker import ClockBundle, MatchView
 from sccp.protocol.clocks import (
     build_clock_evidence,
     clock_window,
@@ -45,6 +44,7 @@ from sccp.protocol.clocks import (
     verify_clock_evidence,
     verify_receipt_signatures,
 )
+from sccp.protocol.match import ClockBundle, MatchView
 from sccp.protocol.models import (
     ClockEvidence,
     Color,

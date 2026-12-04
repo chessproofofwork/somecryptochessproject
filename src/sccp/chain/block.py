@@ -157,6 +157,8 @@ def header_payload(header: BlockHeader, *, include_finality: bool = True) -> dic
     if header.drand_signature is not None:
         payload["drand_round"] = header.drand_round
         payload["drand_signature"] = header.drand_signature
+    if header.rules_hash is not None:
+        payload["rules_hash"] = header.rules_hash
     if include_finality and header.finality is not None:
         payload["finality"] = header.finality.model_dump(mode="json")
     return payload
@@ -589,6 +591,10 @@ def _check_header_shape(
             f"height {header.height} is in epoch {epoch_of(header.height, params)}, "
             f"header declares {header.epoch}",
         )
+    if header.rules_hash is not None:
+        # Only height 0 commits the rule set; a later header carrying one would
+        # be a second, ambiguous signal for the same fact (audit D-14).
+        _fail(BlockFailure.SCHEMA, "only the genesis header may commit a rule set")
 
 
 def _check_timestamp(block: Block, parent_state: State, now: int | None) -> None:

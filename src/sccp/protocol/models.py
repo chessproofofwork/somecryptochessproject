@@ -544,6 +544,13 @@ class BlockHeader(ProtocolModel):
     seal_bits: int = Field(ge=0, le=32)
     seal_nonce: int = Field(ge=0)
     miner: AddressText
+    #: Digest of the consensus-relevant ``NetworkParams`` fields, committed by
+    #: the **genesis** header and inherited by every descendant through
+    #: ``prev_hash``. Present only at height 0; a rule set that changes an
+    #: activation height therefore changes the genesis hash, so two nodes on
+    #: different rule sets fail at connect instead of at the activation block
+    #: (audit D-14).
+    rules_hash: DigestHex | None = None
 
 
 class Block(ProtocolModel):

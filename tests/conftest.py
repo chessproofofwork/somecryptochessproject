@@ -13,7 +13,7 @@ import pytest
 
 from sccp.chess.openings import OpeningBook, books_from_document
 from sccp.chess.pgn import GameExpectations, ParsedGame, validate_pgn
-from sccp.config import DEVNET, NetworkParams
+from sccp.config import NetworkParams
 from sccp.crypto.address import encode_address
 from sccp.crypto.keys import Keypair
 from sccp.crypto.pq import HybridKeypair, hybrid_keypair_from_seed
@@ -206,17 +206,10 @@ class SignedMatch:
 
 @pytest.fixture()
 def protocol_params() -> NetworkParams:
-    """Devnet parameters with a one-ply proof threshold.
+    """Devnet parameters with a one-ply proof threshold (its own rule set)."""
+    from support import test_params
 
-    ``model_copy`` would leave the embedded variant records at their production
-    thresholds, so the fixture revalidates the document: every variant has to
-    agree with the one-ply devnet schedule, or short test proofs built from a
-    variant's own ``min_plies`` would be refused.
-    """
-    document = DEVNET.model_dump()
-    document["min_plies"] = 1
-    document["variants"] = [{**variant, "min_plies": 1} for variant in document["variants"]]
-    return NetworkParams.model_validate(document)
+    return test_params()
 
 
 @pytest.fixture()
@@ -490,11 +483,11 @@ GENESIS_DIR = Path(__file__).resolve().parent.parent / "genesis"
 
 @pytest.fixture()
 def devnet_chain(protocol_params: NetworkParams, protocol_book: OpeningBook) -> Any:
-    """A chain at the pinned devnet genesis, with the one-line test book."""
+    """A chain at the devnet genesis, rebuilt for the fixture's rule set."""
     from sccp.chain.chain import Chain
-    from sccp.chain.genesis import load_genesis
+    from support import load_test_genesis
 
-    block, state = load_genesis(GENESIS_DIR / "devnet.json", protocol_params)
+    block, state = load_test_genesis(GENESIS_DIR / "devnet.json", protocol_params)
     return Chain(
         params=protocol_params,
         genesis_block=block,

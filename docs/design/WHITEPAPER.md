@@ -1956,23 +1956,33 @@ The store is one SQLite database with:
 
 - `meta` — schema version, network id, tip hash, height;
 - `blocks` — canonical block JSON keyed by hash, with height, parent and
-  cumulative work, plus a `tip` flag;
-- `snapshots` — periodic state snapshots keyed by height.
+  cumulative work;
+- `snapshots` — periodic state snapshots keyed by height, newest four kept by
+  default (`--snapshot-keep`, `0` keeps every one).
 
 WAL mode allows reads during writes. The schema version is checked at startup;
 an incompatible database fails loudly instead of being misread. A database is
 bound to one network id and refuses to open under another.
 
-A snapshot is a cache, never a trusted state. On restart the node rebuilds the
-chain by replaying every stored block through validation, then loads the latest
-snapshot and checks that its state root agrees with the replayed state at that
-hash. A snapshot that will not load at all — a corrupt row, or one holding an
-account this build refuses to construct — is logged and ignored, and so is one
-whose root disagrees with the replay: either way the node replays, because replay
-is the authority and a cache must never be the reason a node cannot start. A
-stored tip that disagrees with the block table is the exception and stays a hard
-error, because that is the database contradicting itself rather than a stale
-cache.
+A snapshot is a cache, never a trusted state, and it is a cache that is
+actually used: a restart seeds the chain from the newest snapshot and replays
+only the blocks above it. Two checks make that safe. The snapshot block's own
+header commits to the root of the state it produces, so a row that does not
+reproduce that root is dropped before anything is connected; and the first block
+after the snapshot commits to the root of the whole state it produces, so a
+wrong balance, a missing account or a stale registry fails that block and the
+node falls back to replaying from genesis. A snapshot that will not load at all —
+a corrupt row, or one holding an account this build refuses to construct — is
+dropped the same way. `--from-scratch` skips the cache deliberately. A stored tip
+that disagrees with the block table is the exception and stays a hard error,
+because that is the database contradicting itself rather than a stale cache.
+
+The chain keeps a bounded window of states in memory (`state_window`, four by
+default: the tip's last four blocks plus genesis). A reorg deeper than the window
+reconnects the branch by replaying from the nearest retained ancestor — the same
+validation that admitted the block — so retention is a memory policy rather than
+a property of the chain, and a year of blocks no longer costs a full ledger copy
+per block.
 
 The snapshot interval comes from the network's `snapshot_interval`: 100 blocks by
 default, 200 on testnet, because halving the block time doubled every

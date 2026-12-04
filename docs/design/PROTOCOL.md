@@ -36,7 +36,8 @@ rules; forward work is tracked in [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN
 - **Domains.** Every domain starts with `sccp/v1/`. Chess uses `game` and
   `opening`; matchmaking uses `beacon`, `beacon-commit`, `pair`, `match`,
   `certificate`, `result` and `proof`; evidence uses `commitment`; the bridge
-  order book uses `order`, `take` and `order-cancel`.
+  order book uses `order`, `take` and `order-cancel`; the rule-set digest a
+  genesis header commits to uses `rules` (section 12).
 - **Digests.** Lowercase hex, 32 bytes (64 characters).
 - **Signatures.** Two encodings, one scheme, and **no union type at runtime**:
 
@@ -1417,19 +1418,28 @@ Snapshots are JSON with the top-level keys `network`, `height`, `tip_hash`,
 `availability`, `reveals`, `witnesses`, `timeout_claims`, `difficulty`,
 `last_k_change_height`, `timestamps`, `minted` and, when non-empty, `pools`,
 `htlcs` and `swap_commits`. A
-snapshot is a cache: a node replaying blocks checks the snapshot's `state_root`
-against the state it rebuilds, so a corrupted snapshot cannot become consensus. A
-snapshot that will not load at all -- malformed JSON, an account the ledger
-refuses to construct, a height the block table does not know -- is logged and
-ignored, and the node replays from the oldest block it has. That is why a state
-this build refuses to construct is never fatal to a node that can still read its
-blocks; what is *not* a cache miss is a stored tip that disagrees with the block
-table, which is an error rather than a replay.
+snapshot is a *cache*: a node starts its replay at the newest one, and checks it
+against the block that produced it. Two things make that safe. The snapshot block's
+own header commits to the root of the state it produces, so a row whose state
+does not reproduce that root is dropped before anything is connected; and the
+**first block after the snapshot** commits to the root of the entire state it
+produces, so a wrong balance, a missing account or a stale registry fails that
+block's `state_root` check and the node replays from genesis instead of serving a
+state the chain never had. A snapshot that will not load at all -- malformed JSON,
+an account the ledger refuses to construct, a height the block table does not know
+-- is logged and ignored for the same reason. That is why a state this build
+refuses to construct is never fatal to a node that can still read its blocks;
+`--from-scratch` skips the cache entirely, and what is *not* a cache miss is a
+stored tip that disagrees with the block table, which is an error rather than a
+replay. A node keeps a bounded number of snapshots (four by default,
+`--snapshot-keep`); the blocks themselves are never pruned, because a pruned body
+cannot be re-served or replayed.
 `timestamps` carries `max(MTP_WINDOW, retarget_interval)` entries (section 12.1),
 which is the whole window the retarget rule reads. A restart never takes that list
-on trust: `restore_chain` replays every block through validation and only compares
-the snapshot's `state_root`, so a cache written by a build that kept fewer
-timestamps cannot hand a retarget a short window.
+on trust beyond the attesting block: the replay from the snapshot runs every
+following block through validation, and a snapshot written by a build that kept a
+short timestamp window fails the first block whose median-time-past it cannot
+compute correctly.
 
 ## 12. Blocks, difficulty and fork choice
 
@@ -1453,6 +1463,7 @@ sorted list of win proofs. The header commits, in wire order, to:
 | `wins_required`, `seal_bits` | exactly the values the retarget schedule yields |
 | `seal_nonce` | the value the miner ground for the seal |
 | `miner` | the coinbase payee and the required winner of every proof |
+| `rules_hash` | present **only at height 0**: `H("sccp/v1/rules", params)` over every consensus-relevant `NetworkParams` field (section 15). Every later header omits it and a header that carries one is `BlockFailure.SCHEMA` |
 
 `block_hash = H("sccp/v1/header", header)`. The two drand keys enter the hashed
 mapping only when they are present, never as nulls, so a header without an
@@ -1578,8 +1589,15 @@ the candidate branch is adopted, and the orphaned transactions and proofs are
 returned to the mempool. The one exception is finality: if the candidate branch's
 block at `state.finalized_height` is not the finalised checkpoint, the block is
 stored but not adopted (section 12.6). Storage keeps canonical block JSON, the
-adopted tip and periodic snapshots, and replays from the last snapshot on restart
-instead of trusting it.
+adopted tip and periodic snapshots, and seeds the chain from the last snapshot on
+restart instead of trusting it (section 11).
+
+The fork point is found in the stored tree, so a branch that was abandoned stays
+reconnectable after its states have been evicted: `Chain` retains the tip's last
+`state_window` states (four by default) plus the genesis state, and reconnects
+anything older by replaying from the nearest retained ancestor. A replay is the
+same `connect_block` validation that admitted the block, so a reconnected state
+that disagrees with the header that commits it fails rather than being served.
 
 ### 12.5 Size budgets
 
@@ -2034,8 +2052,12 @@ The table is a cache with rules, not a list that only grows:
   full, which is exactly when it matters.
 
 Pull-sync asks the peer for `/v1/status`, refuses a peer on another network,
-then requests heights `local_height + 1 .. min(remote_height, local_height +
-max_sync_blocks)` in strict order. It fetches them from
+another **rule set** (`rules_hash`) or another **protocol version**, then requests
+heights `local_height + 1 .. min(remote_height, local_height +
+max_sync_blocks)` in strict order. Both refusals happen before a single block is
+asked for: a pull from a peer that validates differently cannot converge, and the
+first block at an activation height would be where the node found out. It fetches
+them from
 `GET /v1/blocks/bodies` in pages of up to 200 (`SYNC_PAGE`), newest first, and
 reorders them locally, so catching up 5,000 blocks costs about 25 requests
 instead of 5,000; a peer that only serves one block at a time is walked height
@@ -2275,6 +2297,19 @@ consensus-valid termination, both seats co-sign it, and the winner's proof is
 verified like any other. The same policy is available to a live miner with
 `sccp miner run --resign-after-plies 60` (off by default), which is what keeps a
 testnet of equal-strength engines from drawing every game in an epoch.
+
+Every network's genesis header also commits `rules_hash =
+H("sccp/v1/rules", params)`, a digest over every consensus-relevant
+`NetworkParams` field (`src/sccp/config.py:rules_hash`). Deployment and node
+policy fields are excluded: `network_id`, `address_hrp`, `genesis_timestamp`,
+`genesis_hash`, `snapshot_interval`, `mempool_ttl_blocks` and `reorg_depth`. The
+consequence is the property the change-control section relies on: a node whose
+parameters differ is on a different chain from height 0, so the disagreement is
+reported by `Chain` (and by `sync_from`, which compares the digest a peer
+publishes in `/v1/status`) rather than surfacing as a `state_root` mismatch at
+an activation height. Changing anything in that digest on a running chain
+therefore means a new genesis, which is why activation heights are chosen and
+pinned before launch and not edited afterwards.
 
 ## 16. Change control
 

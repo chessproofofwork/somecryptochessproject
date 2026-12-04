@@ -130,6 +130,7 @@ class Domain(StrEnum):
     POOL = "sccp/v1/pool"
     PROOF = "sccp/v1/proof"
     RESULT = "sccp/v1/result"
+    RULES = "sccp/v1/rules"
     SWAP_COMMIT = "sccp/v1/swap-commit"
     TAKE = "sccp/v1/take"
     TX = "sccp/v1/tx"

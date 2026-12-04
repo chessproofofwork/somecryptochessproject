@@ -56,7 +56,6 @@ from sccp.crypto.pq import (
 from sccp.errors import ClockError, KeyEncodingError, RelayError
 from sccp.protocol.clocks import (
     DEFAULT_LAG_GRACE_MS,
-    FIXED_TIME_CONTROL,
     MatchClock,
     build_checkpoint,
     clock_window,
@@ -66,6 +65,8 @@ from sccp.protocol.clocks import (
     verify_move_signature,
 )
 from sccp.protocol.commitments import certificate_move_root, clock_root
+from sccp.protocol.match import ClockBundle as ClockBundle
+from sccp.protocol.match import MatchView as MatchView
 from sccp.protocol.models import (
     MAX_CLOCK_MS,
     AddressText,
@@ -179,54 +180,6 @@ class RoundRequest(ProtocolModel):
     """Ask the relay to open the next (or a given) round."""
 
     round: int = Field(ge=0)
-
-
-class MatchView(ProtocolModel):
-    """The public state of a session, including its live clocks.
-
-    ``white_ms``/``black_ms`` are the relay's authoritative view at response
-    time; ``turn`` and ``last_ply`` say whose clock is running and how many
-    plies (including the opening prefix) have been played. ``flagged`` is set
-    once a clock reached zero, and ``receipts`` counts the signed move receipts
-    the relay holds (fetch ``/v1/matches/{id}/receipts`` for the objects).
-    """
-
-    matchup: Matchup
-    status: str
-    san_moves: tuple[str, ...]
-    certificate: MatchCertificate
-    result: GameResult | None = None
-    pgn: str | None = None
-    time_control: TimeControl = Field(default_factory=lambda: FIXED_TIME_CONTROL)
-    white_ms: int = Field(default=FIXED_TIME_CONTROL.initial_ms, ge=0, le=MAX_CLOCK_MS)
-    black_ms: int = Field(default=FIXED_TIME_CONTROL.initial_ms, ge=0, le=MAX_CLOCK_MS)
-    turn: Color = "white"
-    last_ply: int = Field(default=0, ge=0)
-    flagged: Color | None = None
-    receipts: int = Field(default=0, ge=0)
-
-
-class ClockBundle(ProtocolModel):
-    """Everything the relay observed about one match's clock.
-
-    ``receipts`` covers every post-opening ply in order, so the tuple is exactly
-    the ``clock_evidence.receipts`` list of a timeout claim. ``flag`` is the
-    signed flag receipt once a clock reached zero. Both are witness-signed by
-    the relay when it runs with a witness key, and the receipts carry no witness
-    signatures at all when it does not (a relay may observe without attesting).
-    """
-
-    match_id: str = Field(min_length=64, max_length=64, pattern=r"^[0-9a-f]{64}$")
-    time_control: TimeControl
-    turn: Color
-    white_ms: int = Field(ge=0, le=MAX_CLOCK_MS)
-    black_ms: int = Field(ge=0, le=MAX_CLOCK_MS)
-    last_ply: int = Field(ge=0)
-    started: bool
-    receipts: tuple[MoveReceipt, ...] = ()
-    flag: FlagReceipt | None = None
-    checkpoint: StreamCheckpoint | None = None
-    """The relay hybrid signature over the evidence root, when it has a key."""
 
 
 def _clock_document(clock: MatchClock | None) -> dict[str, object] | None:
