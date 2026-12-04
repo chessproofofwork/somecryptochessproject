@@ -100,11 +100,11 @@ competing honestly. It is not "cheating is impossible".
 | Attack | Mitigation (code) | Residual risk |
 | --- | --- | --- |
 | Fabricated game without a certificate | `verify_win_proof` requires both seat signatures over the certificate, the beacon-selected opening, a legal PGN, and matching `game_hash`/`plies` (`protocol/verification.py`, `tests/unit/test_verification.py`) | A fabricated game that is *legal and co-signed* is out of scope (that is self-play, below) |
-| Sybil pairing | Pairing prefers identity-diverse opponents; bond and funding heuristics live at the operator layer (`protocol/pairing.py`) | Distinct infrastructure and independent funding defeat the heuristic |
+| Sybil pairing | Pairing prefers identity-diverse opponents and the bond prices the attempt; the funder/subnet/ASN hints are a node projection, never chain state (WHITEPAPER.md 10.5, `node/provenance.py`) | Distinct infrastructure and independent funding defeat the heuristic |
 | Opponent shopping | Commit-reveal beacon selects opening and pairing; every node recomputes it, and on mainnet and testnet it is mixed with a pinned drand round (`protocol/beacon.py`, `protocol/pairing.py`, `chain/block.py: _check_drand`) | A colluding roster still controls the reveal nonces; drand removes the *free bit* but not the smaller bias that needs seal work to exploit, and testnet (`seal_bits = 0`) rehearses the path without that property. On a drand network an outage is a liveness dependency: boundaries wait for the round |
 | Matchmaker censorship | Any node recomputes matchups from the beacon; miners may submit proofs earned elsewhere | Liveness still needs *some* relay |
 | Rematch farming between two seats | The winner's `MinerStats.last_opponent_epoch` rejects a rematch inside `opponent_cooldown` at the block, and the epoch roster the relay pairs from carries the same window (`chain/block.py: check_proof`, `chain/state.py: State.recent_opponents`, `chain/block.py: _proof_context`, `tests/unit/test_chain_mempool.py`) | Test networks set `opponent_cooldown = 0` so a small roster can settle every game; on mainnet the pair can meet again once the window passes, and only the bond prices that |
-| A relay pairs a match consensus will not settle | The cooldown window is consensus state, so `verify_pairing` recomputes the pairing a relay produced from `/v1/epochs/{e}` instead of refusing it (PROTOCOL.md 7, `tests/unit/test_verification.py: test_a_cooldown_hint_the_verifier_cannot_see_is_refused`) | Funder, subnet and ASN are off-chain provenance (`node/provenance.py`) that consensus cannot derive: a relay that lets one of them change a pairing emits a matchup no proof can carry, so a mainnet relay should leave those prunings off until they are consensus state |
+| A relay pairs a match consensus will not settle | The cooldown window is consensus state, so `verify_pairing` recomputes the pairing a relay produced from `/v1/epochs/{e}` instead of refusing it (PROTOCOL.md 7, `tests/unit/test_verification.py: test_a_cooldown_hint_the_verifier_cannot_see_is_refused`) | Funder, subnet and ASN are a node projection (`node/provenance.py`), not chain state, and stay that way by design (PROTOCOL.md 7, WHITEPAPER.md 10.5): no consensus rule reads them, so a relay that lets one of them move a pair emits a matchup no proof can carry and that game does not settle. Enforcement is operator policy the chain neither reads nor audits |
 | Loser stalls to deny a win | Clocks auto-flag, receipts are signed, a bonded `timeout_claim` has a dispute window, and finalising charges the staller 10% of the miner bond split claimant/quorum/burn (`protocol/clocks.py`, `chain/timeout.py: apply_stall_slash`) | Needs available witnesses (the relay refuses to pair below quorum); see forged timeout |
 | Forged timeout | Receipt signatures, monotonic plies, later-move dispute, claimant bond (`chain/timeout.py`) | A colluding witness quorum can still fabricate a flag; the bond plus the 10% stall slash make a false claim expensive but not impossible |
 | Replayed game | `game_hash`/`match_id` registries, proof-id uniqueness, registries rebuilt on reorg (`chain/state.py`, `chain/tx.py`) | A game can be reused on a competing fork before its checkpoint is final |
@@ -205,9 +205,10 @@ Goal: collect the subsidy without competing against strangers
 ├── Engineer a decisive game
 │   └── legal: a game where one seat loses is a valid proof either way
 ├── Beat the pairing diversity heuristic
-│   ├── Pairing prefers distinct funder/subnet → a split operator costs more
-│   └── residual: nothing on chain verifies the claim, and the roster's
-│       funder/subnet fields are not populated yet
+│   ├── Pairing prefers distinct funder/subnet/ASN → a split operator needs a
+│   │   second funding key, hosting range and transit provider
+│   └── residual: the signals are a node projection, never chain state, so a
+│       fresh key plus a VPS in another ASN clears all three
 └── Try to have the win invalidated by quality
     └── no such mechanism: a proof is valid if it replays (PROTOCOL.md 9.2)
 ```
@@ -277,11 +278,11 @@ Open items that affect this model:
 1. Bonded finality, so a reorg cannot un-slash a miner.
 2. Benchmarks for games/minute with mock engines (see the implementation plan);
    published figures are still estimates, not measurements.
-3. Populated `funder`/`subnet` roster fields, so the pairing-diversity heuristic
-   has real data instead of the empty strings it tolerates today. The node now
-   derives them off chain (`node/provenance.py`, served on `/v1/epochs/{e}`);
-   they are not consensus state, so a verifier that needs them must repeat the
-   derivation.
+3. Measured pairing-diversity outcome: how often the node's provenance
+   projection (`node/provenance.py`, served on `/v1/epochs/{e}`) actually
+   separates same-funder identities (`ECONOMICS.md` section 9.4). The fields stay
+   off chain by design -- consensus cannot derive them reproducibly -- so the
+   heuristic is a relay-side preference the chain neither reads nor audits.
 4. An off-chain quality indexer, if anyone wants a published signal about how
    strong a miner's chess is. It must stay out of consensus (`PROTOCOL.md` 9.2).
 5. A commit-reveal swap shipped in 0.48.0 (`swap_commit`, `PROTOCOL.md` 10.8) as

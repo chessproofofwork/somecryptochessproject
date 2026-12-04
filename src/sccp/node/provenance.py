@@ -35,8 +35,9 @@ Everything here is advisory, and consensus cannot reproduce it: the epoch roster
 carries the cooldown window the chain derives, but not these three fields. A
 violation the heuristics cannot fix costs a pairing nicety and nothing else; a
 swap they *do* make is a matchup consensus will not settle, because the verifier
-recomputes the pairing without them. Treat them as a knob a mainnet relay leaves
-alone until they are chain state (PROTOCOL.md section 7).
+recomputes the pairing without them. Treat them as a relay knob rather than a
+rule: they are deliberately not chain state and are not scheduled to become any
+(PROTOCOL.md section 7, WHITEPAPER.md section 10.5).
 """
 
 from __future__ import annotations

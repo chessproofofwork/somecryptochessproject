@@ -388,10 +388,20 @@ violation is accepted if no swap exists. An odd miner sits the round out.
   `opponent_cooldown`, read from `MinerStats.last_opponent_epoch` (the same
   counters the block rule of section 12.2 reads). `NetworkParams.
   roster_recency_height` names the first boundary that fills it; `None`, what
-  every chain launched by this tree carries, means every epoch. Funder, subnet
-  and ASN are not consensus state: they are a node projection
-  (`node/provenance.py`), and only the recent-opponent hint is something a
-  verifier can reproduce.
+  every chain launched by this tree carries, means every epoch.
+- Funder, subnet and ASN are not consensus state, and they are not to become any.
+  A node derives them off chain (`node/provenance.py`) and `/v1/epochs/{e}`
+  serves them beside the roster as a projection. `funder` is the sender of the
+  first inbound `transfer` that is not the network's faucet; `subnet` the IPv4
+  `/24` or IPv6 `/64` of a registered endpoint, resolved only behind
+  `--resolve-endpoints` (off by default); `asn` the entry in the bundled
+  `data/asn_table.json`. Three reasons keep them out of the rules: honest nodes
+  differ (DNS answers, registered endpoints, table versions), so a consensus rule
+  that read them would fork; the label is spoofable for the price of one extra
+  funding key, so permanence would buy nothing; and the table is maintained
+  software rather than a protocol constant. `roster_root` commits only
+  `{public_key, max_games, variant}` (section 11), which is what lets a node
+  enrich the roster copy it serves without moving a root.
 - Verification recomputes the pairing from the roster it is handed and requires
   the proof's matchup to be the one that comes out, so every soft constraint
   that can change the result has to travel with the roster. A relay that applies

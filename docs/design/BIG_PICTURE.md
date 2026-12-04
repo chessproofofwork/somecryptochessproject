@@ -169,9 +169,11 @@ produced. Two consequences shape the design:
    explorer reads blocks live, keeps no history and has no such page (§4.4, §6.4).
 2. **The protocol keeps the structural rules that keep the corpus diverse**,
    because those are the rules that can be decided exactly: distinct-opponent
-   wins, per-opponent caps, opening-book stratification, populated
-   funder/subnet fields, and one proof per game hash. They need no judgement
-   about chess quality, which stays off chain (`PROTOCOL.md` section 9.2).
+   wins, per-opponent caps, opening-book stratification, and one proof per game
+   hash. They need no judgement about chess quality, which stays off chain
+   (`PROTOCOL.md` section 9.2). The funder/subnet/ASN separation hints are absent
+   from that list on purpose: they are a node projection a relay may apply, never
+   a consensus rule (`WHITEPAPER.md` section 10.5).
 
 ## 4. Workstream A -- the web wallet (shipped in 0.22.0)
 
