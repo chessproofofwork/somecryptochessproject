@@ -20,10 +20,12 @@ from sccp.protocol.verification import (
 from sccp.serialization import Domain, domain_hex
 
 
-def _expect_failure(proof, context, reason: ProofFailure) -> None:
+def _expect_failure(proof, context, reason: ProofFailure, message: str | None = None) -> None:
     with pytest.raises(ProofVerificationError) as caught:
         verify_win_proof(proof, context)
     assert caught.value.reason is reason, str(caught.value)
+    if message is not None:
+        assert message in str(caught.value), str(caught.value)
 
 
 def test_happy_path_returns_the_replayed_game(signed_match) -> None:
@@ -316,3 +318,99 @@ def test_a_cooldown_hint_the_verifier_cannot_see_is_refused(
     verified = verify_win_proof(match.proof, match.context)
     assert verified.proof.proof_id == match.proof.proof_id
     _expect_failure(match.proof, replace(match.context, roster=plain), ProofFailure.PAIRING)
+
+
+def test_a_rematch_the_window_cannot_avoid_still_verifies(
+    protocol_params,
+    protocol_accounts,
+    protocol_availability,
+    protocol_book,
+    protocol_beacon,
+    protocol_public_keys,
+    signed_match_builder,
+) -> None:
+    """Two seats that played each other, and no third seat to swap in, settle.
+
+    The hint lists the opponent and the round has no alternative, so ``pair()``
+    emits the rematch and the proof carries it. A hard rule against the hint --
+    rather than the derived pairing -- would refuse this game forever, which is
+    the same reward loss by another route: the two-seat roster is what a young
+    network and a --on-chain demo both run.
+    """
+    params = protocol_params.model_copy(update={"opponent_cooldown": 4})
+    availability = {item.miner: item.commitment for item in protocol_availability.values()}
+    alice, bob = protocol_accounts["alice"], protocol_accounts["bob"]
+    roster = {
+        alice.address: RosterEntry(
+            address=alice.address, max_games=3, recent_opponents=(bob.address,)
+        ),
+        bob.address: RosterEntry(
+            address=bob.address, max_games=3, recent_opponents=(alice.address,)
+        ),
+    }
+
+    match = signed_match_builder(
+        params=params,
+        certificate_accounts=protocol_accounts,
+        book=protocol_book,
+        beacon=protocol_beacon,
+        roster=roster,
+        public_keys=protocol_public_keys,
+        availability=availability,
+        opponent_cooldown=4,
+    )
+    assert {match.matchup.white, match.matchup.black} == {alice.address, bob.address}
+
+    verified = verify_win_proof(match.proof, match.context)
+    assert verified.proof.proof_id == match.proof.proof_id
+
+
+def test_a_rematch_the_hint_steers_away_from_names_the_cooldown(
+    protocol_params,
+    protocol_accounts,
+    protocol_availability,
+    protocol_book,
+    protocol_beacon,
+    protocol_public_keys,
+    signed_match_builder,
+) -> None:
+    """A relay that ignores the hint is refused, and told it was the cooldown.
+
+    The proof here is the one a relay produces from the roster *without* the
+    window -- the rematch. The chain reads the hinted roster, so the round it
+    derives is a different pair, and the refusal has to name the cooldown: that
+    is the rule that moved the pair, not the roster, the beacon or the quotas.
+    """
+    params = protocol_params.model_copy(update={"opponent_cooldown": 3})
+    availability = {item.miner: item.commitment for item in protocol_availability.values()}
+    plain = _three_seat_roster(protocol_accounts)
+    paired = pair(
+        list(plain.values()),
+        bytes.fromhex(protocol_beacon.hash),
+        network=params.network_id,
+        epoch=protocol_beacon.epoch,
+        round_number=0,
+        rounds_per_epoch=params.rounds_per_epoch,
+    )
+    assert len(paired) == 1, "three seats pair exactly once"
+    rematch = (paired[0].white, paired[0].black)
+    hinted = _three_seat_roster(protocol_accounts, recent=rematch)
+
+    match = signed_match_builder(
+        params=params,
+        certificate_accounts=protocol_accounts,
+        book=protocol_book,
+        beacon=protocol_beacon,
+        roster=plain,
+        public_keys=protocol_public_keys,
+        availability=availability,
+        opponent_cooldown=3,
+    )
+    assert {match.matchup.white, match.matchup.black} == set(rematch), "the unsteered pair"
+
+    _expect_failure(
+        match.proof,
+        replace(match.context, roster=hinted),
+        ProofFailure.PAIRING,
+        "opponent cooldown",
+    )

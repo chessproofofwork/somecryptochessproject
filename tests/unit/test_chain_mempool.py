@@ -430,12 +430,21 @@ def test_a_proof_settles_against_the_cooldown_window_the_record_carries(
         blind.add_proof(match.proof)
 
 
-def test_a_rematch_needs_a_cooldown_above_zero(live_chain: Any, chain_match: Any) -> None:
-    """A zero cooldown disables the rematch rule; a positive one still rejects."""
+def test_a_cooldown_reads_the_roster_not_the_live_counters(
+    live_chain: Any, chain_match: Any
+) -> None:
+    """A rematch the record cannot avoid settles, whatever the counters say.
+
+    ``open_epoch`` writes the hint before the block that opens the epoch applies
+    its own proofs, so the counters that name an opponent one epoch back never
+    reach that epoch's roster. Judging the proof by the counters instead of the
+    roster refused a game the relay had legally paired -- a loss no miner could
+    see. A positive cooldown therefore admits this proof: the record's roster
+    cannot steer the round anywhere else.
+    """
     from sccp.chain.state import MinerStats
 
     chain = live_chain.chain
-    assert chain.params.opponent_cooldown == 0
     proof = chain_match(chain, epoch=3).proof
     state = chain.state.copy()
     state.miner_stats[proof.winner] = MinerStats(
@@ -447,8 +456,7 @@ def test_a_rematch_needs_a_cooldown_above_zero(live_chain: Any, chain_match: Any
 
     strict = chain.params.model_copy(update={"opponent_cooldown": 1})
     guarded = Mempool(params=strict, tip_state=state, book=chain.book)
-    with pytest.raises(MempoolError, match="cooldown is 1 epochs"):
-        guarded.add_proof(proof)
+    assert guarded.add_proof(proof) == proof.proof_id
 
 
 def test_proof_admission_reports_the_settlement_window(live_chain: Any, chain_match: Any) -> None:

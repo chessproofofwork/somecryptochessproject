@@ -2,7 +2,7 @@
 
 ## Chess as proof of work
 
-**Whitepaper for protocol v1 · reference implementation 0.58.0 · December 2026**
+**Whitepaper for protocol v1 · reference implementation 0.59.0 · December 2026**
 
 > **Scope.** This document explains how the current reference implementation
 > works end to end: identity, chess proofs, matchmaking, the ledger, consensus,
@@ -879,13 +879,17 @@ because liveness beats a rematch nicety. An odd miner at the end sits the round
 out.
 
 That window is chain state: the roster an epoch opens carries each miner's games
-inside `opponent_cooldown`, computed from the same counters the block rule reads,
-so a verifier recomputes the pairing the relay produced. Nothing else steers a
-pair. Earlier revisions also swapped on a shared funder, subnet or ASN — facts
-only a node could derive — and that turned a diversity nicety into a liveness bug:
-the chain could not reproduce a pairing it never saw the reason for, so it refused
-the proof, and two honest miners behind one host or one funding wallet were enough
-to make a round unsettleable. Pairing is now the beacon's alone (section 10.5).
+inside `opponent_cooldown`, and it is the same roster the block re-derives the
+pairing from, so a verifier recomputes the pairing the relay produced. Because the
+window is read at the boundary, a game settled by the block that opens an epoch is
+in no hint for it: a rematch the round cannot avoid is paired and settles, rather
+than being refused afterwards against counters no relay can read. Nothing else
+steers a pair. Earlier revisions also swapped on a shared funder, subnet or ASN —
+facts only a node could derive — and that turned a diversity nicety into a
+liveness bug: the chain could not reproduce a pairing it never saw the reason
+for, so it refused the proof, and two honest miners behind one host or one
+funding wallet were enough to make a round unsettleable. Pairing is now the
+beacon's alone (section 10.5).
 
 Match ids are:
 
@@ -1260,8 +1264,11 @@ height `h` inside epoch `E`, the block builder and validators require:
   header at `epoch_end` still belongs to the proof's own epoch);
 - `h <= epoch_end + claim_window`;
 - the opponent has not already appeared in another proof in this block;
-- the winner has not played that opponent within `opponent_cooldown` epochs (a
-  cooldown of `0`, as on testnet and devnet, disables this rule);
+- the matchup is the one the epoch roster and beacon derive, which is where the
+  opponent cooldown applies: a rematch of two miners that either one's
+  `recent_opponents` lists is refused when the round could have paired them
+  differently, and accepted when it could not (a cooldown of `0`, as on testnet
+  and devnet, disables the rule);
 - `low_ply` exactly matches `plies < min_plies`;
 - the proof's game hash and proof id are not already on the chain;
 - the block has exactly `wins_required` proofs (or zero during bootstrap).
@@ -2057,9 +2064,10 @@ Sybil resistance is economic, not cryptographic:
   so an operator cannot pick an opponent; two identities one operator holds meet
   only when the draw says so. The chain stores no funding or hosting label, and
   none steers a pair (`PROTOCOL.md` 7, `WHITEPAPER.md` 10.5).
-- **Opponent cooldown.** On mainnet a winner cannot repeatedly claim against the
-  same opponent within the cooldown window; test networks set the cooldown to
-  zero so a small roster stays live.
+- **Opponent cooldown.** On mainnet the epoch roster carries a four-epoch window of
+  recent opponents and the beacon's pairing steers away from it, so a winner's
+  round is a rematch only when no other pair was available. Test networks set the
+  cooldown to zero so a small roster stays live.
 - **Unique games.** A game can only be claimed once, so a fixed script cannot
   be replayed across many blocks.
 

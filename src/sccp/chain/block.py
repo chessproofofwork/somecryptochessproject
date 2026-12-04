@@ -689,7 +689,7 @@ def _proof_context(
     )
 
 
-def check_proof(  # noqa: C901  complexity 27
+def check_proof(  # noqa: C901  complexity 25
     work: State,
     params: NetworkParams,
     header: BlockHeader,
@@ -754,17 +754,16 @@ def check_proof(  # noqa: C901  complexity 27
             BlockFailure.PROOFS,
             f"win from height {ended} is older than the {params.claim_window}-block claim window",
         )
-    stats = work.miner_stats.get(proof.winner)
-    # A zero cooldown disables the rematch rule (test networks run a tiny roster
-    # that must be able to settle every game it plays; mainnet sets a cooldown).
-    if stats is not None and params.opponent_cooldown > 0:
-        last = stats.last_opponent_epoch.get(opponent)
-        if last is not None and proof.epoch - last <= params.opponent_cooldown:
-            _fail(
-                BlockFailure.PROOFS,
-                f"{proof.winner} played {opponent} in epoch {last}; the cooldown is "
-                f"{params.opponent_cooldown} epochs",
-            )
+    # The opponent cooldown is not a second rule here. ``verify_win_proof`` below
+    # re-derives the round's pairing from the epoch record's roster, which carries
+    # ``recent_opponents``, so a rematch the pairing steered away from is already
+    # refused there -- and one the pairing could not avoid settles, which is the
+    # soft constraint PROTOCOL.md section 7 describes. Judging the proof against
+    # the live counters as well made a third window: the record is filled when the
+    # epoch opens, before that same block's proofs apply, so its hint can never
+    # name an opponent within one epoch of the boundary. A rematch paired from
+    # the hint was then refused by ``check_proof`` and by nothing else, and a
+    # game two miners legally played could not be settled by anyone.
     variant_params = work.variant(proof.variant)
     if proof.low_ply != (proof.plies < variant_params.min_plies):
         _fail(

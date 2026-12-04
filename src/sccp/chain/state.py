@@ -635,7 +635,7 @@ class MatchRecord:
 
 @dataclass(slots=True)
 class MinerStats:
-    """Per-miner counters behind the ``opponent_cooldown`` rule."""
+    """Per-miner counters the epoch roster's cooldown hint is derived from."""
 
     wins: int = 0
     games: int = 0
@@ -1487,12 +1487,18 @@ class State:
     def recent_opponents(self, address: str, epoch: int) -> tuple[str, ...]:
         """The opponents ``address`` played inside the cooldown window before ``epoch``.
 
-        The window is the one ``check_proof`` enforces: a game in epoch ``e``
-        blocks a rematch until ``epoch - e`` exceeds ``opponent_cooldown``. A
-        cooldown of ``0`` disables the rule (test networks run a roster too small
-        to keep two miners apart), so the answer is empty rather than "everyone
-        this miner ever faced". The tuple is sorted, so the value an epoch record
-        carries is canonical and two nodes deriving it agree byte for byte.
+        This is the hint :func:`sccp.protocol.pairing.pair` reads: a game in epoch
+        ``e`` inside ``opponent_cooldown`` steers the round away from the rematch,
+        and a proof has to carry the matchup that hint derives. A cooldown of ``0``
+        disables the rule (test networks run a roster too small to keep two miners
+        apart), so the answer is empty rather than "everyone this miner ever
+        faced". The tuple is sorted, so the value an epoch record carries is
+        canonical and two nodes deriving it agree byte for byte.
+
+        The window is read when the epoch opens, so a game settled at or after
+        that boundary is in no hint for the epoch: this is a pairing constraint,
+        not a settlement rule, and a rematch the record cannot steer away from
+        settles.
         """
         cooldown = self.params.opponent_cooldown
         if cooldown <= 0:
