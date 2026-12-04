@@ -475,6 +475,7 @@ responsibility rather than a construction phase.
 │   ├── light/                    # light client: verified headers, merkle proofs
 │   ├── ratings.py                # Glicko-2 miner ratings
 │   ├── token_notes.py            # local token review notes
+│   ├── telemetry.py              # the apps' opt-out from FastAPI's OTel hooks
 │   ├── transport.py              # synchronous ASGI transport for httpx
 │   ├── devnet.py                 # in-process local network
 │   └── cli/                      # Typer CLI, one module per sub-app:

@@ -7,8 +7,9 @@ not itemised here.
 
 ## [0.61.0] - 2026-12-04
 
-The testnet recovery release. It undoes the one change that stopped games from
-settling on the public chain: no release-level behaviour changes otherwise.
+The testnet recovery release. It undoes the change that stopped games from
+settling on the public chain, and makes the apps immune to the dependency skew
+that broke CI on the same commit.
 
 ### Fixed
 
@@ -21,6 +22,15 @@ settling on the public chain: no release-level behaviour changes otherwise.
   one height. `create_app` now raises the `/v1/tx` entry to the network's own
   `max_tx_bytes`, so the transport never refuses a transaction consensus
   accepts; the other routes keep their fixed caps.
+- **The node, relay and witness opt out of FastAPI's own OpenTelemetry.** FastAPI
+  0.162 wraps every request in native telemetry as soon as an OTel provider is
+  installed, and that path calls `opentelemetry._logs.get_logger` with positional
+  arguments; `opentelemetry-api` 1.46.0 made them keyword-only, so any request
+  entering the hook raised `TypeError` (144 unit tests failed in CI while the
+  same commit passed locally on 1.45.2). Every app is now built with
+  `telemetry=FASTAPI_TELEMETRY_OFF` ([telemetry.py](src/sccp/telemetry.py)),
+  which is what the project wants regardless: sccp logs to stdout and
+  `/v1/status` and emits no traces, metrics or OTel logs.
 
 ## [0.60.0] - 2026-12-04
 

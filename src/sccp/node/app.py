@@ -39,6 +39,7 @@ from sccp.node.api.ledger import register as register_ledger
 from sccp.node.api.light import register as register_light
 from sccp.node.api.node import register as register_node
 from sccp.node.service import NodeService
+from sccp.telemetry import FASTAPI_TELEMETRY_OFF
 from sccp.version import __version__
 
 WEB_DIST_ENV = "SCCP_WEB_DIST"
@@ -296,6 +297,8 @@ def create_app(service: NodeService, *, web_root: Path | None = None) -> FastAPI
         description=API_DESCRIPTION,
         openapi_tags=list(OPENAPI_TAGS),
         lifespan=lifespan,
+        # No OpenTelemetry: sccp logs to stdout and /v1/status (see sccp.telemetry).
+        telemetry=FASTAPI_TELEMETRY_OFF,
     )
     app.state.service = service
     # A transaction may be as large as the network's own ``max_tx_bytes``; the

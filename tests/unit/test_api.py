@@ -962,6 +962,32 @@ def test_a_transaction_within_the_networks_own_size_cap_reaches_the_parser() -> 
     service.close()
 
 
+def test_a_request_never_enters_fastapis_opentelemetry_path(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A FastAPI/OpenTelemetry skew must not be able to break every route.
+
+    FastAPI 0.162's native telemetry calls ``opentelemetry._logs.get_logger`` with
+    positional arguments; ``opentelemetry-api`` 1.46.0 made them keyword-only, so
+    every request that entered the hook raised ``TypeError`` -- 144 tests in CI
+    while the same commit passed locally on 1.45.2. sccp emits no OpenTelemetry,
+    so every app opts out (``sccp.telemetry``). This fakes an *installed*
+    provider -- the only way the hook turns itself on -- and then refuses the OTel
+    logger outright: the request still has to be served.
+    """
+    from fastapi.telemetry import _asgi
+
+    def refuse(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("the request entered FastAPI's OpenTelemetry path")
+
+    monkeypatch.setattr(_asgi, "_unconfigured", lambda provider: False)
+    monkeypatch.setattr(_asgi._logs, "get_logger", refuse)
+    service = _node()
+    with _client(service) as client:
+        assert client.get("/v1/status").status_code == 200
+    service.close()
+
+
 def test_the_proof_routes_are_rate_limited_per_client() -> None:
     """Proof reads cost CPU, so they spend their own tokens (audit M-03).
 

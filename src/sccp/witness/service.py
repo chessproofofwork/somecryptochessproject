@@ -53,6 +53,7 @@ from sccp.protocol.models import (
     ResultValue,
     StreamCheckpoint,
 )
+from sccp.telemetry import FASTAPI_TELEMETRY_OFF
 
 
 class WitnessError(SccpError, RuntimeError):
@@ -488,7 +489,12 @@ def create_witness_app(service: WitnessService) -> FastAPI:
     It mirrors the relay's receipt route on purpose: every miner already knows how
     to read a clock bundle, so a witness is a drop-in evidence source.
     """
-    app = FastAPI(title="sccp clock witness", version="1")
+    app = FastAPI(
+        title="sccp clock witness",
+        version="1",
+        # No OpenTelemetry: see sccp.telemetry.
+        telemetry=FASTAPI_TELEMETRY_OFF,
+    )
 
     @app.get("/v1/status")
     def status() -> dict[str, object]:
