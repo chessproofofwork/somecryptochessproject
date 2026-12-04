@@ -5,7 +5,7 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
-## [Unreleased]
+## [0.60.0] - 2026-12-04
 
 The `SYSTEM_DESIGN_AUDIT_12_3_26` release. Every finding in that audit is closed
 (`docs/audits/SYSTEM_DESIGN_AUDIT_12_3_26.md` §1.1 records which change closed
