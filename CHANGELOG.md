@@ -5,7 +5,10 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
-## [Unreleased]
+## [0.61.0] - 2026-12-04
+
+The testnet recovery release. It undoes the one change that stopped games from
+settling on the public chain: no release-level behaviour changes otherwise.
 
 ### Fixed
 
