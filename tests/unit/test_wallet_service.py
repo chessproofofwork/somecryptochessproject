@@ -106,11 +106,12 @@ def test_register_respects_the_minimum_bond(live_chain: Any) -> None:
     params = DEVNET.model_copy(update={"min_bond": 1_000})
     wallet = WalletService(params, chain.state)
     alice = live_chain.accounts["alice"]
-    tx = wallet.build_register(alice.keypair, endpoint="tcp://a", engine="mock-v1")
+    tx = wallet.build_register(alice.keypair, engine="mock-v1")
     assert tx.payload["bond"] == 1_000
     assert tx.type is TxType.REGISTER
+    assert "endpoint" not in tx.payload
     with pytest.raises(WalletServiceError, match="below the minimum"):
-        wallet.build_register(alice.keypair, endpoint="tcp://a", engine="mock-v1", bond=999)
+        wallet.build_register(alice.keypair, engine="mock-v1", bond=999)
 
 
 def test_register_token_builds_a_signed_variant_registration(live_chain: Any) -> None:

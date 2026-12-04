@@ -495,7 +495,6 @@ def test_node_account_prints_balances_assets_htlcs_and_a_browser_url(
     assert "nonce:        3" in result.stdout
     assert "registered:   until epoch 7" in result.stdout
     assert "variant:      chess960" in result.stdout
-    assert "endpoint:     https://node.test/engine" in result.stdout
     assert "engine:       stockfish" in result.stdout
     assert "public_key:   " + "ab" * 32 in result.stdout
     assert "banned until: 12" in result.stdout

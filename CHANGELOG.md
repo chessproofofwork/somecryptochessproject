@@ -5,6 +5,86 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
+## [0.58.0] - 2026-12-03
+
+The beacon-only pairing release. Three things left the tree, and they were the
+same thing wearing three hats: the registration `endpoint`, the `funder`/`subnet`
+/`asn` projection derived from it, and the seat swaps `pair()` made on that
+projection. The swaps were the bug. The chain never saw the labels a relay used,
+so it recomputed a different matchup and refused the proof, which made the round's
+games unsettleable -- and the trigger was ordinary, not adversarial: two honest
+miners behind one host share a subnet and an ASN, and a small roster behind one
+funding wallet shares a funder, in exactly the minority position a diversity rule
+was meant to protect. Pairing is now the beacon plus the cooldown window the epoch
+record carries, and the registration carries no network location at all. This is a
+consensus change: read the notes before pointing a node at an existing chain.
+
+### Removed
+
+- **The registration `endpoint` (consensus).** `register`, `register_witness` and
+  `update_registration` no longer accept the key, `Account` and `WitnessRecord`
+  no longer carry the field, and `state_root` no longer covers it. It was stored,
+  shape-checked, never dialed and never read by a consensus rule; what it did do
+  was publish a permanent, enumerable address for every bonded identity and feed
+  the projection below. `sccp miner register --endpoint`, `AccountView`'s field
+  in `GET /v1/accounts/{address}` and `sccp chain account`'s display of it are
+  gone with it. A node that needs to know where a miner runs reads it from the
+  relay config, which is where deployment wiring belongs.
+- **`sccp.node.provenance` and `data/asn_table.json`.** The off-chain
+  funder/subnet/ASN projection, its ASN table, the `--resolve-endpoints` option
+  that resolved hostnames for it and the `/v1/epochs/{e}` roster enrichment it
+  produced are all deleted.
+- **`RosterEntry.funder`, `.subnet` and `.asn`, and `RosterMember`'s matching
+  fields.** `pair()` no longer reads them, so a `RelayConfig` roster that still
+  carries them fails validation as an unknown field rather than being silently
+  ignored -- which is the point: a relay that thinks it is steering diversity
+  should be told it cannot. The `witnesses` map keeps its `endpoint`, because
+  that is how a deployment tells its services where to dial, and no consensus
+  rule reads it.
+
+### Changed
+
+- **Pairing is the beacon's, plus the cooldown window (consensus).**
+  `protocol/pairing.py: _violates` now tests only the recent-opponent window, and
+  `tests/unit/test_pairing.py` pins that a round pairs strictly by score and that
+  a cooldown clash with no swap available is still accepted. `verify_pairing`
+  recomputes exactly what a relay produces from `/v1/epochs/{e}`, because the view
+  serves the epoch record and nothing else.
+- **`/v1/epochs/{e}` serves the chain's roster.** The node no longer projects
+  anything onto it, so the roster a relay pairs from, the roster `verify_pairing`
+  recomputes and the roster `apply_block` checks are one object.
+- **Genesis documents regenerated (consensus).** Dropping `endpoint` from the
+  account leaf changes every state root, so `genesis/{devnet,testnet,mainnet}.json`
+  and the hashes pinned in `NetworkParams` are new: devnet
+  `93ee38785cfe7c20…`, testnet `4ab29cb0c563727f…`, mainnet `8c880ff49a67ec6a…`.
+  A chain built by 0.57 does not replay under 0.58 -- the register transactions in
+  its history name a key this release refuses -- so a devnet or testnet is rebuilt
+  from genesis rather than migrated.
+- **Deployment scripts stop writing it.** `deploy/bootstrap_devnet_stack.py`,
+  `deploy/bootstrap_testnet_stack.py`, `deploy/init_testnet_stack.py`,
+  `deploy/synthetic_miner_creation.py` and `src/sccp/devnet.py` register without an
+  endpoint. `stack.json` and the relay config keep witness endpoints: those are
+  how the containers find each other.
+
+### Notes
+
+- **What a relay can no longer do.** Steer a pair away from a same-funder
+  opponent, which is the whole point: it could not do so without emitting a
+  matchup the chain refuses. An operator that wants the signal can still derive it
+  -- a funder is the sender of the first inbound `transfer` -- and publish it, and
+  `WHITEPAPER.md` 10.5 describes that division of labour.
+- **What it costs.** A split operator can meet itself whenever the beacon draws it
+  there, and `opponent_cooldown` is the only rule that pushes back. `ECONOMICS.md`
+  no longer claims a heuristic bounds the self-play return.
+- Tests: `test_pairing.py::test_a_round_pairs_strictly_by_score`,
+  `::test_a_cooldown_clash_is_accepted_when_no_swap_exists`;
+  `test_chain_tx.py::test_register_carries_no_network_location` (the payload has
+  no key, a legacy payload is refused as `schema`, and the applied account has no
+  such attribute), `::test_update_registration_cannot_set_an_endpoint`;
+  `test_api.py::test_account_view_for_the_faucet` pins the view's absent field;
+  `test_wallet_service.py` and `test_deploy_*` assert the builders no longer emit
+  it.
+
 ## [0.57.0] - 2026-12-03
 
 The pairing-hint release. `RosterMember.recent_opponents` was documented as an

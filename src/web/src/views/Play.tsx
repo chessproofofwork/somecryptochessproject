@@ -405,7 +405,6 @@ function Table({
           nonce: accountData.nonce,
           fee: params.min_fee,
           bond: params.min_bond,
-          endpoint: window.location.origin,
           engine: ENGINE,
           variant,
           publicKeyHex: hybridPublicKeyHex(keypair),
@@ -1154,7 +1153,7 @@ function stageText(stage: Stage | null): string {
     case "fund":
       return "Fund the seat. A bond and a fee have to be on chain before it can register.";
     case "register":
-      return "Register for the selected variant. The bond, endpoint, engine fingerprint and variant are what the certificate will commit to.";
+      return "Register for the selected variant. The bond, engine fingerprint and variant are what the certificate will commit to.";
     case "commit":
       return "Commit availability for the epoch two ahead. The reveal comes in the epoch before it opens.";
     case "wait-for-reveal":

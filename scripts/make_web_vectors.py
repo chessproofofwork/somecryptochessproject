@@ -232,7 +232,6 @@ def build_ledger_vectors() -> dict[str, object]:
         fee=DEVNET.min_fee,
         payload={
             "public_key": keypair.public_key_hex,
-            "endpoint": "http://127.0.0.1:8647",
             "engine": "sccp-web/hand-play-1",
             "bond": DEVNET.min_bond,
         },

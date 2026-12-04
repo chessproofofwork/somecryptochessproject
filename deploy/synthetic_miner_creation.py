@@ -263,7 +263,6 @@ class ExtraMiner:
     nonce_secret: str
     keyfile: Path
     nonce_file: Path
-    endpoint: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -293,7 +292,6 @@ def extra_miner(
     directory: str | Path,
     *,
     params: NetworkParams = TESTNET,
-    endpoint: str | None = None,
 ) -> ExtraMiner:
     """Derive extra miner ``index``; the same index always yields the same key."""
     keypair = hybrid_keypair_from_seed(miner_seed(index))
@@ -307,7 +305,6 @@ def extra_miner(
         nonce_secret=nonce_secret(index),
         keyfile=root / "keys" / f"{name}.key",
         nonce_file=root / "keys" / f"{name}.nonce",
-        endpoint=endpoint or f"http://{name}:8646",
     )
 
 
@@ -445,7 +442,6 @@ def registration_transaction(
         fee=fee,
         payload={
             "public_key": miner.keypair.public_key_hex,
-            "endpoint": miner.endpoint,
             "engine": engine,
             "bond": bond,
         },

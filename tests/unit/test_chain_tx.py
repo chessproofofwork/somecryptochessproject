@@ -289,16 +289,57 @@ def test_register_locks_the_bond_and_sets_the_registration_window(
 ) -> None:
     alice = protocol_accounts["alice"]
     params = _params(min_bond=1_000)
-    tx = _wallet(ledger, params).build_register(
-        alice.keypair, endpoint="tcp://alice.test", engine="mock-v1", bond=5_000
-    )
+    tx = _wallet(ledger, params).build_register(alice.keypair, engine="mock-v1", bond=5_000)
     _check(tx, ledger, params=params)
     apply_transaction(ledger, tx, height=HEIGHT)
     account = ledger.account(alice.address)
     assert account.bonded == 5_000
-    assert account.endpoint == "tcp://alice.test"
     assert account.engine == "mock-v1"
     assert account.registered_until_epoch == HEIGHT + DEVNET.registration_epochs
+
+
+def test_register_carries_no_network_location(
+    ledger: State, protocol_accounts: Mapping[str, Any]
+) -> None:
+    """A registration stores no endpoint, and a payload that still names one fails.
+
+    Where a miner runs is a relay's configuration, not the ledger's. The field was
+    removed in 0.58.0; a lingering `endpoint` key is refused as an unknown field
+    rather than silently dropped, because silence would hide a relay that still
+    believes it can steer a pairing with it (PROTOCOL.md 7, 10.2).
+    """
+    alice = protocol_accounts["alice"]
+    params = _params(min_bond=1_000)
+    tx = _wallet(ledger, params).build_register(alice.keypair, engine="mock-v1", bond=5_000)
+    assert set(tx.payload) == {"public_key", "engine", "bond"}
+
+    legacy = _resigned(
+        tx.model_copy(update={"payload": {**tx.payload, "endpoint": "tcp://alice.test"}}),
+        alice,
+    )
+    assert _reason(legacy, ledger, params=params) is TxFailure.SCHEMA
+
+    apply_transaction(ledger, tx, height=HEIGHT)
+    assert not hasattr(ledger.account(alice.address), "endpoint")
+
+
+def test_update_registration_cannot_set_an_endpoint(
+    ledger: State, protocol_accounts: Mapping[str, Any]
+) -> None:
+    alice = protocol_accounts["alice"]
+    wallet = _wallet(ledger)
+    wallet_register = wallet.build_register(alice.keypair, engine="mock-v1")
+    apply_transaction(ledger, wallet_register, height=HEIGHT)
+
+    nothing = Transaction(
+        network=DEVNET.network_id,
+        type=TxType.UPDATE_REGISTRATION,
+        sender=alice.address,
+        nonce=ledger.account(alice.address).nonce,
+        fee=DEVNET.min_fee,
+        payload={"public_key": alice.keypair.public_key_hex, "endpoint": "tcp://a.test"},
+    )
+    assert _reason(_resigned(nothing, alice), ledger) is TxFailure.SCHEMA
 
 
 def test_register_below_the_minimum_bond_is_rejected(
@@ -306,9 +347,7 @@ def test_register_below_the_minimum_bond_is_rejected(
 ) -> None:
     alice = protocol_accounts["alice"]
     params = _params(min_bond=1_000)
-    tx = _wallet(ledger, params).build_register(
-        alice.keypair, endpoint="tcp://alice.test", engine="mock-v1", bond=1_000
-    )
+    tx = _wallet(ledger, params).build_register(alice.keypair, engine="mock-v1", bond=1_000)
     short = _resigned(tx.model_copy(update={"payload": {**tx.payload, "bond": 999}}), alice)
     assert _reason(short, ledger, params=params) is TxFailure.BOND
 
@@ -319,9 +358,7 @@ def test_unregister_then_withdraw_bond_after_the_delay(
     alice = protocol_accounts["alice"]
     params = _params(min_bond=1_000)
     wallet = _wallet(ledger, params)
-    register = wallet.build_register(
-        alice.keypair, endpoint="tcp://alice.test", engine="mock-v1", bond=5_000
-    )
+    register = wallet.build_register(alice.keypair, engine="mock-v1", bond=5_000)
     apply_transaction(ledger, register, height=HEIGHT)
 
     def retype(tx: Transaction, kind: TxType, payload: dict[str, object]) -> Transaction:

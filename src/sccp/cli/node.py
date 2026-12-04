@@ -23,7 +23,6 @@ from sccp.node.discovery import (
     discover,
     load_seed_lists,
     load_seeds,
-    system_resolver,
     vet_peer,
 )
 from sccp.node.drand import DEFAULT_DRAND_URL, DrandFeed
@@ -458,16 +457,6 @@ def node_run(
         float,
         typer.Option("--discover-seconds", help="Seconds between discovery rounds."),
     ] = 300.0,
-    resolve_endpoints: Annotated[
-        bool,
-        typer.Option(
-            "--resolve-endpoints",
-            help=(
-                "Resolve registered miner endpoints to fill the roster's subnet/ASN "
-                "diversity fields (off-chain projection; off by default)."
-            ),
-        ),
-    ] = False,
     tls_cert: Annotated[
         Path | None,
         typer.Option("--tls-cert", help="PEM certificate to serve HTTPS with."),
@@ -689,8 +678,6 @@ def node_run(
     try:
         _configure_node_service(service, limits, no_faucet)
         _configure_drand(service, drand_url)
-        if resolve_endpoints:
-            service.provenance_index(resolver=system_resolver)
         _add_node_peers(service, peers)
         _report_node_startup(ctx, service, host=host, port=port, data_dir=data_dir, peers=peers)
         if peers and peer_poll_seconds > 0:
@@ -934,7 +921,7 @@ def node_account(
         f"registered:   {'until epoch ' + str(registered) if registered is not None else 'no'}"
     )
     typer.echo(f"variant:      {_document_text(document, 'variant')}")
-    for key in ("endpoint", "engine", "public_key"):
+    for key in ("engine", "public_key"):
         value = document.get(key)
         if isinstance(value, str) and value:
             typer.echo(f"{key + ':':<14}{value}")

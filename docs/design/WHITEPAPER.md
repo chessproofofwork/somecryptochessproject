@@ -2,7 +2,7 @@
 
 ## Chess as proof of work
 
-**Whitepaper for protocol v1 · reference implementation 0.57.0 · December 2026**
+**Whitepaper for protocol v1 · reference implementation 0.58.0 · December 2026**
 
 > **Scope.** This document explains how the current reference implementation
 > works end to end: identity, chess proofs, matchmaking, the ledger, consensus,
@@ -872,21 +872,20 @@ score(miner) = SHA256(
 
 Miners are sorted by `(score, address)`. The algorithm walks the sorted list and
 pairs neighbours while quotas remain. Hard constraints are distinct addresses
-and remaining game quota. Soft constraints are shared funder, shared subnet,
-shared ASN and recent opponents inside `opponent_cooldown_epochs`; when a pair
-violates one, the second seat is swapped with a later candidate that does not.
-If no swap fixes it, the violation is accepted: liveness beats a diversity
-nicety. An odd miner at the end sits the round out.
+and remaining game quota. The one soft constraint is the recent-opponent window:
+when a pair played inside `opponent_cooldown`, the second seat is swapped with a
+later candidate that did not, and if no swap fixes it the violation is accepted,
+because liveness beats a rematch nicety. An odd miner at the end sits the round
+out.
 
-The recent-opponent hint is chain state: the roster an epoch opens carries each
-miner's games inside `opponent_cooldown`, computed from the same counters the
-block rule reads, so a verifier recomputes the pairing the relay produced. Funder,
-subnet and ASN are not: they come from a node's own view of funding transactions
-and endpoints, consensus cannot derive them, and `roster_root` does not commit to
-them. They are therefore a relay best effort in a stricter sense than the others --
-a relay that lets one of them change a pairing, where the chain cannot see why,
-produces a matchup a proof cannot carry, and the game is unplayable rather than
-merely non-diverse.
+That window is chain state: the roster an epoch opens carries each miner's games
+inside `opponent_cooldown`, computed from the same counters the block rule reads,
+so a verifier recomputes the pairing the relay produced. Nothing else steers a
+pair. Earlier revisions also swapped on a shared funder, subnet or ASN — facts
+only a node could derive — and that turned a diversity nicety into a liveness bug:
+the chain could not reproduce a pairing it never saw the reason for, so it refused
+the proof, and two honest miners behind one host or one funding wallet were enough
+to make a round unsettleable. Pairing is now the beacon's alone (section 10.5).
 
 Match ids are:
 
@@ -938,77 +937,69 @@ still pair with each other if the beacon selects them. The bond, the cooldown
 and the cost of operating two engines are economic friction, not cryptographic
 separation.
 
-### 10.5 Collusion signals: why funder, subnet and ASN stay off the chain
+### 10.5 Collusion signals: reported off chain, never acted on
 
 The beacon stops anyone from choosing an opponent, but it cannot tell that two
 identities belong to one operator. The facts that could separate them exist
-outside the chain: who paid for an identity, which network its endpoint sits on,
-and which transit provider carries it. Pairing treats those as soft signals, so a
-split operator cannot count on meeting itself.
+outside the chain: who paid for an identity, which network an operator's host
+sits on, and which transit provider carries it. Those facts are worth
+**publishing**. They are not worth letting a relay steer a pairing with, and this
+is the section that explains why the design says so twice.
 
-A node derives them from what is already public (`node/provenance.py`):
+The signals are derivable from what is already public:
 
 - **funder** — the sender of the first inbound `transfer` to an address that is
   not the network's faucet. That is normally the top-up that paid the bond, so it
   names the account that bought the identity. Faucet grants are excluded on
   purpose: on a testnet every account is funded by the same faucet, and counting
   it would make the whole roster look like one operator.
-- **subnet** — the IPv4 `/24` or IPv6 `/64` of the address a registered endpoint
-  resolves to. A name is resolved only when the operator opts in (`sccp node run
-  --resolve-endpoints`); without a resolver a hostname contributes nothing rather
-  than a guess.
-- **asn** — the autonomous system of that address, from the table bundled at
-  `data/asn_table.json`. It is a best-effort list of hosting ranges, not a GeoIP
-  database: an address that matches nothing gets no ASN, and an operator can
-  extend the file without touching code.
+- **subnet** and **asn** — where the operator says its miner runs, and which
+  transit provider that is. Neither is on the chain any more (section 13.3), so an
+  indexer that wants them collects them out of band, from the operator or from a
+  relay's published config.
 
-Pairing sorts the round's candidates by the beacon and walks the sorted list,
-swapping the second seat with the first later candidate when a pair shares a
-funder, shares a subnet, shares an ASN, or played inside `opponent_cooldown`. If
-no swap fixes the pair the violation is accepted, because keeping the round alive
-beats a diversity nicety. What this buys is cost, and only cost: a split
-identity needs another funding account, another hosting range and another transit
-provider, and each of those has to stay consistent across the operator's
-identities. A fresh funding key and a VPS in a different ASN clear all three for
-a few dollars a month. Nothing here binds an identity to a person, and it is not
-presented as if it did.
+A dashboard can put those beside a bonded identity and say "these four keys share
+a funding wallet", which is a true and useful statement. What this design refuses
+to do is let that statement change who plays whom, because the pairing is what
+consensus recomputes. An earlier revision did exactly that: a node projected a
+funder, subnet and ASN onto the roster it served, the relay swapped seats to
+separate them, and the chain — which never saw those labels — recomputed a
+different matchup and refused the proof. The diversity nicety cost liveness: the
+round produced games nobody could settle, and the trigger was as ordinary as two
+honest operators sharing a host or funding from the same wallet, which in a small
+roster is the normal case. Since the targeted operator is a minority by
+construction, the feature punished precisely the situation it was meant to defend.
 
-That is also why none of it is stored on the chain — a decision, not an omission:
+So pairing is the beacon's, plus the cooldown window the epoch record carries
+(section 10.4). Everything else is reportable:
 
 1. **A node cannot derive it reproducibly.** A subnet depends on DNS answers and
-   on whichever endpoint a miner registered; an ASN depends on a table that ships
+   on where an operator's host really is; an ASN depends on a table that ships
    with the software. Two honest nodes with different resolvers, different DNS
    answers or different table versions disagree.
 2. **A consensus rule that read it would fork.** The proof rules recompute the
    pairing exactly (section 12.2), so one divergent label would change which
-   proofs a node accepts. The roots stay neutral because `roster_root` commits
-   only the member's public key, quota and variant: a node can enrich the roster
-   copy it serves without touching anything the header signed, which is precisely
-   what keeps a derived label harmless.
+   proofs a node accepts.
 3. **It is a third-party dataset with a maintenance life.** Registry assignments
    change and hosting ranges move; the table is versioned software. Consensus
    cannot own a value that has to be updated like a package.
 4. **It is a label anyone can change for a few dollars.** Permanence buys nothing
    when the input is spoofable, and committing it would freeze an uninformative
-   claim into history and publish each miner's coarse network location to every
-   reader forever.
+   claim into history and publish each operator's coarse network location to
+   every reader forever.
 
-So the three signals travel as a **node projection** on the roster a node serves
-at `/v1/epochs/{epoch}`, recomputed from blocks and endpoints already on chain,
-and the roots the chain committed are left exactly as it computed them. The limit
-that follows deserves to be stated plainly: a verifier recomputes the pairing
-from the epoch record, and that record does not carry these three fields. A relay
-that lets one of them move a pair therefore emits a matchup no proof can settle,
-so they are an operator's knob — the node publishes them so a relay *may* decline
-a pairing — and not a rule the network enforces or audits. The honest description
-of the protection is "a well-run relay avoids same-funder pairs", not "the
-protocol forbids self-play".
+The honest description of what the protocol guarantees is therefore narrow:
+**pairing is unpredictable and verifiable**, not "self-play is forbidden". A
+split operator still meets itself whenever the beacon selects it, and
+`opponent_cooldown` — mainnet keeps it at 4 — is the only rule that pushes back.
+The bond, the cooldown and the cost of running two engines are economic friction,
+not cryptographic separation.
 
 For contrast, everything the chain does commit is something it can re-derive from
 its own history: the beacon, the roster's addresses with their public keys, quotas
-and variants (`roster_root`), account state including each registered endpoint and
-engine fingerprint (`state_root`), every settled proof with its PGN, certificate
-and clock or move evidence, and the finality checkpoint. Sections
+and variants (`roster_root`) and its cooldown window (the epoch record), account
+state including engine fingerprints (`state_root`), every settled proof with its
+PGN, certificate and clock or move evidence, and the finality checkpoint. Sections
 [13](#13-the-ledger-accounts-assets-transactions-and-bonds) and
 [14.1](#141-header) enumerate them.
 
@@ -1380,22 +1371,22 @@ again at inclusion time; the pool is not a trusted pre-validation.
 
 ### 13.3 Registration and bonds
 
-A miner registers with a bond of at least `min_bond`, an endpoint, an engine
-string, and is valid for the network's registration period. The bond is locked,
-not spent. Unregistering starts an unbonding period; the bond becomes
-withdrawable only after it matures. This makes identity cheap enough to test but
-expensive enough to mass-produce at mainnet parameters.
+A miner registers with a bond of at least `min_bond` and an engine string, and is
+valid for the network's registration period. The bond is locked, not spent.
+Unregistering starts an unbonding period; the bond becomes withdrawable only after
+it matures. This makes identity cheap enough to test but expensive enough to
+mass-produce at mainnet parameters.
 
-The endpoint is a claim, not a capability. The chain requires the field to be
-present and printable and checks nothing else: no consensus rule reads its
-value, the chain never dials it, and its only consumer is the node's off-chain
-provenance projection (section 10.5). A miner can therefore point it at a front
-proxy, at a name, or at an address it does not own and still be registered. It
-stays on chain for two reasons: "where this bonded identity can be reached"
-needs an attributable, timestamped home that no relay owns, and the field sits in
-the account leaf, so removing it would change every state root. The engine
-string beside it is the opposite case: a commitment the proofs are checked
-against, not an advertisement.
+A registration carries no network location. An earlier revision required an
+`endpoint` string — a "where this miner can be reached" claim the chain stored and
+never dialed — and it was removed in the revision that made pairing purely
+beacon-driven. It was harmless in isolation and corrosive in combination: the only
+thing that read it was an off-chain projection that let a relay steer a pairing,
+which is the pairing the chain then refused (sections 10.5 and 16.6), and in the
+meantime it published a permanent, enumerable address for every bonded identity.
+Where a miner runs is the relay's configuration and the operator's business. The
+engine string is the opposite case: a commitment the proofs are checked against,
+not an advertisement, and it stays.
 
 Clock witnesses register separately with `clock_witness_bond`. Their bond is
 the collateral for receipt equivocation. Testnet sets it low; mainnet raises it.
@@ -2062,10 +2053,10 @@ Sybil resistance is economic, not cryptographic:
   more locked capital.
 - **Registration duration.** Identities cannot be created and discarded
   instantly without cost.
-- **Pairing diversity.** Shared funder, subnet and ASN are soft constraints in
-  relay-configured rosters, so a cluster may be less likely to be paired
-  internally when honest miners are available. The on-chain roster does not
-  commit this metadata, so the rule is not enforced by consensus.
+- **The beacon.** Pairing is a pure function of the round's beacon and the roster,
+  so an operator cannot pick an opponent; two identities one operator holds meet
+  only when the draw says so. The chain stores no funding or hosting label, and
+  none steers a pair (`PROTOCOL.md` 7, `WHITEPAPER.md` 10.5).
 - **Opponent cooldown.** On mainnet a winner cannot repeatedly claim against the
   same opponent within the cooldown window; test networks set the cooldown to
   zero so a small roster stays live.
@@ -2115,22 +2106,21 @@ separate confirmation-depth policy; finality does not depend on it.
 ### 16.6 Privacy and anonymity
 
 There is none. Addresses are public keys, transactions are public, registration
-metadata may include an endpoint and engine string, and matches reveal which
-miners played. A miner's address is linkable across epochs unless it rotates
-keys, and rotating keys costs new bonds and registration. The protocol is not a
-privacy system and makes no confidentiality claim.
+metadata may include an engine string, and matches reveal which miners played. A
+miner's address is linkable across epochs unless it rotates keys, and rotating
+keys costs new bonds and registration. The protocol is not a privacy system and
+makes no confidentiality claim.
 
-The registration endpoint deserves its own line, because it is the field readers
-expect to be private. It is a free-text claim the chain only shape-checks: one
-query enumerates every endpoint in a roster, the value is permanent in the
-account leaf and in the historic `register` transactions, and it is free to
-fake, because neither consensus nor a node in this tree ever dials it — a
-deployment's relay may, which is the only thing a false value costs. It is also
-the field an operator can most cheaply refuse to make real: a front proxy, a
-disposable name or a parked placeholder keeps the real host off the chain, and a
-node that leaves `--resolve-endpoints` off never publishes its own reading of
-anyone else's location either. What none of that hides is the rest of the
-record — the key, the funder, the engine fingerprint and the games themselves.
+A registration used to carry an `endpoint`, and that section is now a note on why
+it does not: the field was a free-text claim the chain only shape-checked, and one
+query enumerated every address in a roster, permanently, in the account leaf and in
+the historic `register` transactions. It is gone (section 13.3). What a node still
+publishes about its own deployment it publishes in a relay config, which an
+operator can keep behind a proxy, a name or nothing at all. What none of that hides
+is the rest of the record — the key, the funder of the bond, the engine
+fingerprint and the games themselves. Funding provenance in particular is derivable
+by anyone who reads transfers, which is exactly why it is reported rather than
+acted on (section 10.5).
 
 ### 16.7 The quality layer that was removed
 
@@ -2147,8 +2137,8 @@ What the layer actually did:
   chain trusted without re-deriving it, so a majority could invalidate any proof;
 - a successful challenge refunded the challenger's bond and paid no bounty, so a
   smear campaign cost only the fee;
-- the panel was selected from "bonded and not a party", with the roster's
-  funder/subnet fields never populated, so every diversity rule was inert;
+- the panel was selected from "bonded and not a party", with no
+  pairing-diversity rule behind it, so every diversity claim was inert;
 - no deadline existed, so one unavailable adjudicator left a case open and a
   challenger's bond locked;
 - two different trigger policies coexisted (the node's sampler challenged a
@@ -2225,8 +2215,7 @@ mainnet readiness. In priority order:
 2. Add metrics, alerting and a block explorer.
 3. Persist faucet limits and harden storage, peer networking and miner/relay
    recovery.
-4. Populate the roster's funder/subnet fields so pairing diversity has real data,
-   complete an external review and decide whether to launch mainnet.
+4. Complete an external review and decide whether to launch mainnet.
 
 The acceptance criteria and the longer list of improvement areas are in
 [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md). The distinction that matters
@@ -2342,7 +2331,7 @@ allocation and bootstrap policy are described in
 
 ```bash
 sccp --data-dir ./data miner register --network testnet \
-    --key alice.key --bond 10 --endpoint tcp://alice.example:8646
+    --key alice.key --bond 10
 
 sccp --data-dir ./data miner availability --network testnet \
     --key alice.key --max-games 3

@@ -502,11 +502,11 @@ Register against the local bootstrap chain, then submit to the node:
 
 ```bash
 sccp --network devnet --data-dir "$CHAIN" miner register \
-  --key "$C960_A_KEY" --endpoint tcp://127.0.0.1:7101 \
+  --key "$C960_A_KEY" \
   --engine "$MOCK_ENGINE" --bond 0 --variant token-0960 --node "$NODE"
 
 sccp --network devnet --data-dir "$CHAIN" miner register \
-  --key "$C960_B_KEY" --endpoint tcp://127.0.0.1:7102 \
+  --key "$C960_B_KEY" \
   --engine "$MOCK_ENGINE" --bond 0 --variant token-0960 --node "$NODE"
 ```
 

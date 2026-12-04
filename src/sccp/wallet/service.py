@@ -844,7 +844,6 @@ class WalletService:
         self,
         keypair: HybridKeypair,
         *,
-        endpoint: str,
         engine: str,
         bond: int | None = None,
         fee: int | None = None,
@@ -875,7 +874,6 @@ class WalletService:
             )
         payload: dict[str, object] = {
             "public_key": keypair.public_key_hex,
-            "endpoint": endpoint,
             "engine": engine,
             "bond": resolved_bond,
         }
@@ -1102,16 +1100,15 @@ class WalletService:
         self,
         keypair: HybridKeypair,
         *,
-        endpoint: str,
         bond: int | None = None,
         fee: int | None = None,
         nonce: int | None = None,
     ) -> Transaction:
         """Build and sign a ``register_witness`` locking a clock-witness bond.
 
-        The chain stores the sender's hybrid public key beside the endpoint and
-        bond, so a later claim can verify receipt and checkpoint signatures
-        against the witness registry instead of trusting whoever presents them.
+        The chain stores the sender's hybrid public key beside the bond, so a
+        later claim can verify receipt and checkpoint signatures against the
+        witness registry instead of trusting whoever presents them.
         A witness cannot register twice: the transaction layer rejects a second
         registration from the same address.
         """
@@ -1136,7 +1133,6 @@ class WalletService:
             fee=resolved_fee,
             payload={
                 "public_key": keypair.public_key_hex,
-                "endpoint": endpoint,
                 "bond": resolved_bond,
             },
         )

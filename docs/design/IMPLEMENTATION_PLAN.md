@@ -76,10 +76,11 @@ still open.
 | Genesis premine and testnet bootstrap | 0.25.0 | `genesis/`, `docs/setup/TESTNET_DEPLOYMENT.md`; the 6-bps three-tranche template-key handoff, disbursement and faucet policy is in `docs/design/BOOTSTRAP.md` |
 | Hosted app, landing page and split origins | 0.26.0 | `.github/workflows/deploy-explorer.yml`, `docs/setup/EXPLORER_DEPLOYMENT.md` |
 | Automated timeout-claim submission | 0.34.0 | `miner/engine_miner.py` signs the claim, submits it to `--node` by default, retries it through the shared nonce sequence and queues the proof that finalises it (`--no-submit-timeout-claims` keeps the manual path); `tests/unit/test_chain_timeout.py` covers dispute and finalisation |
-| Priority 1 hardening (DEX clearing, engine pins, storage, peers, provenance, resilience) | 0.46.0 | `chain/dex.py: clear_pool`, `chain/tx.py: plan_swaps`, `chess/fetch.py: networks`, `chain/storage.py: prune_snapshots`, `node/p2p.py: peer_bucket`, `node/discovery.py`, `node/provenance.py`, `miner/engine_miner.py: RelayPool`, `docs/design/ECONOMICS.md` |
+| Priority 1 hardening (DEX clearing, engine pins, storage, peers, resilience) | 0.46.0 | `chain/dex.py: clear_pool`, `chain/tx.py: plan_swaps`, `chess/fetch.py: networks`, `chain/storage.py: prune_snapshots`, `node/p2p.py: peer_bucket`, `node/discovery.py`, `miner/engine_miner.py: RelayPool`, `docs/design/ECONOMICS.md` |
 | Decision: no automated market maker | 0.46.0 | Liquidity stays operator-supplied (`BIG_PICTURE.md` §7.6); a future quoter needs an inventory cap and a kill switch before it touches real funds |
 | Commit-reveal swaps and multi-publisher seed lists | 0.48.0 | `chain/dex.py: swap_commitment`, `chain/tx.py: _validate_swap_commit`, `chain/state.py: SwapCommitment`, `wallet/service.py: build_swap_commit`, `sccp dex swap --private`, `node/discovery.py: SeedList.publisher`, `docs/operations/PEER_DISCOVERY.md` |
 | Pinned drand quicknet verifier | 0.49.0 | `protocol/drand.py` pins the chain hash and the 96-byte G2 public key and is injected by `sccp verify proof`; four real quicknet rounds are pinned in `tests/unit/test_drand.py` |
+| Beacon-only pairing; the registration `endpoint` removed (consensus) | 0.58.0 | `protocol/pairing.py: _violates` reads only the cooldown window; `chain/tx.py` and `chain/state.py` drop the endpoint from `register`, `register_witness`, `update_registration`, `Account` and `WitnessRecord`; `node/provenance.py`, `data/asn_table.json` and `--resolve-endpoints` are deleted; `docs/design/WHITEPAPER.md` 10.5 and `PROTOCOL.md` 7 say why |
 | drand as a network parameter | 0.50.0 | `config.py: drand_chain` (mainnet and testnet `quicknet`, devnet off) plus the chain's `period_seconds` and `genesis_time`, `chain/block.py: _check_drand` enforces it in both directions and the opening block carries `drand_round`/`drand_signature`, `node/drand.py` verifies before caching, `GET /v1/drand/{round}` proxies a verified round, `sccp node run --drand-url`; `tests/unit/test_drand_consensus.py`, `tests/unit/test_node_drand.py` |
 | Audit C-01 and H-02 | 0.56.0 | `chain/tx.py: CLOSES_HTLC`, the fee-coverage check in `validate_transaction` and its repeat in `apply_transaction`; `config.py: balance_invariant_height`, `chain/state.py: repair_negative_balances`, applied by `chain/block.py` at that height; `chain/storage.py: _cached_state`; `bridge/orders.py: retire_swaps`, `MAX_TAKES_PER_TAKER`, take expiry and the book's own lock; `node/service.py: _verify_take_lock`, `_retire_settled_takes`; the remaining audit findings and why they are open are in `docs/audits/DEEPSEEK_AUDIT_12_3_26.md` Appendix B |
 | Opponent-cooldown pairing hint | 0.57.0 | `chain/state.py: recent_opponents`, filled by `State.open_epoch` and gated by `config.py: roster_recency_height`; `chain/block.py: _proof_context` carries it into `verify_pairing`, so the relay's pairing and the block's are the same computation; `tests/unit/test_chain_mempool.py`, `tests/unit/test_verification.py`, `tests/unit/test_chain_state.py` pin the coupling |
@@ -115,8 +116,8 @@ section 1.1. One in-memory limit is left:
 ### 2.3 Priority 1 — harden the system
 
 The 0.46.0 hardening rows this section carried -- DEX clearing, engine pins, the
-storage lifecycle, peer hardening, provenance and relay resilience -- are
-recorded in section 1.1. The findings of the 2026-12-03 audit
+storage lifecycle, peer hardening and relay resilience -- are recorded in
+section 1.1. The findings of the 2026-12-03 audit
 ([`DEEPSEEK_AUDIT_12_3_26.md`](../audits/DEEPSEEK_AUDIT_12_3_26.md)) mostly
 closed in 0.56.0: both of its top findings are fixed, each with a test that pins
 the new behaviour, and Appendix B of that report maps every finding to its change

@@ -204,7 +204,6 @@ def _transactions_for(
         for miner in miners:
             tx = wallet().build_register(
                 miner.keypair,
-                endpoint=f"tcp://{miner.name}.devnet",
                 engine=miner.engine,
                 bond=params.min_bond,
             )

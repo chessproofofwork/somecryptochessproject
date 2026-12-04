@@ -1515,9 +1515,6 @@ class Matchmaker:
             roster[address] = RosterEntry(
                 address=address,
                 max_games=member.max_games,
-                funder=member.funder,
-                subnet=member.subnet,
-                asn=member.asn,
                 recent_opponents=member.recent_opponents,
                 variant=member.variant,
             )

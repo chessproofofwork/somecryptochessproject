@@ -115,8 +115,6 @@ class Account:
     """Next valid transaction nonce."""
     registered_until_epoch: int | None = None
     """Last epoch for which the account is a registered miner, if any."""
-    endpoint: str | None = None
-    """Informational miner endpoint; consensus never fetches it."""
     engine: str | None = None
     """Engine fingerprint declared at registration."""
     variant: str = "standard"
@@ -153,7 +151,7 @@ class Account:
         ``State.copy`` needs every account to be independent of the state it
         came from, and this is the hot path: at 50,000 accounts the snapshot
         round-trip costs ~290 ms per connected block and ``deepcopy`` is slower
-        still, while assigning the fifteen fields directly costs ~78 ms. Going
+        still, while assigning the fourteen fields directly costs ~78 ms. Going
         through ``__init__`` is what makes the naive version slow, and
         re-validating a value that was already validated buys nothing, so the
         clone is built empty and filled. Every mutable field -- the asset maps
@@ -168,7 +166,6 @@ class Account:
         cloned.unbonding_height = self.unbonding_height
         cloned.nonce = self.nonce
         cloned.registered_until_epoch = self.registered_until_epoch
-        cloned.endpoint = self.endpoint
         cloned.engine = self.engine
         cloned.variant = self.variant
         cloned.public_key = self.public_key
@@ -191,7 +188,6 @@ class Account:
             "unbonding_height": self.unbonding_height,
             "nonce": self.nonce,
             "registered_until_epoch": self.registered_until_epoch,
-            "endpoint": self.endpoint,
             "engine": self.engine,
             "public_key": self.public_key,
             "banned_until": self.banned_until,
@@ -289,7 +285,6 @@ class Account:
             unbonding_height=_optional_int("unbonding_height"),
             nonce=_int("nonce"),
             registered_until_epoch=_optional_int("registered_until_epoch"),
-            endpoint=_optional_str("endpoint"),
             engine=_optional_str("engine"),
             variant=_optional_str("variant") or "standard",
             public_key=_optional_str("public_key"),
@@ -652,7 +647,6 @@ class WitnessRecord:
     """A registered clock witness and its slashable bond."""
 
     public_key: str
-    endpoint: str
     bond: int
     registered_at_height: int
     until_epoch: int
@@ -1635,7 +1629,6 @@ class State:
             "witnesses": {
                 address: {
                     "public_key": witness.public_key,
-                    "endpoint": witness.endpoint,
                     "bond": witness.bond,
                     "registered_at_height": witness.registered_at_height,
                     "until_epoch": witness.until_epoch,
@@ -1766,7 +1759,6 @@ class State:
             item = _as_mapping(entry, "witness")
             witnesses[str(address)] = WitnessRecord(
                 public_key=str(item["public_key"]),
-                endpoint=str(item.get("endpoint") or ""),
                 bond=_as_int(item.get("bond"), "witness bond"),
                 registered_at_height=_as_int(
                     item.get("registered_at_height"), "registered_at_height"

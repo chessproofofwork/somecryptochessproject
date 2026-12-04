@@ -41,7 +41,7 @@ one tranche funds at most eight registration bonds before fees; the roster is
 expected to grow from mined subsidies.
 
 The split changes the genesis hash. The current mainnet pin is
-`cb010ec141a1c88561072b39ea4415bdaf628962a734e4cfbd78bb8f6feda1c0`;
+`8c880ff49a67ec6a3dd6211ab93ff8a84913513a08f180ba32f8463e1857c78a`;
 `make_genesis.py --check` fails if the committed document and the tranche total
 drift. **That pin is provisional while the manifest says `"status": "template"`:**
 replacing the template keys changes both `genesis/mainnet.json` and the hash.

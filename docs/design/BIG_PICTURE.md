@@ -171,9 +171,9 @@ produced. Two consequences shape the design:
    because those are the rules that can be decided exactly: distinct-opponent
    wins, per-opponent caps, opening-book stratification, and one proof per game
    hash. They need no judgement about chess quality, which stays off chain
-   (`PROTOCOL.md` section 9.2). The funder/subnet/ASN separation hints are absent
-   from that list on purpose: they are a node projection a relay may apply, never
-   a consensus rule (`WHITEPAPER.md` section 10.5).
+   (`PROTOCOL.md` section 9.2). Funding and hosting clusters are absent from that
+   list on purpose: they are derivable off chain, reportable by an indexer, and
+   never a consensus rule or a pairing input (`WHITEPAPER.md` section 10.5).
 
 ## 4. Workstream A -- the web wallet (shipped in 0.22.0)
 
@@ -391,7 +391,7 @@ as zero; a fresh replay from genesis counts every historical slash.
 | `htlc_lock` | new | `{hashlock, timelock_height, beneficiary, amount, public_key, asset?}` |
 | `htlc_claim` | new | `{htlc_id, preimage, public_key}` |
 | `htlc_refund` | new | `{htlc_id, public_key}` |
-| `register` | extended | `{public_key, endpoint, engine, bond, variant?}`; `variant` defaults to `standard` and is fixed until the account unregisters |
+| `register` | extended | `{public_key, engine, bond, variant?}`; `variant` defaults to `standard` and is fixed until the account unregisters |
 | `register_token` | new | `{ticket, display_name, symbol, ruleset, openings?, subsidy, decimals?, initial_supply?, halving_interval?, max_supply?, min_plies?, opening_book?, time_control_initial_ms?, time_control_increment_ms?, time_control_delay_ms?, time_control_first_moves?, time_control_periods?, public_key}`; adds an immutable variant token and a derived asset id |
 | `availability` | unchanged | `{epoch, max_games, commitment, public_key}`; the variant comes from the account, so a registration plays one discipline |
 

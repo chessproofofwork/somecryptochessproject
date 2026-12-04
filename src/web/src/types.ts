@@ -475,7 +475,6 @@ export interface AccountView {
   total: number;
   nonce: number;
   registered_until_epoch: number | null;
-  endpoint: string | null;
   engine: string | null;
   /** The variant this account registered for. */
   variant: VariantName;

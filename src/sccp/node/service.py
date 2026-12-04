@@ -155,13 +155,11 @@ from sccp.node.p2p import (
     validate_peer_url,
     verify_envelope,
 )
-from sccp.node.provenance import ProvenanceIndex
 from sccp.protocol.models import (
     Beacon,
     Block,
     FinalityAttestation,
     FinalitySet,
-    RosterMember,
     Transaction,
     Transcript,
     TxType,
@@ -446,13 +444,6 @@ class NodeService:
     """
     _ratings: tuple[str, RatingLedger] | None = field(default=None, repr=False, compare=False)
     """Cached derived ratings, keyed by the tip hash they were replayed at."""
-    provenance: ProvenanceIndex | None = field(default=None, repr=False, compare=False)
-    """Off-chain funder/subnet/ASN projection for the served roster.
-
-    Built from the adopted branch on first use. It is *not* consensus state:
-    :meth:`epoch` copies these fields onto the roster it returns, and the
-    ``roster_root`` the chain committed to is untouched.
-    """
     _minted_subsidy_cache: tuple[str, int] | None = field(default=None, repr=False, compare=False)
     """Cached fee-excluded native issuance, keyed by the tip hash it was summed at."""
     _finality_attestations: dict[tuple[int, str], dict[str, FinalityAttestation]] = field(
@@ -1081,7 +1072,6 @@ class NodeService:
             total=account.total,
             nonce=account.nonce,
             registered_until_epoch=account.registered_until_epoch,
-            endpoint=account.endpoint,
             engine=account.engine,
             variant=account.variant,
             assets=dict(sorted(account.assets.items())),
@@ -1297,18 +1287,9 @@ class NodeService:
         served even before the chain opens the epoch, which is what a node that
         follows an external beacon source needs.
 
-        The roster is the chain's roster plus the node's off-chain provenance
-        (``funder``/``subnet``/``asn``), which the relay's pairing heuristics
-        read. ``roster_root`` is the root the chain committed to and does not
-        cover those fields, so filling them cannot change what a verifier
-        reads off the root.
-
-        It can change the pairing, though, and consensus recomputes that: a
-        swap a relay makes for a funder, subnet or ASN the chain cannot derive
-        is a matchup ``verify_pairing`` refuses, which leaves the game
-        unsettleable (PROTOCOL.md section 7). The recent-opponent hint does not
-        have that problem because the epoch record carries it; these three are
-        advisory and only safe while they do not steer a pair.
+        The roster is exactly the chain's roster: every field comes from the
+        epoch record, which is consensus state, so a relay that follows this view
+        pairs the matchups the chain will settle.
         """
         record = self.chain.state.epochs.get(epoch)
         seeded = self.beacons.get(epoch)
@@ -1316,11 +1297,6 @@ class NodeService:
             raise NotFoundError(f"epoch {epoch} has not been opened by this chain")
         beacon = record.beacon if record is not None and record.beacon is not None else seeded
         roster = dict(record.roster) if record is not None else {}
-        if roster:
-            roster = {
-                address: self._with_provenance(address, member)
-                for address, member in roster.items()
-            }
         return EpochView(
             epoch=epoch,
             network=self.params.network_id,
@@ -1332,39 +1308,6 @@ class NodeService:
             matchable=record.matchable if record is not None else False,
             ended_at_height=record.ended_at_height if record is not None else None,
         )
-
-    def _with_provenance(self, address: str, member: RosterMember) -> RosterMember:
-        """Copy ``member`` with the node's off-chain provenance filled in."""
-        index = self.provenance_index()
-        account = self.chain.state.accounts.get(address)
-        endpoint = account.endpoint if account is not None else None
-        derived = index.lookup(address, endpoint)
-        return member.model_copy(
-            update={
-                "funder": member.funder or derived.funder,
-                "subnet": member.subnet or derived.subnet,
-                "asn": member.asn if member.asn is not None else derived.asn,
-            }
-        )
-
-    def provenance_index(
-        self, *, resolver: Callable[[str], Sequence[str]] | None = None
-    ) -> ProvenanceIndex:
-        """The off-chain provenance index, built from the adopted branch.
-
-        ``resolver`` enables endpoint name resolution (``--resolve-endpoints``);
-        without one, a registered endpoint that is a name contributes no subnet
-        or ASN rather than a guess.
-        """
-        if self.provenance is None or resolver is not None:
-            self.provenance = ProvenanceIndex(
-                self.params, resolver=resolver, blocks=self._main_blocks()
-            )
-        return self.provenance
-
-    def _main_blocks(self) -> list[Block]:
-        """The adopted branch's blocks, oldest first (for the provenance index)."""
-        return [stored.block for stored in self.chain.main_chain()]
 
     def beacon(self, epoch: int) -> Beacon:
         """Just the beacon for ``epoch`` (404 when the chain has none)."""
@@ -1998,14 +1941,8 @@ class NodeService:
                 reorg.orphaned_proofs,
                 tip_state=self.chain.state,
             )
-            if self.provenance is not None:
-                # Funding links from the dropped branch are not evidence on the
-                # branch that replaced it.
-                self.provenance.rebuild(self._main_blocks())
         else:
             self.mempool.reset(self.chain.state)
-            if self.provenance is not None:
-                self.provenance.observe(block)
         # ``reset`` keeps proofs that are still inside their claim window, and a
         # transaction can survive if the same sender has a later pending nonce.
         # Anything this block already included is settled, so drop it explicitly.

@@ -256,7 +256,6 @@ class AccountView(ProtocolModel):
     total: int = Field(ge=0)
     nonce: int = Field(ge=0)
     registered_until_epoch: int | None = Field(default=None, ge=0)
-    endpoint: str | None = None
     engine: str | None = None
     variant: str = "standard"
     assets: dict[str, int] = Field(default_factory=dict)

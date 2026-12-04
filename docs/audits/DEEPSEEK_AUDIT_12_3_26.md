@@ -1176,4 +1176,22 @@ is why the snapshot is now a cache: `restore_chain` logs an unusable snapshot an
 replays the blocks, and every block it replays is still checked against the
 `state_root` in its own header, so nothing is trusted that was not proved.
 
+## Appendix C — Remediation (0.58.0): the pairing table
+
+Also the project's, not the auditor's. This finding did not come from the pass
+above: it came out of asking what the registration `endpoint` was still buying,
+and the answer was a liveness bug wearing a diversity feature's clothes. It is
+recorded here because it is the same class as C-01 and H-02 — a check that was
+written, served, and never enforced against the thing that actually decides.
+
+| | |
+| --- | --- |
+| **Finding** | The relay paired from `/v1/epochs/{e}`, which the node enriched with an off-chain `funder`/`subnet`/`asn` projection, and `protocol/pairing.py: _violates` swapped seats on those labels. The chain's roster — the epoch record — carries only the cooldown window, so `verify_pairing` recomputed a *different* matchup and `apply_block` refused the proof: the round's games could not settle. The trigger was ordinary rather than adversarial. `funder` was always populated (the sender of the first non-faucet `transfer`), so any two miners funded from one wallet collided, and `data/asn_table.json` shipped the hosting ranges (AWS `3.0.0.0/8`, Azure `20.0.0.0/8`, GCP `34.64.0.0/10`), so any two miners behind one cloud collided. A cluster is a minority by construction, which is exactly the Sybil shape the rule was meant to defend, so the feature punished the case it was built for. A second divergence sat beside it: `protocol/verification.py` built its `RosterEntry` *with* provenance, so `sccp verify` blessed matchups the block layer refused — the permissive answer was the user-facing one. |
+| **Status** | Closed |
+| **What changed** | The `endpoint` field is gone: `register`, `register_witness` and `update_registration` refuse the key, `Account` and `WitnessRecord` no longer have the attribute, and it left `state_root`, `AccountView`, the CLI, the wallet builders, the deploy scripts and the web wallet with it. `sccp.node.provenance`, `data/asn_table.json`, `--resolve-endpoints`, the `/v1/epochs/{e}` enrichment, `RosterEntry.{funder,subnet,asn}` and `RosterMember`'s matching fields are deleted. `pair()` now reads the beacon's score and the cooldown window and nothing else, which is what makes the relay's roster, the verifier's roster and the block's roster one object. Genesis documents and their pinned hashes were regenerated, because an account leaf changed. |
+| **Why not keep the labels and drop the swaps** | Because serving them was the leak: `/v1/epochs/{e}` published a funding wallet and a host for every bonded identity, permanently enumerable, and nothing in the protocol could use them without emitting an unsettleable matchup. An indexer can still derive a funder from public `transfer` records and publish it; the protocol just does not ship the graph. |
+| **Verified by** | A reproduction that runs the real `pairing_score`: with one funding wallet shared by two of four seats, the blind order paired `047v023` and `045v031` while the funder-aware order paired `045v023` and `047v031`, and `verify_pairing` against the blind roster returned `False` for both steered matchups — i.e. `apply_block` would have refused both. |
+| **Test that pins it** | `test_pairing.py::test_a_round_pairs_strictly_by_score` (nothing but the score may reorder a round), `::test_a_cooldown_clash_is_accepted_when_no_swap_exists` (liveness still beats a nicety); `test_chain_tx.py::test_register_carries_no_network_location`, `::test_update_registration_cannot_set_an_endpoint`; `test_api.py::test_account_view_for_the_faucet` |
+| **Residual** | Pairing is unpredictable and verifiable, not diverse. A split operator meets itself whenever the beacon draws it there, and `opponent_cooldown` is the only rule that pushes back. `WHITEPAPER.md` 10.5 and `ECONOMICS.md` 5 no longer claim otherwise. |
+
 

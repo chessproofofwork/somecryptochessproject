@@ -7,10 +7,13 @@ JSON because they are internal ordering keys, never a signed payload:
 
 ``score(m) = SHA256("sccp/v1/pair" || network || beacon || u64(round) || address)``
 
-Hard constraints (distinct addresses, quota remaining) are never violated. Soft
-constraints (shared funder/subnet/ASN, recent opponents) are repaired by swapping
-the second seat with a later candidate; if no swap fixes the pair the violation
-is accepted, because keeping the epoch alive beats a diversity nicety.
+Hard constraints (distinct addresses, quota remaining) are never violated. The
+one soft constraint is the cooldown window, and it is repaired by swapping the
+second seat with a later candidate; if no swap fixes the pair the violation is
+accepted, because keeping the epoch alive beats a rematch nicety. Nothing here
+reads a fact the chain cannot derive: the cooldown comes from the epoch record's
+``recent_opponents``, so :func:`verify_pairing` recomputes the same list a relay
+produced.
 """
 
 from __future__ import annotations
@@ -34,13 +37,10 @@ COLOUR_TAG: Final = b"color"
 
 @dataclass(frozen=True, slots=True)
 class RosterEntry:
-    """A matchable miner and the soft-constraint metadata known about it."""
+    """A matchable miner and the cooldown metadata known about it."""
 
     address: str
     max_games: int = 1
-    funder: str | None = None
-    subnet: str | None = None
-    asn: int | None = None
     recent_opponents: tuple[str, ...] = ()
     variant: str = STANDARD_VARIANT
 
@@ -128,17 +128,10 @@ def _default_quotas(
 
 
 def _violates(a: RosterEntry, b: RosterEntry, opponent_cooldown: int) -> bool:
-    """Whether pairing ``a`` with ``b`` breaks a soft diversity constraint."""
-    if a.funder is not None and a.funder == b.funder:
-        return True
-    if a.subnet is not None and a.subnet == b.subnet:
-        return True
-    if a.asn is not None and a.asn == b.asn:
-        return True
-    recent = opponent_cooldown > 0 and (
-        b.address in a.recent_opponents or a.address in b.recent_opponents
-    )
-    return recent
+    """Whether pairing ``a`` with ``b`` breaks the cooldown window."""
+    if opponent_cooldown <= 0:
+        return False
+    return b.address in a.recent_opponents or a.address in b.recent_opponents
 
 
 def _matchup(

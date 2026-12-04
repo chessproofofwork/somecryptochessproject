@@ -771,7 +771,7 @@ TESTNET: Final = NetworkParams(
     max_block_bytes=1_048_576,
     max_pgn_bytes=262_144,
     max_tx_bytes=131_072,
-    genesis_hash="3de1b6580ab722cc9783151cdb3459fa81d287133c02b4df31cef729430ff458",
+    genesis_hash="4ab29cb0c563727ff6f31ae171a1295af802f8463d9e742432953a4e9aa6d5d4",
 )
 
 MAINNET: Final = NetworkParams(
@@ -811,7 +811,7 @@ MAINNET: Final = NetworkParams(
     max_block_bytes=1_048_576,
     max_pgn_bytes=262_144,
     max_tx_bytes=131_072,
-    genesis_hash="cb010ec141a1c88561072b39ea4415bdaf628962a734e4cfbd78bb8f6feda1c0",
+    genesis_hash="8c880ff49a67ec6a3dd6211ab93ff8a84913513a08f180ba32f8463e1857c78a",
 )
 
 DEVNET: Final = NetworkParams.model_validate(
@@ -841,7 +841,7 @@ DEVNET: Final = NetworkParams.model_validate(
         "drand_period_seconds": None,
         "drand_genesis_time": None,
         "genesis_timestamp": 1_700_000_000,
-        "genesis_hash": "736f246a98c280862a6855638b979d2be31c7598cf75a86be7e38caceaf19deb",
+        "genesis_hash": "93ee38785cfe7c206f9b78a998671bd7aa76e1c467f4e4e582ab48a3342e7be7",
     }
 )
 """In-process network for tests and CI: mock engines, zero seal difficulty."""

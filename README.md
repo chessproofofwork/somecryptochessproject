@@ -576,7 +576,7 @@ sccp --data-dir ./data wallet history --network testnet --key alice.key
 
 # Register the wallet as a miner and commit availability for the epoch ahead
 sccp --data-dir ./data miner register --network testnet \
-    --key alice.key --bond 10 --endpoint tcp://alice.example:8646
+    --key alice.key --bond 10
 sccp --data-dir ./data miner availability --network testnet \
     --key alice.key --max-games 3
 sccp --data-dir ./data miner reveal --network testnet \

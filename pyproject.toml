@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "sccp"
-version = "0.57.0"
+version = "0.58.0"
 description = "Some Crypto Chess Project: a cryptocurrency whose proof of work is winning chess games"
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -71,10 +71,9 @@ packages = ["src/sccp"]
 [tool.hatch.build.targets.wheel.force-include]
 "data/openings.json" = "sccp/chess/data/openings.json"
 "data/engines.json" = "sccp/chess/data/engines.json"
-# Discovery and roster provenance read these at startup; an installed node must
-# find them without a checkout (sccp.node.discovery / sccp.node.provenance).
+# Discovery reads these at startup; an installed node must find them without a
+# checkout (sccp.node.discovery).
 "data/seeds.json" = "sccp/node/data/seeds.json"
-"data/asn_table.json" = "sccp/node/data/asn_table.json"
 # The node's pinned genesis documents travel with the package so an installed
 # `sccp node run` works without a checkout (sccp.node.service finds them).
 "genesis/testnet.json" = "sccp/chain/data/genesis/testnet.json"

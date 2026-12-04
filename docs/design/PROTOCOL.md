@@ -376,37 +376,34 @@ score(m) = SHA256("sccp/v1/pair" || network || beacon || u64(round) || address)
 ```
 
 Candidates with a positive quota are sorted by `(score, address)`. Adjacent
-candidates are paired from the front; when a pair breaks a soft constraint the
+candidates are paired from the front; when a pair breaks the cooldown window the
 second seat is swapped with the first later candidate that satisfies it, and the
 violation is accepted if no swap exists. An odd miner sits the round out.
 
 - Hard constraints: distinct addresses, both in the roster, both with quota.
-- Soft constraints: shared funder, subnet or ASN, and a recent opponent when
-  `opponent_cooldown > 0`.
-- The recent-opponent hint comes from the chain: `State.open_epoch` writes each
-  member's `recent_opponents` as the opponents it played inside
-  `opponent_cooldown`, read from `MinerStats.last_opponent_epoch` (the same
-  counters the block rule of section 12.2 reads). `NetworkParams.
-  roster_recency_height` names the first boundary that fills it; `None`, what
-  every chain launched by this tree carries, means every epoch.
-- Funder, subnet and ASN are not consensus state, and they are not to become any.
-  A node derives them off chain (`node/provenance.py`) and `/v1/epochs/{e}`
-  serves them beside the roster as a projection. `funder` is the sender of the
-  first inbound `transfer` that is not the network's faucet; `subnet` the IPv4
-  `/24` or IPv6 `/64` of a registered endpoint, resolved only behind
-  `--resolve-endpoints` (off by default); `asn` the entry in the bundled
-  `data/asn_table.json`. Three reasons keep them out of the rules: honest nodes
-  differ (DNS answers, registered endpoints, table versions), so a consensus rule
-  that read them would fork; the label is spoofable for the price of one extra
-  funding key, so permanence would buy nothing; and the table is maintained
-  software rather than a protocol constant. `roster_root` commits only
-  `{public_key, max_games, variant}` (section 11), which is what lets a node
-  enrich the roster copy it serves without moving a root.
+- Soft constraint: a recent opponent, when `opponent_cooldown > 0`. It is the
+  only one, and it is chain state: `State.open_epoch` writes each member's
+  `recent_opponents` as the opponents it played inside `opponent_cooldown`, read
+  from `MinerStats.last_opponent_epoch` (the same counters the block rule of
+  section 12.2 reads). `NetworkParams.roster_recency_height` names the first
+  boundary that fills it; `None`, what every chain launched by this tree
+  carries, means every epoch.
+- Nothing else may move a pair. The roster is the epoch record's: `public_key`,
+  `max_games`, `variant` and `recent_opponents`. `roster_root` commits the first
+  three (section 11) and the record itself, which is consensus state, carries the
+  cooldown window. A relay has no second source to consult: the pairing is the
+  beacon's, and every node that reads the epoch record derives the same list.
+  Earlier revisions let a node project a funder, a subnet and an ASN off chain
+  and let those steer a pair; a fact the chain could not derive meant a matchup
+  `verify_pairing` refused, so the game could not settle, and two honest miners
+  behind one host or one funding wallet were enough to trigger it. The
+  clustering information itself is still available -- an indexer can derive who
+  paid for an identity and publish it (section 14.1) -- but it is reported, not
+  acted on, and no part of the protocol reads it.
 - Verification recomputes the pairing from the roster it is handed and requires
-  the proof's matchup to be the one that comes out, so every soft constraint
-  that can change the result has to travel with the roster. A relay that applies
-  one the verifier cannot see -- a funder, say -- produces a matchup the chain
-  refuses.
+  the proof's matchup to be the one that comes out, so every constraint that can
+  change the result has to travel with the roster. `recent_opponents` does, in
+  the epoch record; nothing else does.
 - Quota defaults to `max(0, min(max_games, rounds_per_epoch) - round)`: one game
   per miner per round, so a booked quota of `g` allows `g` rounds. Explicit
   quotas override the default.
@@ -874,15 +871,14 @@ whole set of claims that can be decided from the record alone.
 
 **What the layer cost.** As shipped it had votes that were attested, never
 verified (a panel member's engine was trusted, so a majority could invalidate
-any proof); a panel filtered only on "bonded and not a party", with the roster's
-`funder`/`subnet`/`asn` fields never populated, so every pairing-diversity rule
-was inert; a challenger bond that was refunded on success, making a smear
-campaign cheap; no liveness rule, so one unavailable adjudicator left a
-challenge open and the challenger's bond locked indefinitely; and two different
-trigger policies in one tree (the node's sampler challenged a `fail` verdict,
-the testnet script challenged a summary mismatch). None of those is a bug a
-better implementation would remove: they follow from asking a chain to judge
-chess.
+any proof); a panel filtered only on "bonded and not a party", with no
+pairing-diversity rule behind it, so every diversity claim was inert; a
+challenger bond that was refunded on success, making a smear campaign cheap; no
+liveness rule, so one unavailable adjudicator left a challenge open and the
+challenger's bond locked indefinitely; and two different trigger policies in one
+tree (the node's sampler challenged a `fail` verdict, the testnet script
+challenged a summary mismatch). None of those is a bug a better implementation
+would remove: they follow from asking a chain to judge chess.
 
 **Where a quality signal belongs.** In an off-chain indexer that reads the PGNs
 the chain already stores, re-runs whatever engine it likes and publishes a label
@@ -891,8 +887,8 @@ invalidating a block; it needs no bond, and no miner's money is at stake. If a
 quality dispute ever had to become consensus, the minimum shape would be: a
 fraud-only trigger on a decidable claim; the verdict re-derived on chain from
 submitted counters rather than attested; a bounty paid out of the slashed bond;
-a hard voting deadline with a liveness fallback; funder/subnet diversity read
-from populated roster fields; one open case per challenger; and a tolerant
+a hard voting deadline with a liveness fallback; pairing diversity read from
+populated roster fields; one open case per challenger; and a tolerant
 summary comparison. That is a different project, and this one does not need it.
 
 ## 10. Transactions
@@ -980,10 +976,10 @@ the one scheme, not a second way to spend.
 | Type | Payload keys | Effect |
 | --- | --- | --- |
 | `transfer` | `to`, `amount`, `public_key`\* | moves `amount` from `from` to `to`; `to != from`, `amount >= 1` |
-| `register` | `public_key`, `endpoint`, `engine`, `bond`, `variant`? | locks `bond >= min_bond`, stores key/endpoint/engine and the chosen variant (`standard` when omitted), sets `registered_until_epoch = epoch + registration_epochs`; refused while banned, and a miner already registered for a different variant must unregister first |
+| `register` | `public_key`, `engine`, `bond`, `variant`? | locks `bond >= min_bond`, stores key/engine and the chosen variant (`standard` when omitted), sets `registered_until_epoch = epoch + registration_epochs`; refused while banned, and a miner already registered for a different variant must unregister first |
 | `register_token` | `ticket`, `display_name`, `symbol`, `ruleset`, `start_fen`?, `openings`?, `subsidy`, `initial_supply`?, `decimals`?, `halving_interval`?, `max_supply`?, `min_plies`?, `opening_book`?, `time_control_initial_ms`?, `time_control_increment_ms`?, `time_control_delay_ms`?, `time_control_first_moves`?, `time_control_periods`?, `public_key`* | adds an immutable variant token; `ticket` must be 16 lowercase hex characters (or a four-digit short form) and unused, and is the token's unique registration serial, deriving the internal `variant = "token-<ticket>"`; `display_name` is the user-chosen name and `symbol` is the printable ticker, both are display metadata and need not be unique; `ruleset` must name a shipped ruleset, `subsidy >= 1`, and the derived `H("sccp/v1/asset", {kind: "registered-token", ticket, decimals, ruleset})` must be unused; an optional `start_fen` pins a legal canonical start position for every game and overrides a beacon-selected ruleset start such as Chess960; `openings` are canonicalised to SAN for that ruleset from `start_fen` (1–40 plies per line); an omitted `opening_book` is `token-<ticket>` when the token declares openings, `none` when it pins a start without lines, and otherwise the network's `book_version`; credits `initial_supply` base units to the sender and counts them as minted; `max_supply` is whole coins and is set together with `halving_interval`; clock values are whole seconds expressed in milliseconds and use an increment or a delay, not both, with `time_control_periods` giving FIDE-style later periods. Legacy name-based payloads (`variant` with `symbol` and `display_name`) remain accepted for pre-ticket chains. |
-| `register_witness` | `public_key`, `endpoint`, `bond` | locks `bond >= clock_witness_bond` and registers a clock witness for `registration_epochs` |
-| `update_registration` | `endpoint`, `engine`, `extend_epochs`, `bond`, `public_key`\* | must change at least one of those; optionally tops up the bond |
+| `register_witness` | `public_key`, `bond` | locks `bond >= clock_witness_bond` and registers a clock witness for `registration_epochs` |
+| `update_registration` | `engine`, `extend_epochs`, `bond`, `public_key`\* | must change at least one of those; optionally tops up the bond |
 | `unregister` | `public_key`\* | clears registration and starts `unbond_delay` at `height + unbond_delay` |
 | `withdraw_bond` | `public_key`\* | only after the unbonding height, and only the unlocked bond, moves back to spendable |
 | `availability` | `epoch`, `max_games`, `commitment`, `public_key`\* | commits for `epoch = current + availability_lead`; `1 <= max_games <= rounds_per_epoch`; the committer must be registered through `epoch`, hold `min_bond`, and may not change a commitment |
@@ -1035,16 +1031,16 @@ inside the curve and stays in the input reserve, so it belongs to the pool's
 liquidity providers rather than to the miner. Every DEX transaction still pays
 its ordinary fee in native ZQWX.
 
-`endpoint` -- the registration field every miner and clock witness must supply --
-is stored and never trusted. The only check is shape: a non-empty, printable
-string of at most 256 characters. No consensus rule reads the value, the chain
-never dials it, and the single consumer is the node's off-chain provenance
-projection of section 7. It stays in the account leaf (`state_root`) so
-"where this bonded identity can be reached" has a timestamped home no relay
-owns, and because dropping a leaf field would change every state root;
-`update_registration` rewrites it for the price of one transaction. WHITEPAPER
-sections 13.3 and 16.6 state the consequences: it is a claim an operator may
-point at a front proxy or a placeholder, and it is enumerable by anyone.
+There is no `endpoint` field. A registration used to carry a "where this miner
+can be reached" string, stored in the account leaf and required by shape alone:
+no consensus rule read it, the chain never dialed it, and its only consumer was
+the off-chain provenance projection that let a relay steer a pairing the verifier
+could not reproduce (section 7). It bought a permanent, enumerable, world-readable
+claim that cost a miner its privacy and the network its liveness, so it is gone:
+`register`, `register_witness` and `update_registration` no longer accept the key,
+and an account leaf no longer has a place to keep one. Where a miner is reachable
+is the relay's business (`RelayConfig`, section 8) and the operator's, not the
+ledger's.
 
 ### 10.3 Coinbase
 
@@ -1348,7 +1344,7 @@ nothing in it reads a clock, a random source or the network. It holds one
 | `nonce` | next valid transaction nonce |
 | `public_key` | the spend key, once known (10.1) |
 | `variant` | the miner's registered chess variant (`standard` is native) |
-| `registered_until_epoch`, `endpoint`, `engine`, `unbonding_height`, `banned_until` | registration and bond lifecycle |
+| `registered_until_epoch`, `engine`, `unbonding_height`, `banned_until` | registration and bond lifecycle |
 
 alongside the proof and match registries (`game_hash -> proof_id`, match id ->
 epoch/round/seats), per-miner stats (wins, games, last opponent epoch, which is
@@ -1778,7 +1774,7 @@ an orphan block on `POST /v1/blocks` → 202.
 | GET | `/v1/headers` | `HeaderPage`: a contiguous run of headers lowest height first (`?from_height=`, default 0; `?limit=`, default 500, max 1000) with `tip_height`, for a light client that verifies the chain itself (section 14.7). A `from_height` past the tip is an empty page, not a 404 |
 | GET | `/v1/state/proof/{key}` | `StateProofView`: one ledger leaf at the tip's `state_root` with the sibling path that commits it, or the path that proves it absent -- an absent key is a proof, not a 404 |
 | GET | `/v1/body/proof/{txid}` | `BodyProofView`: where a transaction id or proof id sits in its block body, with the path up to the header's `merkle_root` (404 when no block or mempool entry carries it). The node scans ids as it goes and hashes one body per request -- the block that matched -- so a miss costs a scan, not a merkle root per block |
-| GET | `/v1/accounts/{address}` | `AccountView`: network, native and per-asset balances, immature queues, bonded, nonce, registration variant, endpoint, engine, key, ban height |
+| GET | `/v1/accounts/{address}` | `AccountView`: network, native and per-asset balances, immature queues, bonded, nonce, registration variant, engine, key, ban height |
 | GET | `/v1/faucet` | the faucet's public policy: network, the published faucet address, the grant amount and maximum, the per-address cooldown and the per-client grant window (404 when the network has no faucet) |
 | POST | `/v1/faucet` | `FaucetRequest {address, amount?}` → `FaucetView {network, address, amount, txid}`: the node spends from the published faucet key and admits the transfer; 429 when the address or client is over a limit |
 | GET | `/v1/pools` | `PoolList`: every DEX pool with reserves, total shares, fee, and each LP address's shares |

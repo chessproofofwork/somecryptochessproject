@@ -325,7 +325,6 @@ def test_register_builder_handles_variants_and_an_unfunded_sender(
 
     tx = wallet.build_register(
         alice.keypair,
-        endpoint="tcp://alice.test",
         engine="stockfish",
         variant=C960_VARIANT,
     )
@@ -333,14 +332,13 @@ def test_register_builder_handles_variants_and_an_unfunded_sender(
     with pytest.raises(WalletServiceError, match="unknown variant"):
         wallet.build_register(
             alice.keypair,
-            endpoint="tcp://alice.test",
             engine="stockfish",
             variant="bogus",
         )
 
     stranger = hybrid_keypair_from_seed(bytes([9]) * 32)
     with pytest.raises(WalletServiceError, match="cannot cover"):
-        wallet.build_register(stranger, endpoint="tcp://a", engine="stockfish")
+        wallet.build_register(stranger, engine="stockfish")
 
 
 def test_transfer_builder_carries_a_variant_asset(

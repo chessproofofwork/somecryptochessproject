@@ -135,14 +135,15 @@ it, and only the first is consensus:
 
 1. **The quota.** Five games per epoch per identity is the hard ceiling. No
    amount of capital buys more games from one identity; it buys more identities.
-2. **Pairing diversity.** `protocol/pairing.py` prefers pairs that differ in
-   funder, subnet and ASN (and, on mainnet, were not recent opponents). A pair
-   that wants to play itself must be paired with itself, which the heuristic
-   makes less likely when other miners are available. The node derives
-   `funder`, `subnet` and `asn` for the roster it serves (`node/provenance.py`),
-   so this heuristic has data instead of empty strings; the values stay off chain
-   by design (`WHITEPAPER.md` section 10.5), it is still a preference, not a rule,
-   and an attacker with enough identities in enough places defeats it.
+2. **The beacon decides the opponent.** `protocol/pairing.py` sorts the round's
+   candidates by a score over the beacon and pairs neighbours, with one exception:
+   a pair that played inside `opponent_cooldown` is separated when another
+   candidate is available, and that window travels in the epoch record so a
+   verifier recomputes the same list. A pair that wants to play itself can only
+   be drawn against itself. An earlier revision also separated pairs on a node's
+   off-chain funder, subnet and ASN projection; that was removed because the chain
+   could not reproduce the resulting matchup, so the games did not settle
+   (`WHITEPAPER.md` sections 10.5 and 13.3).
 3. **Detection and slashing.** There is no consensus rule that proves
    self-play; only timeout and stall evidence is slashable (10% of the loser's
    bond on a proven stall). A self-play pair that plays legal chess is
@@ -200,9 +201,9 @@ The testnet faucet grants 100 ZQWX per address with an in-memory cooldown. It is
 unauthenticated and resets with the node, which is acceptable only because the
 network is valueless. A public faucet needs persistent quotas, a proof-of-work or
 attestation gate, and a budget, none of which is built; the plan lists it as a
-testnet-only edge. The faucet is excluded from funder derivation
-(`node/provenance.py`), because otherwise every testnet account would share one
-"funder" and the diversity heuristic would be meaningless.
+testnet-only edge. The faucet grants are a visible funding link on a testnet,
+where every account shares one benefactor, so a funder indexer should exclude them
+or the whole roster looks like one operator.
 
 Mainnet has no faucet. Its 6-bps, three-tranche genesis allocation and the
 intended bootstrap-roster program, template-key handoff, final-custodian
@@ -221,10 +222,10 @@ must spend before its first win.
 3. **Bond opportunity cost.** The analysis treats the bond as locked capital with
    no return; a market price for ZQWX would change that, and the point of the
    bond is that it is expensive to hold idle.
-4. **Pairing outcome data.** How often the diversity heuristic actually separates
-   same-funder identities is measurable from the node's roster projection
-   (`funder`/`subnet`/`asn` are served on `/v1/epochs/{e}`) and has not been
-   measured yet.
+4. **Self-play data.** How often the beacon draws two identities one operator
+   funds is measurable off chain from `transfer` transactions and a published
+   roster, and has not been measured yet. The chain stores no such label, by
+   design (`WHITEPAPER.md` section 10.5).
 5. **Fee revenue.** Fees are negligible today. If they become material, they add
    a second income stream this document does not model.
 6. **The cap.** 21M is a statement about scarcity, not a measured optimum; the
