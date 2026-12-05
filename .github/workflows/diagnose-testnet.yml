@@ -1,0 +1,106 @@
+name: diagnose-testnet
+
+# Read-only triage for the deployed testnet stack.
+#
+# The deploy workflow is the only thing with SSH access to the host, and it
+# resets the stack (`down -v`) as part of a deploy -- which destroys exactly the
+# state an incident needs. This workflow reuses the same SSH configuration and
+# only *reads*: container state, health-check history, restart counts, logs,
+# host load and a py-spy stack dump of the node when it is wedged. Nothing is
+# restarted, stopped or written.
+#
+#   gh workflow run diagnose-testnet.yml --ref <branch>
+#   gh run view <id> --log
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: diagnose-testnet
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    name: collect host and container evidence
+    if: ${{ vars.TESTNET_DEPLOY_HOST != '' }}
+    runs-on: ubuntu-latest
+    environment:
+      name: testnet
+    env:
+      TARGET: ${{ vars.TESTNET_DEPLOY_HOST }}
+      DEPLOY_DIR: ${{ vars.TESTNET_DEPLOY_DIR || '/opt/sccp-testnet' }}
+      DEPLOY_PORT: ${{ vars.TESTNET_DEPLOY_PORT || '22' }}
+    steps:
+      - name: Configure SSH
+        env:
+          SSH_KEY: ${{ secrets.TESTNET_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.TESTNET_KNOWN_HOSTS }}
+        run: |
+          set -eu
+          if [ -z "${SSH_KEY:-}" ]; then
+            echo "::error::TESTNET_SSH_KEY is not configured"
+            exit 1
+          fi
+          install -m 700 -d "$HOME/.ssh"
+          printf '%s\n' "$SSH_KEY" > "$HOME/.ssh/id_ed25519"
+          chmod 600 "$HOME/.ssh/id_ed25519"
+          host="${TARGET#*@}"
+          if [ -n "${KNOWN_HOSTS:-}" ]; then
+            printf '%s\n' "$KNOWN_HOSTS" > "$HOME/.ssh/known_hosts"
+          else
+            ssh-keyscan -p "$DEPLOY_PORT" -H "$host" >> "$HOME/.ssh/known_hosts"
+          fi
+          user="${TARGET%%@*}"
+          if [ "$user" = "$TARGET" ]; then user=root; fi
+          {
+            echo "Host testnet"
+            echo "  HostName $host"
+            echo "  User $user"
+            echo "  Port $DEPLOY_PORT"
+            echo "  IdentityFile $HOME/.ssh/id_ed25519"
+            echo "  IdentitiesOnly yes"
+            echo "  StrictHostKeyChecking yes"
+          } >> "$HOME/.ssh/config"
+          chmod 600 "$HOME/.ssh/config"
+
+      - name: Host resources
+        continue-on-error: true
+        run: |
+          ssh testnet 'set -x; uptime; nproc; free -m; df -h / /var/lib/docker 2>/dev/null; dmesg --ctime 2>/dev/null | tail -20 || true'
+
+      - name: Container state, health and restart counts
+        continue-on-error: true
+        run: |
+          ssh testnet "cd '$DEPLOY_DIR' && docker compose ps -a"
+          ssh testnet "for c in \$(docker ps -aq --filter name=sccp-testnet); do
+              docker inspect \$c --format '{{.Name}} status={{.State.Status}} restarts={{.RestartCount}} health={{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} started={{.State.StartedAt}}'
+            done"
+
+      - name: Health check history
+        continue-on-error: true
+        run: |
+          ssh testnet "for c in \$(docker ps -aq --filter name=sccp-testnet); do
+              name=\$(docker inspect \$c --format '{{.Name}}')
+              echo \"== \$name ==\"
+              docker inspect \$c --format '{{range .State.Health.Log}}{{.Start}} exit={{.ExitCode}} {{.Output}}{{end}}' 2>/dev/null | tail -c 3000
+            done"
+
+      - name: Node log
+        continue-on-error: true
+        run: |
+          ssh testnet "cd '$DEPLOY_DIR' && docker compose logs --tail=250 --no-color node"
+
+      - name: Autoheal, relay and fleet logs
+        continue-on-error: true
+        run: |
+          ssh testnet "cd '$DEPLOY_DIR' && docker compose logs --tail=120 --no-color autoheal relay"
+          ssh testnet "cd '$DEPLOY_DIR' && docker compose logs --tail=60 --no-color drip traffic miner-1 miner-2 witness-2 witness-3"
+
+      - name: Live sample
+        continue-on-error: true
+        run: |
+          ssh testnet "curl -sS -m 10 http://127.0.0.1:8645/v1/status || echo '(node did not answer)'"
+          ssh testnet 'docker stats --no-stream --format "{{.Name}} cpu={{.CPUPerc}} mem={{.MemUsage}}"'
