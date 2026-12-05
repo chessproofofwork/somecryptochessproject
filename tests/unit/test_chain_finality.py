@@ -8,9 +8,15 @@ import pytest
 
 from sccp.chain.block import block_hash, checkpoint_hash
 from sccp.chain.chain import Chain
-from sccp.chain.finality import sign_attestation, threshold_reached
+from sccp.chain.finality import (
+    FinalityCheckpoint,
+    eligible_weights,
+    sign_attestation,
+    threshold_reached,
+    verify_attestations,
+)
 from sccp.chain.mempool import Mempool
-from sccp.chain.state import epoch_end_height
+from sccp.chain.state import epoch_end_height, epoch_of
 from sccp.chain.tx import apply_transaction, sign_transaction, validate_transaction
 from sccp.errors import FinalityError
 from sccp.miner.block_builder import BlockBuilder
@@ -312,6 +318,100 @@ def test_finality_equivocation_burns_the_whole_registration_bond(
         check_state = state.copy()
         check_state.ensure(live_chain.faucet_address).nonce = tx.nonce
         validate_transaction(redundant, chain.params, check_state, height=4)
+
+
+def test_a_seat_slashed_at_the_checkpoint_cannot_attest_it(
+    live_chain: Any, protocol_accounts: Any
+) -> None:
+    """A roster snapshot can outlive eligibility: the vote is refused, not fatal.
+
+    The epoch record is built from the parent state before a boundary block's
+    body runs (``block.py`` opens the epoch, then applies the transactions), so a
+    ``slash_equivocation`` inside that block bans a seat the checkpoint's roster
+    still names. The seat can still sign a perfectly valid checkpoint payload,
+    which is why roster membership alone is not enough -- the weight table is
+    recomputed against the checkpoint's own state. Indexing that table without a
+    guard raised ``KeyError``, so one genuine signature from a slashed seat took
+    down the connection instead of being refused.
+    """
+    chain = live_chain.chain
+    params = chain.params
+    bob = protocol_accounts["bob"]
+    loaded = chain.block_at_height(3)
+    assert loaded is not None
+    assert epoch_end_height(3, params) == 3
+    height = loaded.height
+    epoch = epoch_of(height, params)
+    block_hash_hex = checkpoint_hash(loaded.header)
+    attestations = {
+        name: sign_attestation(
+            protocol_accounts[name].keypair,
+            network=params.network_id,
+            height=height,
+            block_hash=block_hash_hex,
+            signer=protocol_accounts[name].address,
+        )
+        for name in ("alice", "bob")
+    }
+
+    # The checkpoint's own state, as a boundary block leaves it when its body
+    # bans a seat the opening snapshot had just named: ``block.py`` opens the
+    # epoch first and applies the transactions afterwards.
+    state = chain.state_of(loaded).copy()
+    slash = sign_transaction(
+        live_chain.faucet,
+        Transaction(
+            network=params.network_id,
+            type=TxType.SLASH_EQUIVOCATION,
+            sender=live_chain.faucet_address,
+            nonce=state.account(live_chain.faucet_address).nonce,
+            fee=params.min_fee,
+            payload={
+                "first": attestations["bob"].model_dump(mode="json"),
+                "second": sign_attestation(
+                    bob.keypair,
+                    network=params.network_id,
+                    height=height,
+                    block_hash="ab" * 32,
+                    signer=bob.address,
+                ).model_dump(mode="json"),
+                "public_key": live_chain.faucet.public_key_hex,
+            },
+        ),
+    )
+    validate_transaction(slash, params, state, height=height)
+    apply_transaction(state, slash, height=height)
+
+    # Bob is still on the roster the checkpoint carries, and carries no weight.
+    assert bob.address in state.epochs[epoch].roster
+    assert bob.address not in eligible_weights(state, height)
+
+    checkpoint = FinalityCheckpoint(height=height, block_hash=block_hash_hex, state=state)
+    with pytest.raises(FinalityError, match="carries no weight there"):
+        verify_attestations(
+            checkpoint,
+            FinalitySet(
+                height=height,
+                block_hash=block_hash_hex,
+                attestations=(attestations["alice"], attestations["bob"]),
+            ),
+            network=params.network_id,
+            block_height=height + 1,
+        )
+
+    # Alice is the whole of the remaining weight, so the checkpoint still closes.
+    result = verify_attestations(
+        checkpoint,
+        FinalitySet(
+            height=height,
+            block_hash=block_hash_hex,
+            attestations=(attestations["alice"],),
+        ),
+        network=params.network_id,
+        block_height=height + 1,
+    )
+    assert result.threshold_met
+    assert result.total_weight == 1
 
 
 def test_finality_state_survives_a_snapshot_round_trip(

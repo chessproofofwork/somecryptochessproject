@@ -161,8 +161,9 @@ def verify_attestations(
     """Verify every attestation against the checkpoint's eligible roster.
 
     Raises :class:`~sccp.errors.FinalityError` for a wrong network, non-boundary
-    checkpoint, a signer outside the eligible roster, a duplicate signer, or a
-    bad signature. A valid set with less than 2/3 of the weight returns
+    checkpoint, a signer outside the eligible roster, a signer the roster still
+    names but the checkpoint no longer weights, a duplicate signer, or a bad
+    signature. A valid set with less than 2/3 of the weight returns
     ``threshold_met=False`` and is still a legal block.
     """
     params = checkpoint.state.params
@@ -192,6 +193,16 @@ def verify_attestations(
         member = roster.get(attestation.signer)
         if member is None:
             raise FinalityError(f"{attestation.signer} is not on the checkpoint roster")
+        if attestation.signer not in weights:
+            # The roster is snapshotted when the epoch opens, but eligibility is
+            # re-checked against the checkpoint's own state. A seat slashed
+            # inside that epoch (``block.py`` opens the epoch before it applies
+            # the body) is still on the roster and still signs a valid payload,
+            # so without this guard the weight lookup below raised ``KeyError``
+            # and took the block connection with it.
+            raise FinalityError(
+                f"{attestation.signer} is on the checkpoint roster but carries no weight there"
+            )
         try:
             valid = hybrid_verify_domain(
                 bytes.fromhex(member.public_key),
