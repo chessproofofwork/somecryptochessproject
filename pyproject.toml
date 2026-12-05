@@ -31,7 +31,7 @@ dependencies = [
   # a derived view, never consensus state, but the arithmetic is still pinned:
   # an upgrade can move displayed numbers, so it should be a deliberate change.
   "glicko2>=2.1,<3",
-  "cryptography>=50,<51",
+  "cryptography>=50,<52",
   "bech32>=1.2,<2",
   "mnemonic>=0.21,<1",
   "pydantic>=2.14,<3",
