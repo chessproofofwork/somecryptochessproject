@@ -133,7 +133,7 @@ out of scope. "Shipped" does not mean audited or mainnet-proven.
 | 1 | Same rules, not same hardware | **Shipped** | Beacon-derived pairing, colour and opening ([pairing.py](src/sccp/protocol/pairing.py)); engine identity, search limit and hardware are not observed |
 | 1 | Wins are the only paid claim | **Shipped** | `build_win_proof` requires a decisive PGN ([transcript.py](src/sccp/protocol/transcript.py)); only proofs enter a block ([block.py](src/sccp/chain/block.py)); [test_pgn_valid.py](tests/unit/test_pgn_valid.py) |
 | 1 | Permissionless relay admission | **Shipped** | `matchmaker run --roster-source chain --node URL` bootstraps from `/v1/epochs/{e}` and follows later epochs ([epoch_follower.py](src/sccp/miner/epoch_follower.py), [test_epoch_follower.py](tests/unit/test_epoch_follower.py)); a static `relay.json` remains a curated fallback |
-| 1 | Sybil or collusion resistance is cryptographic | **Not planned** | Self-play remains possible; registration bonds and pairing diversity raise its cost ([BONDS.md §1-2](docs/design/BONDS.md), [README.md §3.3](README.md#33-self-play-sybils-and-collusion)), and no quality or collusion proof exists |
+| 1 | Sybil or collusion resistance is cryptographic | **Not planned** | Self-play remains possible; registration bonds and the beacon-chosen pairing raise its cost ([BONDS.md §1-2](docs/design/BONDS.md), [README.md §3.3](README.md#33-self-play-sybils-and-collusion)), and no quality or collusion proof exists |
 | 2 | Decisive games are archived | **Shipped** | Proof-bearing blocks retain PGNs and the exporter reads them ([block.py](src/sccp/chain/block.py), [test_export_block_games.py](tests/unit/test_export_block_games.py)) |
 | 2 | Draws are archived or attested | **Not planned** | Draws never become proofs (`require_win=True`, [transcript.py](src/sccp/protocol/transcript.py)); no draw attestation is planned |
 | 2 | Game quality is a consensus property | **Not planned** | Move quality is not checked ([PROTOCOL.md §9.2](docs/design/PROTOCOL.md#92-why-quality-is-not-arbitrated-on-chain)); "well played" is an off-chain judgement |
@@ -257,11 +257,11 @@ it uses layered economic and structural defences:
    value of a claim. A proven stall or contradictory clock receipts are
    slashable (`docs/design/BONDS.md` §1-2); there is no quality or collusion
    fraud proof.
-2. **Pairing constraints.** The beacon picks the pairing, and the algorithm
-   separates two identities that share a `/24` prefix (or `/64`), an ASN or a
-   funding account, and it rejects a rematch inside a window. Only the rematch
-   window is consensus: the other three are a node-derived projection the relay
-   applies, deliberately kept off the chain ([WHITEPAPER §10.5](docs/design/WHITEPAPER.md#105-collusion-signals-why-funder-subnet-and-asn-stay-off-the-chain)).
+2. **Pairing.** The beacon picks the pairing and nothing else moves it. Two
+   identities that share a `/24` prefix, an ASN or a funding account meet
+   whenever the draw says so, and a rematch is played like any other game.
+   Those clustering signals are reportable off chain but never steer a pair
+   ([WHITEPAPER §10.5](docs/design/WHITEPAPER.md#105-collusion-signals-why-funder-subnet-and-asn-stay-off-the-chain)).
 3. **Co-signatures.** The loser must sign the finished transcript to complete a
    proof. Refusing leaves the game without a valid proof; there is no separate
    match bond, and a liveness failure is not slashed.
@@ -378,7 +378,7 @@ Anvil (chain id `31337`), testnet to Sepolia (`11155111`) and mainnet to Ethereu
 
 ## 5. Repository layout
 
-Every module below ships in the 0.62.0 tree. Comments name the module's main
+Every module below ships in the 0.63.0 tree. Comments name the module's main
 responsibility rather than a construction phase.
 
 ```text
@@ -703,18 +703,18 @@ The first run bootstraps `--chain-dir` (default
 `./data-play`); later runs **resume that chain** at its next epoch, and
 `--games N` plays several games in one sitting. `--fresh` is the explicit reset.
 The chain has three funded opponent miners, so the demo keeps the shape of a
-mainnet roster; test networks disable the `opponent_cooldown`, so consecutive
-proofs are never blocked on a rematch. `--color auto` takes whichever seat the
-pairing deals you. When the game ends the script co-signs the result with the
-engine, turns the relay transcript into a `WinProof` and mines it with the
-production block builder; the final report prints the block height, proof id and
-the `node run` command that serves the chain. The mined block also carries the
-availability and reveal transactions that make the *next* game's epoch
-matchable. A draw, a time forfeit (the claim-transaction path is not wired into
-this demo), a game under the network's 20-ply minimum, or a result the engine will not
-co-sign produces no block, and the report says why. Opponent strength is
-irrelevant to that rule: a loss to a strong engine still mines the winner's
-proof, while a draw or a flag has no ordinary co-signed winner.
+mainnet roster; because the beacon alone pairs, two consecutive proofs may seat
+the same opponent. `--color auto` takes whichever seat the pairing deals you.
+When the game ends the script co-signs the result with the engine, turns the
+relay transcript into a `WinProof` and mines it with the production block
+builder; the final report prints the block height, proof id and the `node run`
+command that serves the chain. The mined block also carries the availability
+and reveal transactions that make the *next* game's epoch matchable. A draw, a
+time forfeit (the claim-transaction path is not wired into this demo), a game
+under the network's 20-ply minimum, or a result the engine will not co-sign
+produces no block, and the report says why. Opponent strength is irrelevant to
+that rule: a loss to a strong engine still mines the winner's proof, while a
+draw or a flag has no ordinary co-signed winner.
 
 `--json` works on every command (`sccp --json chain info`, `sccp --json devnet
 up`, ...) and prints one machine-readable document; `miner run --iterations N`
@@ -737,9 +737,9 @@ The work that remains is operational and economic rather than foundational:
 - add metrics and alerting;
 - mix drand into production beacons (the pinned verifier and the offline check
   ship; `epoch_beacon` and the miner do not request a signature yet);
-- measure whether the node's off-chain provenance projection
-  (`funder`/`subnet`/`asn`) actually separates same-funder identities before a
-  relay leans on it;
+- work out how a small roster stays live when the beacon alone pairs: with no
+  anti-rematch window, measure how often a mainnet-sized roster leaves a seat
+  unmatched and how binding the quota really is;
 - harden storage, peer networking, faucet limits and miner/relay resilience;
 - complete the audit, economic review and mainnet go/no-go decision.
 
@@ -760,8 +760,9 @@ The prioritized list, acceptance criteria and improvement areas are in
   by losing, and no bond or panel is asked to judge intent.
 - **Sybil resistance is economic.** Bonds and the beacon-chosen pairing raise the
   cost of self-play; they do not make it impossible. The funder/subnet/ASN
-  separation hints are a node projection the relay applies and are deliberately
-  never chain state ([WHITEPAPER §10.5](docs/design/WHITEPAPER.md#105-collusion-signals-why-funder-subnet-and-asn-stay-off-the-chain)).
+  clustering signals are reportable off chain and are deliberately never chain
+  state, and nothing in consensus steers a pair away from a rematch
+  ([WHITEPAPER §10.5](docs/design/WHITEPAPER.md#105-collusion-signals-why-funder-subnet-and-asn-stay-off-the-chain)).
 - **Finality is a bond-weighted checkpoint, not a signature by one operator.**
   An epoch-boundary block becomes final once roster seats holding 2/3 of the
   eligible bonded weight attest to it; the chain refuses a conflicting heavier

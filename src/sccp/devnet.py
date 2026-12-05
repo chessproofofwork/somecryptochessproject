@@ -405,7 +405,6 @@ def _relay_for_epoch(
             address=address,
             max_games=member.max_games,
             variant=member.variant,
-            recent_opponents=member.recent_opponents,
         )
         for address, member in record.roster.items()
     }

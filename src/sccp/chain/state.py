@@ -635,11 +635,10 @@ class MatchRecord:
 
 @dataclass(slots=True)
 class MinerStats:
-    """Per-miner counters the epoch roster's cooldown hint is derived from."""
+    """Per-miner win and game counters."""
 
     wins: int = 0
     games: int = 0
-    last_opponent_epoch: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass(slots=True)
@@ -1484,50 +1483,12 @@ class State:
 
     # -- epochs -------------------------------------------------------------
 
-    def recent_opponents(self, address: str, epoch: int) -> tuple[str, ...]:
-        """The opponents ``address`` played inside the cooldown window before ``epoch``.
-
-        This is the hint :func:`sccp.protocol.pairing.pair` reads: a game in epoch
-        ``e`` inside ``opponent_cooldown`` steers the round away from the rematch,
-        and a proof has to carry the matchup that hint derives. A cooldown of ``0``
-        disables the rule (test networks run a roster too small to keep two miners
-        apart), so the answer is empty rather than "everyone this miner ever
-        faced". The tuple is sorted, so the value an epoch record carries is
-        canonical and two nodes deriving it agree byte for byte.
-
-        The window is read when the epoch opens, so a game settled at or after
-        that boundary is in no hint for the epoch: this is a pairing constraint,
-        not a settlement rule, and a rematch the record cannot steer away from
-        settles.
-        """
-        cooldown = self.params.opponent_cooldown
-        if cooldown <= 0:
-            return ()
-        stats = self.miner_stats.get(address)
-        if stats is None:
-            return ()
-        return tuple(
-            sorted(
-                opponent
-                for opponent, last in stats.last_opponent_epoch.items()
-                if epoch - last <= cooldown
-            )
-        )
-
     def open_epoch(self, epoch: int, *, beacon: Beacon | None, height: int) -> EpochRecord:
         """Build and store the record for ``epoch`` at its first block.
 
         The roster is every registered, bonded, unexpired, unbanned miner at
         ``height`` that revealed a valid nonce for ``epoch``; a miner's quota is
         the ``max_games`` it committed to, capped by ``rounds_per_epoch``.
-
-        Each member also carries the opponents it played inside the cooldown
-        window (PROTOCOL.md section 7). That is the pairing hint the relay reads
-        to avoid a rematch, and it belongs here rather than in a relay's memory
-        because consensus re-derives the pairing from this record: a hint the
-        verifier could not see would make every pairing it steered away from
-        unsettleable. ``roster_recency_height`` gates the fill, so a chain that
-        settled proofs before the hint existed replays exactly as it validated.
 
         Epochs before :func:`first_matchable_epoch` are recorded but not
         matchable, because availability is committed two epochs ahead.
@@ -1539,7 +1500,6 @@ class State:
         if beacon is not None and epoch >= first_matchable_epoch(params):
             availability = self.availability.get(epoch, {})
             reveals = self.reveals.get(epoch, {})
-            recency_on = params.roster_recency_active(height)
             for address in sorted(availability):
                 if address not in reveals:
                     continue
@@ -1552,7 +1512,6 @@ class State:
                     engine=account.engine,
                     variant=account.variant,
                     max_games=quota,
-                    recent_opponents=(self.recent_opponents(address, epoch) if recency_on else ()),
                 )
                 commitments[address] = availability[address].commitment
                 quotas[address] = quota
@@ -1615,7 +1574,6 @@ class State:
                 address: {
                     "wins": stats.wins,
                     "games": stats.games,
-                    "last_opponent_epoch": dict(sorted(stats.last_opponent_epoch.items())),
                 }
                 for address, stats in sorted(self.miner_stats.items())
             },
@@ -1734,13 +1692,9 @@ class State:
         stats: dict[str, MinerStats] = {}
         for address, entry in stats_raw.items():
             item = _as_mapping(entry, "miner stats")
-            opponents = _as_mapping(item.get("last_opponent_epoch"), "opponents")
             stats[str(address)] = MinerStats(
                 wins=_as_int(item.get("wins"), "wins"),
                 games=_as_int(item.get("games"), "games"),
-                last_opponent_epoch={
-                    str(key): _as_int(value, "opponent epoch") for key, value in opponents.items()
-                },
             )
         epochs = {
             _as_int(key, "epoch"): EpochRecord.from_dict(_as_mapping(entry, "epoch record"))

@@ -175,10 +175,9 @@ OPPONENT_SEED: Final = "a1" * 32
 CHAIN_OPPONENT_SEEDS: Final = ("a1" * 32, "a2" * 32, "a3" * 32)
 """Three chain opponents, so the demo mirrors a mainnet-sized roster.
 
-Test networks disable ``opponent_cooldown``, but rotating distinct, funded
-opponents keeps the demo chain close to the shape mainnet enforces -- no two
-consecutive proofs recycle one adversary -- and gives ``--color`` a choice of
-seats.
+A three-seat roster gives ``--color`` a genuine choice of seats and keeps the
+demo chain close to the shape mainnet has, without the demo depending on any
+one adversary.
 """
 
 WITNESS_SEED: Final = "c0" * 32
@@ -974,7 +973,6 @@ def _seat_matchup(
     options: Options,
     *,
     opponent_addresses: set[str],
-    blocked_opponents: set[str],
     params: NetworkParams,
     epoch: int,
 ) -> Matchup:
@@ -1002,13 +1000,12 @@ def _seat_matchup(
             epoch=epoch,
             round_number=round_number,
             rounds_per_epoch=params.rounds_per_epoch,
-            opponent_cooldown=params.opponent_cooldown,
         )
         for matchup in matchups:
             if human_address not in (matchup.white, matchup.black):
                 continue
             opponent = matchup.black if human_address == matchup.white else matchup.white
-            if opponent not in opponent_addresses or opponent in blocked_opponents:
+            if opponent not in opponent_addresses:
                 continue
             if fallback is None:
                 fallback = matchup
@@ -1331,20 +1328,11 @@ def _chain_table(
             participant for participant in participants if participant.address in record.roster
         )
         opponent_addresses = set(opponents_by_address) & set(record.roster)
-        stats = service.chain.state.miner_stats.get(human_address)
-        blocked: set[str] = set()
-        if stats is not None and params.opponent_cooldown > 0:
-            blocked = {
-                opponent
-                for opponent, last_epoch in stats.last_opponent_epoch.items()
-                if epoch - last_epoch <= params.opponent_cooldown
-            }
         matchup = _seat_matchup(
             record,
             human_address,
             options,
             opponent_addresses=opponent_addresses,
-            blocked_opponents=blocked,
             params=params,
             epoch=epoch,
         )

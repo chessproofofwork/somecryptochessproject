@@ -9,13 +9,12 @@ import pytest
 
 from sccp.chain.genesis import faucet_keypair
 from sccp.chain.mempool import Mempool, proof_size
-from sccp.chain.state import EpochRecord, RosterMember, State, epoch_end_height
+from sccp.chain.state import epoch_end_height
 from sccp.chain.tx import tx_size, txid
 from sccp.chess.pgn import validate_pgn
 from sccp.crypto.address import encode_address
 from sccp.errors import MempoolError, PgnValidationError
 from sccp.protocol.models import OpeningRef, WinProof
-from sccp.protocol.pairing import RosterEntry, pair
 from sccp.protocol.transcript import (
     create_result,
     expected_from_certificate,
@@ -318,145 +317,6 @@ def test_a_signed_draw_cannot_enter_the_mempool(
             expected=expected_from_certificate(drawn.certificate),
             require_win=True,
         )
-
-
-def _hinted_epoch_state(
-    params: Any,
-    accounts: Any,
-    beacon: Any,
-    roster: Any,
-    availability: Any,
-) -> State:
-    """A tip state whose epoch record is the roster a relay would pair from."""
-    by_address = {account.address: account for account in accounts.values()}
-    members = {
-        address: RosterMember(
-            public_key=by_address[address].keypair.public_key_hex,
-            engine="mock-v1",
-            max_games=entry.max_games,
-            recent_opponents=entry.recent_opponents,
-        )
-        for address, entry in roster.items()
-    }
-    state = State(
-        params=params,
-        height=epoch_end_height(beacon.epoch, params),
-        timestamps=[1_700_000_000],
-    )
-    for account in accounts.values():
-        state.ensure(account.address).public_key = account.keypair.public_key_hex
-    state.epochs[beacon.epoch] = EpochRecord(
-        epoch=beacon.epoch,
-        beacon=beacon,
-        roster=members,
-        availability=dict(availability),
-        quotas={address: entry.max_games for address, entry in roster.items()},
-        roster_root=State.roster_root_of(members),
-        matchable=True,
-    )
-    return state
-
-
-def test_a_proof_settles_against_the_cooldown_window_the_record_carries(
-    protocol_params: Any,
-    protocol_accounts: Any,
-    protocol_availability: Any,
-    protocol_book: Any,
-    protocol_beacon: Any,
-    protocol_public_keys: Any,
-    signed_match_builder: Any,
-) -> None:
-    """Admission re-pairs from the epoch record, so it has to see the hint.
-
-    The relay pairs from the record ``/v1/epochs/{e}`` serves, and admission
-    runs the block's checklist against the same record. This drives the real
-    admission path twice: once with the record carrying the cooldown window and
-    once without it, which is the difference between a settled game and a block
-    that can never carry the proof.
-    """
-    params = protocol_params.model_copy(update={"opponent_cooldown": 3})
-    availability = {item.miner: item.commitment for item in protocol_availability.values()}
-    plain = {
-        account.address: RosterEntry(address=account.address, max_games=3)
-        for account in protocol_accounts.values()
-    }
-    paired = pair(
-        list(plain.values()),
-        bytes.fromhex(protocol_beacon.hash),
-        network=params.network_id,
-        epoch=protocol_beacon.epoch,
-        round_number=0,
-        rounds_per_epoch=params.rounds_per_epoch,
-    )
-    assert len(paired) == 1, "three seats pair exactly once"
-    rematch = (paired[0].white, paired[0].black)
-    hinted = {
-        address: RosterEntry(
-            address=address,
-            max_games=3,
-            recent_opponents=(rematch[1],) if address == rematch[0] else (),
-        )
-        for address in plain
-    }
-    match = signed_match_builder(
-        params=params,
-        certificate_accounts=protocol_accounts,
-        book=protocol_book,
-        beacon=protocol_beacon,
-        roster=hinted,
-        public_keys=protocol_public_keys,
-        availability=availability,
-        opponent_cooldown=3,
-    )
-    assert {match.matchup.white, match.matchup.black} != set(rematch), "the hint steered the pair"
-
-    admitted = Mempool(
-        params=params,
-        tip_state=_hinted_epoch_state(
-            params, protocol_accounts, protocol_beacon, hinted, availability
-        ),
-        book=protocol_book,
-    )
-    assert admitted.add_proof(match.proof) == match.proof.proof_id
-
-    blind = Mempool(
-        params=params,
-        tip_state=_hinted_epoch_state(
-            params, protocol_accounts, protocol_beacon, plain, availability
-        ),
-        book=protocol_book,
-    )
-    with pytest.raises(MempoolError, match="not the one this roster and beacon produce"):
-        blind.add_proof(match.proof)
-
-
-def test_a_cooldown_reads_the_roster_not_the_live_counters(
-    live_chain: Any, chain_match: Any
-) -> None:
-    """A rematch the record cannot avoid settles, whatever the counters say.
-
-    ``open_epoch`` writes the hint before the block that opens the epoch applies
-    its own proofs, so the counters that name an opponent one epoch back never
-    reach that epoch's roster. Judging the proof by the counters instead of the
-    roster refused a game the relay had legally paired -- a loss no miner could
-    see. A positive cooldown therefore admits this proof: the record's roster
-    cannot steer the round anywhere else.
-    """
-    from sccp.chain.state import MinerStats
-
-    chain = live_chain.chain
-    proof = chain_match(chain, epoch=3).proof
-    state = chain.state.copy()
-    state.miner_stats[proof.winner] = MinerStats(
-        wins=1, games=1, last_opponent_epoch={proof.loser: proof.epoch}
-    )
-
-    pool = Mempool(params=chain.params, tip_state=state, book=chain.book)
-    assert pool.add_proof(proof) == proof.proof_id
-
-    strict = chain.params.model_copy(update={"opponent_cooldown": 1})
-    guarded = Mempool(params=strict, tip_state=state, book=chain.book)
-    assert guarded.add_proof(proof) == proof.proof_id
 
 
 def test_proof_admission_reports_the_settlement_window(live_chain: Any, chain_match: Any) -> None:

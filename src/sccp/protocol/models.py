@@ -583,7 +583,6 @@ class RosterMember(ProtocolModel):
     engine: EngineFingerprint | None = None
     variant: VariantName = STANDARD_VARIANT
     max_games: int = Field(default=1, ge=1)
-    recent_opponents: tuple[AddressText, ...] = ()
 
 
 __all__ = [

@@ -5,6 +5,66 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
+## [0.63.0] - 2026-12-05
+
+The beacon-only pairing release. Pairing has one rule again: the epoch beacon
+scores the roster, neighbours are paired from the front while quota remains, and
+nothing else moves a pair. The opponent-cooldown window -- a roster field that
+made `pair()` swap a recent opponent out whenever another candidate existed --
+is gone, together with the `MinerStats.last_opponent_epoch` counters and the
+snapshot map that fed it. A rematch the beacon draws is played and settled like
+any other game; the bond, not a consensus window, is what prices a pair that
+plays itself.
+
+### Removed
+
+- **`opponent_cooldown` (consensus).** `protocol/pairing.py` drops `_violates`
+  and the seat swap, so `pair()` and `verify_pairing` read only the roster, the
+  beacon and the round. `NetworkParams.opponent_cooldown` goes with it (testnet
+  and devnet `0`, mainnet `4`), as does
+  `roster_recency_height`/`roster_recency_active`, the gate that decided when a
+  chain started filling the window.
+- **The cooldown's chain state.** `RosterEntry.recent_opponents` and
+  `RosterMember.recent_opponents` are removed from the protocol models,
+  `MinerStats.last_opponent_epoch` and `State.recent_opponents()` from
+  `chain/state.py`, the write in `chain/block.py`'s proof applier, the roster
+  fill in `State.open_epoch`, the snapshot emit/load of the counter map, and the
+  plumb-through in `miner/matchmaker.py`, `miner/epoch_follower.py`,
+  `devnet.py`, `scripts/play_miner.py` and `tests/conftest.py`.
+- **The cooldown's tests.** `tests/unit/test_chain_cooldown.py` is deleted, and
+  the cooldown cases in `test_pairing.py`, `test_verification.py`,
+  `test_chain_state.py`, `test_chain_mempool.py`, `test_config.py`,
+  `test_epoch_follower.py` and `test_block_builder.py` go with the rule.
+
+### Changed
+
+- **Genesis is regenerated (consensus).** A rules-hash change moves every
+  genesis header, so `genesis/{devnet,testnet,mainnet}.json` and the pinned
+  `NetworkParams.genesis_hash` values are rewritten: devnet
+  `3f32439901b85b6e…`, testnet `702d2244c93bde19…`, mainnet `8e32aef463c65fc8…`.
+  `scripts/make_genesis.py --check` agrees, and `docs/setup/RUN_A_DEVNET.md` and
+  `docs/design/BOOTSTRAP.md` quote the new hashes.
+- **`tests/fixtures/openapi.json` and `src/web/src/types.ts`.** The roster view
+  no longer carries `recent_opponents`, so the fixture is regenerated and
+  `RosterMemberView` drops the optional field.
+- **The design docs say why.** `PROTOCOL.md` 7, 11 and 12.2, `WHITEPAPER.md`
+  2.2, 10.1, 10.4, 10.5, 12.3, 12.4, 16.2 and 16.3, `THREAT_MODEL.md` (the
+  sybil, rematch and relay rows), `ECONOMICS.md` and `README.md` 3.3, 6 and 7
+  restate pairing as the beacon's alone and price rematches with the bond.
+
+### Notes
+
+- **This is a consensus break.** A 0.62 node computes a different `rules_hash`
+  and a different genesis, so it will not connect to a chain started by this
+  tree. Relaunch devnet and testnet stacks; no migration exists or is needed,
+  because no public chain carries value yet.
+- **The faucet cooldown is untouched.** `node/faucet.py`'s per-address grant
+  window and per-client quota are a different mechanism and stay as they are.
+- **`play_miner --on-chain` may seat the same opponent twice.** The demo used to
+  rotate its three opponents; with the window gone the beacon decides, and
+  `tests/unit/test_play_miner.py` asserts two distinct games instead of two
+  distinct winners.
+
 ## [0.62.0] - 2026-12-04
 
 The seat-lease release. Every seat on this chain is a lease -- a miner's

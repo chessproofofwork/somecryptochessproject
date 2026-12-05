@@ -262,7 +262,6 @@ def test_a_proof_block_records_the_win(
     stats = state.miner_stats[winner]
     assert stats.wins == 1
     assert stats.games == 1
-    assert stats.last_opponent_epoch[match.proof.loser] == 3
 
 
 def test_build_and_append_reports_a_refusal(live_chain: Any, protocol_accounts: Any) -> None:

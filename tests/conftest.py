@@ -364,15 +364,12 @@ def build_signed_match(
     public_keys: Mapping[str, str],
     availability: Mapping[str, str],
     round_number: int = 0,
-    opponent_cooldown: int = 0,
 ) -> SignedMatch:
     """Pair, certify, play scholar's mate and build the proof.
 
     ``roster`` must already be the roster for ``beacon.epoch``: the pairing is
     recomputed from the beacon seed, so the certificate is exactly what a chain
-    deriving its own beacon would produce. ``opponent_cooldown`` has to match
-    the parameters the proof is verified with, or the fixture would certify the
-    rematch that verification refuses.
+    deriving its own beacon would produce.
     """
     matchups = pair(
         list(roster.values()),
@@ -381,7 +378,6 @@ def build_signed_match(
         epoch=beacon.epoch,
         round_number=round_number,
         rounds_per_epoch=params.rounds_per_epoch,
-        opponent_cooldown=opponent_cooldown,
     )
     assert len(matchups) == 1, "the test rosters pair exactly once"
     matchup = matchups[0]
@@ -564,7 +560,6 @@ def chain_match(
             address: RosterEntry(
                 address=address,
                 max_games=member.max_games,
-                recent_opponents=member.recent_opponents,
             )
             for address, member in record.roster.items()
         }

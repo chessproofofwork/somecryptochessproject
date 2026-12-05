@@ -120,7 +120,6 @@ def relay_config_from_epoch(
             "engine": engines[address],
             "max_games": entry.max_games,
             "variant": entry.variant,
-            "recent_opponents": list(entry.recent_opponents),
         }
         roster[address] = member
 
@@ -301,7 +300,6 @@ def _roster_entries(
         entries[address] = RosterEntry(
             address=address,
             max_games=quota,
-            recent_opponents=tuple(member.recent_opponents),
             variant=member.variant,
         )
         public_keys[address] = member.public_key

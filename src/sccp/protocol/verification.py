@@ -118,33 +118,6 @@ class VerifiedProof:
     parsed: ParsedGame
 
 
-def _cooldown_steered(context: ProofContext, matchup: Matchup, beacon_bytes: bytes) -> bool:
-    """Whether the roster's cooldown hints are what make ``matchup`` the wrong one.
-
-    A pairing can differ from the one :func:`~sccp.protocol.pairing.pair` derives
-    for two reasons: the roster, the beacon or the quotas say so, or the
-    ``recent_opponents`` the epoch record carries steered the round away from a
-    rematch. Only the second is worth a message about the cooldown, so this
-    re-derives with the hints blanked and reports whether that is where the
-    proof's matchup comes from. It runs on the failure path only.
-    """
-    params = context.params
-    if params.opponent_cooldown <= 0:
-        return False
-    blind = {
-        address: RosterEntry(address=address, max_games=entry.max_games, variant=entry.variant)
-        for address, entry in context.roster.items()
-    }
-    return verify_pairing(
-        matchup,
-        list(blind.values()),
-        beacon_bytes,
-        rounds_per_epoch=params.rounds_per_epoch,
-        quotas=context.quotas,
-        opponent_cooldown=params.opponent_cooldown,
-    )
-
-
 def verify_win_proof(proof: WinProof, context: ProofContext) -> VerifiedProof:  # noqa: C901  complexity 57
     """Verify a win proof or raise :class:`ProofVerificationError`.
 
@@ -348,15 +321,7 @@ def verify_win_proof(proof: WinProof, context: ProofContext) -> VerifiedProof:  
         beacon_bytes,
         rounds_per_epoch=params.rounds_per_epoch,
         quotas=context.quotas,
-        opponent_cooldown=params.opponent_cooldown,
     ):
-        if _cooldown_steered(context, matchup, beacon_bytes):
-            _fail(
-                ProofFailure.PAIRING,
-                f"{cert.white} met {cert.black} inside the {params.opponent_cooldown}-epoch "
-                "opponent cooldown the epoch roster carries, so the beacon pairs this "
-                "round differently",
-            )
         _fail(ProofFailure.PAIRING, "matchup is not the one this roster and beacon produce")
 
     # 6. Start signatures, plus the result signatures the evidence supports.
@@ -593,7 +558,6 @@ def context_from_document(  # noqa: C901  complexity 26
         roster[address] = RosterEntry(
             address=address,
             max_games=member.max_games,
-            recent_opponents=member.recent_opponents,
             variant=member.variant,
         )
         public_keys[address] = member.public_key

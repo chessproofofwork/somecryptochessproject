@@ -1,6 +1,6 @@
 # Next steps and improvement areas
 
-> Status: protocol v1 through release 0.62.0 is implemented -- the chain, the
+> Status: protocol v1 through release 0.63.0 is implemented -- the chain, the
 > relay, the engine miner, the hybrid wallet, the browser wallet and explorer,
 > variant assets, the native DEX and the HTLC bridge. This is a forward-looking
 > engineering document. It lists the work still needed, in priority order, and
@@ -85,6 +85,7 @@ still open.
 | Audit C-01 and H-02 | 0.56.0 | `chain/tx.py: CLOSES_HTLC`, the fee-coverage check in `validate_transaction` and its repeat in `apply_transaction`; `config.py: balance_invariant_height`, `chain/state.py: repair_negative_balances`, applied by `chain/block.py` at that height; `chain/storage.py: _cached_state`; `bridge/orders.py: retire_swaps`, `MAX_TAKES_PER_TAKER`, take expiry and the book's own lock; `node/service.py: _verify_take_lock`, `_retire_settled_takes`; the remaining audit findings and why they are open are in `docs/audits/DEEPSEEK_AUDIT_12_3_26.md` Appendix B |
 | Opponent-cooldown pairing hint | 0.57.0 | `chain/state.py: recent_opponents`, filled by `State.open_epoch` and gated by `config.py: roster_recency_height`; `chain/block.py: _proof_context` carries it into `verify_pairing`, so the relay's pairing and the block's are the same computation; `tests/unit/test_chain_mempool.py`, `tests/unit/test_verification.py`, `tests/unit/test_chain_state.py` pin the coupling |
 | The cooldown settles the pairing's way (consensus) | 0.59.0 | `chain/block.py: check_proof` no longer tests `MinerStats.last_opponent_epoch`; the window is the epoch record's `recent_opponents`, which `verify_pairing` re-derives inside `verify_win_proof`, so a rematch the round cannot avoid settles and `sccp verify proof` returns the node's verdict; `PROTOCOL.md` 7/12.2, `WHITEPAPER.md` 10.1/12.4/16.3 and `THREAT_MODEL.md` restated; `tests/unit/test_chain_cooldown.py` settles one across a boundary |
+| The opponent cooldown removed; pairing is the beacon's alone (consensus) | 0.63.0 | `protocol/pairing.py` drops `_violates` and the seat swap, `protocol/verification.py` stops threading a roster hint, `config.py` drops `opponent_cooldown` and `roster_recency_height`, `chain/state.py` drops `MinerStats.last_opponent_epoch` and `State.recent_opponents()`, `chain/block.py` stops writing them; `genesis/*.json` and the pinned `genesis_hash` values regenerated, `tests/fixtures/openapi.json` and `src/web/src/types.ts` follow the roster view; `PROTOCOL.md` 7/11/12.2, `WHITEPAPER.md` 10.1/10.4/10.5/12.2/12.4/16.2/16.3, `ECONOMICS.md`, `THREAT_MODEL.md` and `README.md` restated; `tests/unit/test_chain_cooldown.py` deleted |
 
 ---
 

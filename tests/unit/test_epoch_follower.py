@@ -294,40 +294,6 @@ def test_quotas_default_to_the_member_max_games(signed_match) -> None:
     assert {entry.max_games for entry in state.roster.values()} == {2}
 
 
-def test_a_chain_roster_carries_the_cooldown_window(signed_match) -> None:
-    """The relay pairs from the record, so the hint has to survive the round trip.
-
-    ``relay_config_from_chain`` writes the epoch document and
-    ``Matchmaker.from_document`` reads it back. Both ends carry
-    ``recent_opponents``, because a relay that dropped the window would pair a
-    rematch the chain's own check refuses (PROTOCOL.md section 7).
-    """
-    addresses = sorted(signed_match.public_keys)
-    rematch = (addresses[0], addresses[1])
-    roster = {
-        address: {
-            **_member(signed_match, address),
-            "recent_opponents": [rematch[1]] if address == rematch[0] else [],
-        }
-        for address in addresses
-    }
-    node = _StubNode(
-        height=(EPOCH + 1) * signed_match.params.epoch_length,
-        views={EPOCH + 1: _view(signed_match, EPOCH + 1, roster=roster)},
-    )
-
-    config = relay_config_from_chain(node, signed_match.params)
-    assert config["roster"][rematch[0]]["recent_opponents"] == [rematch[1]]
-
-    state = Matchmaker.from_document(
-        config,
-        params=signed_match.params,
-        book=signed_match.book,
-    )
-    assert state.roster[rematch[0]].recent_opponents == (rematch[1],)
-    assert state.roster[rematch[1]].recent_opponents == ()
-
-
 def test_advance_restarts_round_numbering(signed_match) -> None:
     state = _relay(signed_match)
     state.open_round(0)

@@ -176,62 +176,6 @@ def test_a_round_pairs_strictly_by_score(monkeypatch: pytest.MonkeyPatch) -> Non
     ]
 
 
-def test_recent_opponents_are_a_soft_constraint(monkeypatch: pytest.MonkeyPatch) -> None:
-    roster = [
-        RosterEntry(address="sccpt1aaaa", recent_opponents=("sccpt1bbbb",)),
-        RosterEntry(address="sccpt1bbbb", recent_opponents=("sccpt1aaaa",)),
-        RosterEntry(address="sccpt1cccc"),
-        RosterEntry(address="sccpt1dddd"),
-    ]
-    order = {entry.address: bytes([index]) * 32 for index, entry in enumerate(roster)}
-    monkeypatch.setattr(
-        pairing_module,
-        "pairing_score",
-        lambda network, beacon, round_number, address: order[address],
-    )
-    matchups = pair(
-        roster,
-        BEACON,
-        network="testnet",
-        epoch=3,
-        round_number=0,
-        rounds_per_epoch=3,
-        opponent_cooldown=1,
-    )
-    pairs = {frozenset((matchup.white, matchup.black)) for matchup in matchups}
-    assert frozenset(("sccpt1aaaa", "sccpt1bbbb")) not in pairs
-
-    ignored = pair(
-        roster,
-        BEACON,
-        network="testnet",
-        epoch=3,
-        round_number=0,
-        rounds_per_epoch=3,
-        opponent_cooldown=0,
-    )
-    assert frozenset(("sccpt1aaaa", "sccpt1bbbb")) in {
-        frozenset((matchup.white, matchup.black)) for matchup in ignored
-    }
-
-
-def test_a_cooldown_clash_is_accepted_when_no_swap_exists() -> None:
-    roster = [
-        RosterEntry(address="sccpt1aaaa", recent_opponents=("sccpt1bbbb",)),
-        RosterEntry(address="sccpt1bbbb", recent_opponents=("sccpt1aaaa",)),
-    ]
-    matchups = pair(
-        roster,
-        BEACON,
-        network="testnet",
-        epoch=3,
-        round_number=0,
-        rounds_per_epoch=3,
-        opponent_cooldown=1,
-    )
-    assert len(matchups) == 1
-
-
 def test_match_id_and_colours_are_recomputable() -> None:
     seats = ("sccpt1aaaa", "sccpt1bbbb")
     first = match_id("testnet", 3, 0, seats)

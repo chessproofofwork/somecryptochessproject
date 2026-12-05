@@ -325,7 +325,6 @@ def _drand_mixed_match(
             address: RosterEntry(
                 address=address,
                 max_games=member.max_games,
-                recent_opponents=member.recent_opponents,
             )
             for address, member in record.roster.items()
         },
