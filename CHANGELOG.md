@@ -5,6 +5,82 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
+## [0.62.0] - 2026-12-04
+
+The seat-lease release. Every seat on this chain is a lease -- a miner's
+`registered_until_epoch`, a clock witness's `until_epoch` -- and the deployed
+stack treated neither as one. Nothing renewed a lease before it lapsed, so a
+stack served for `registration_epochs` and its witness set then emptied; and a
+witness seat had no exit at all, because `unregister` needs the miner lease a
+witness-only account never holds, so the bond behind a lapsed or unwanted seat
+was locked for good. Both halves are closed: `unregister_witness` releases a
+seat, and `deploy/keep_testnet_seats.py` renews one.
+
+### Added
+
+- **`unregister_witness` (consensus).** `TxType.UNREGISTER_WITNESS` takes
+  `{public_key}`, ends the clock-witness seat and starts `unbond_delay` at
+  `height + unbond_delay`; `withdraw_bond` then pays the bond back and clears
+  the `WitnessRecord`. The seat keeps signing for the rest of the current epoch
+  and leaves `active_witnesses` at the boundary, so ending one never changes the
+  quorum a checkpoint in flight is settled against, and the record survives the
+  delay so `slash_evidence` for an earlier fault still lands. A registered miner
+  is refused -- its bond and its lease are one pot and `unregister` is the exit
+  for that -- which also keeps two unbonding paths off one `unbonding_height`.
+- **`sccp witness unregister` and `sccp witness withdraw`.** The first prints
+  the bond, the network's `unbond_delay` and the height the bond unlocks at; the
+  second needs exactly that height, so one release a witness could never leave
+  is two commands an operator runs. Both take `--node`/`--network`, both have a
+  `--json` form, and `build_unregister_witness`/`build_withdraw_bond` are the
+  wallet-layer entry points behind them.
+- **`/v1/accounts/{address}` reports the seat.** `witness_bond`,
+  `witness_until_epoch` and `unbonding_height` join the miner-registration
+  fields, so a tool -- a keeper, a dashboard -- can decide about a lease from the
+  public API instead of a chain of its own. `tests/fixtures/openapi.json` is
+  regenerated.
+- **`deploy/keep_testnet_seats.py`, run by the `keeper` compose service.** Every
+  `--poll-seconds` (30) it reads each fixed seat's lease from the node and, once
+  the seat is within `--lead-epochs` (5) of the end, signs the renewal:
+  `update_registration` with `extend_epochs` for a miner, `register_witness` for
+  a witness, both carrying the bond the seat already holds, so the cost is one
+  fee and no bond movement. It uses the node's HTTP API only, mounts the stack
+  volume read-only, prints one line per renewal and one per failed seat, and
+  waits out a 503 rather than exiting: a keeper that gives up is the lapse it
+  exists to prevent. Compose starts it after `bootstrap` with
+  `restart: unless-stopped`.
+
+### Changed
+
+- **A witness-only account can withdraw its bond.** `build_withdraw_bond` used
+  to require a miner registration. It now accepts any bonded account whose
+  `unbonding_height` has passed -- the state `unregister_witness` leaves behind
+  -- and refuses a slashed-to-zero balance instead of signing a transfer of
+  nothing.
+
+### Notes
+
+- **Upgrade a stack before releasing a seat on it.** A pre-0.62 node refuses a
+  block carrying `unregister_witness`, and a pre-0.62 wallet cannot build one.
+  The keeper is independent of that: it signs `register_witness` and
+  `update_registration`, which every node accepts, so it can be pointed at a
+  chain whose nodes have not been upgraded yet.
+- **A renewal tops a slashed witness back up.** The witness renewal posts
+  `max(clock_witness_bond, carried bond)`, so a seat slashed below the floor is
+  restored to it by the next renewal; a miner renewal moves no bond at all.
+- **Retiring a seat means deleting its key.** The keeper skips any account with
+  `unbonding_height` set, because an exit is an operator's decision and a renewal
+  would undo it. `unregister*` the seat first, then remove its keyfile from the
+  stack key directory, or the keeper will keep the other seats alive around it.
+- Tests: `test_chain_tx.py::test_unregister_witness_releases_a_witness_only_bond`
+  (seat ended, delay started, bond withdrawn),
+  `test_chain_tx.py::test_unregister_witness_refuses_a_miner_a_second_unbonding_and_nothing_to_release`,
+  `test_chain_tx.py::test_releasing_a_witness_bond_needs_the_fee_and_a_bond`,
+  `test_witness.py::test_witness_withdraw_refuses_a_seat_that_is_not_unbonding`,
+  `test_api.py::test_account_view_reports_the_clock_witness_seat`, and the ten in
+  `test_deploy_keeper.py`, among them
+  `test_the_keeper_renews_a_due_seat_through_the_node_api` against a real
+  in-process node.
+
 ## [0.61.0] - 2026-12-04
 
 The testnet recovery release. It undoes the change that stopped games from
