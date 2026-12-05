@@ -5,6 +5,47 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
+## [0.63.1] - 2026-12-05
+
+The mid-epoch-slash guard. A checkpoint's roster is a snapshot taken when the
+epoch opens, and `block.py` takes it from the parent state *before* the
+boundary block's body runs -- so a `slash_equivocation` inside that body bans a
+seat the fresh roster still names, and the checkpoint goes on carrying a member
+who now carries no weight. `verify_attestations` checked roster membership and
+then summed `eligible_weights(checkpoint.state, ...)`, indexing that table
+without a guard: one genuine signature from the slashed seat raised `KeyError`
+out of the verifier, so a boundary block holding that vote failed connection
+with a traceback instead of a refusal.
+
+### Fixed
+
+- **A roster member with no weight is refused, not dereferenced.**
+  `chain/finality.py` raises `FinalityError("<signer> is on the checkpoint
+  roster but carries no weight there")` after the membership check and before
+  the weight sum, and the docstring lists the case with the others. The
+  distinction the guard preserves is the one that makes it safe: an invalid
+  signature or an off-roster signer is refused too, but a roster member whose
+  weight has gone is the only one where the *set* can still close -- the honest
+  seats carry the checkpoint without it, which is what the same test asserts.
+- **A regression test that rebuilds the divergence.**
+  `tests/unit/test_chain_finality.py::test_a_seat_slashed_at_the_checkpoint_cannot_attest_it`
+  takes checkpoint 3's state, applies a `slash_equivocation` built from two real
+  signed attestations through `validate_transaction`/`apply_transaction`, and
+  asserts the seat is still in `state.epochs[3].roster` while absent from
+  `eligible_weights`. With the guard removed the test fails with the original
+  `KeyError`; with it, the slashed attestation raises `FinalityError` and the
+  honest-only set still meets threshold at `total_weight == 1`.
+
+### Notes
+
+- No consensus rule, `rules_hash`, genesis, hash domain or wire-format change.
+  A 0.63.0 node and a 0.63.1 node accept and reject the same blocks; the older
+  one dies on the way to the same verdict, which is why this is a patch and not
+  a relaunch.
+- The guard is unreachable from a clean epoch: it needs a seat that is on the
+  roster *and* already banned at the checkpoint height, which only the
+  open-then-apply ordering of a boundary block produces.
+
 ## [0.63.0] - 2026-12-05
 
 The beacon-only pairing release. Pairing has one rule again: the epoch beacon
