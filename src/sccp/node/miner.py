@@ -153,7 +153,12 @@ class NodeMiner:
             # (PROTOCOL.md 6). The next poll retries the fetch.
             self._note(str(exc))
             return None
-        for winner in self._candidates(height):
+        candidates = self._candidates(height)
+        if not candidates:
+            self._note(self._why_no_candidate(height))
+            return None
+        raised = False
+        for winner in candidates:
             try:
                 block = BlockBuilder(
                     params=self.params,
@@ -164,6 +169,7 @@ class NodeMiner:
                 ).build(timestamp=self._timestamp(), drand=drand)
             except (ChainError, SccpError, ValueError) as exc:
                 self._note(str(exc))
+                raised = True
                 continue
             if block is None:
                 continue
@@ -171,7 +177,41 @@ class NodeMiner:
             if ingested.accepted:
                 self.last_error = None
                 return block
+        if not raised:
+            # Every candidate declined without an error, which means the pool had
+            # nothing to put in a block. A raised failure is already the better
+            # answer, so it is not overwritten here.
+            self._note(self._why_no_block(height))
         return None
+
+    def _why_no_candidate(self, height: int) -> str:
+        """Why no address may build ``height`` -- only the bootstrap rule can.
+
+        :meth:`_candidates` names the node's own address inside the bootstrap
+        window unless the deployment opted out of extending it, so this is the
+        pre-built-chain case: the bootstrap blocks are fed in by a script and the
+        background miner has to wait for them rather than race them.
+        """
+        return (
+            f"block {height}: it is inside the bootstrap window and this node does not "
+            "extend it (--no-mine-bootstrap), so it waits for the bootstrap chain"
+        )
+
+    def _why_no_block(self, height: int) -> str:
+        """Why every candidate declined to build ``height``.
+
+        :meth:`BlockBuilder.build` returns ``None`` in one situation only: past
+        the bootstrap window, no proof this node may settle is pending *and* the
+        pool holds no transaction for a heartbeat block. That is the shape a
+        frozen chain has -- on 2026-12-04 the testnet sat at its last block with
+        an empty pool, nothing in the log, and no way to tell a deliberate pause
+        from a stall -- so the reason is what the operator is handed.
+        """
+        return (
+            f"block {height}: no proof this node may settle is pending and a heartbeat "
+            "block carries exactly one pending transaction, so there is nothing to "
+            "build; the chain advances when a transaction arrives"
+        )
 
     def _note(self, reason: str) -> None:
         """Record why nothing was built, logging the reason when it changes.

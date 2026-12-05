@@ -26,8 +26,12 @@ FILE_BUDGETS: dict[str, int] = {
     # the sync engine, the finality collector and the light-client server. The
     # audit found it at 2,257 lines; step 1 of its extraction plan (the pure
     # `*View` projections) moved ~170 of them to `node/views.py`, so the budget
-    # comes down with it. `node/sync.py` and `chain/registries.py` are next.
-    "src/sccp/node/service.py": 2_300,
+    # comes down with it. `node/sync.py` and `chain/registries.py` are next. The
+    # current allowance covers the shutdown path -- snapshotting the tip before
+    # the handle goes, which is what makes a restart after a stop cheap -- and
+    # nothing else; the next growth here is the extraction, not another twenty
+    # lines.
+    "src/sccp/node/service.py": 2_330,
     # `NodeRuntime` is the process supervisor; it is here so a second, ad-hoc
     # entry point in the CLI is a failing test rather than a habit.
     "src/sccp/node/run.py": 320,

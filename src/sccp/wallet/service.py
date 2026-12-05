@@ -889,6 +889,68 @@ class WalletService:
         )
         return sign_transaction(keypair, tx)
 
+    def build_update_registration(
+        self,
+        keypair: HybridKeypair,
+        *,
+        extend_epochs: int | None = None,
+        bond: int | None = None,
+        engine: str | None = None,
+        fee: int | None = None,
+        nonce: int | None = None,
+    ) -> Transaction:
+        """Build and sign an ``update_registration`` for a miner already on chain.
+
+        Registration is a lease of ``registration_epochs`` epochs rather than a
+        permanent seat, and this is the transaction that moves the lease without
+        paying the bond again. The state machine has always applied it (the
+        ``extend_epochs``, ``bond`` and ``engine`` fields), but nothing could
+        build one, so the only renewal path was a second ``register`` and a
+        second bond -- and a fleet that did neither fell off every roster in the
+        same epoch. That is what the testnet did at epoch 25: no roster, no
+        finality, and no pairing either, because its clock witnesses had lapsed
+        on the same schedule.
+        """
+        sender = self.address_for(keypair)
+        account = self.state.account(sender)
+        if account.registered_until_epoch is None:
+            raise WalletServiceError(
+                f"{sender} is not registered on {self.params.network_id}; "
+                "register before renewing"
+            )
+        payload: dict[str, object] = {"public_key": keypair.public_key_hex}
+        if extend_epochs is not None:
+            if extend_epochs <= 0:
+                raise WalletServiceError("extend_epochs must be positive")
+            payload["extend_epochs"] = extend_epochs
+        if bond is not None:
+            if bond <= 0:
+                raise WalletServiceError(f"a bond top-up must be positive, got {bond}")
+            payload["bond"] = bond
+        if engine is not None:
+            payload["engine"] = engine
+        if len(payload) == 1:
+            # ``public_key`` alone is the signature envelope, not a change, and
+            # the transaction layer refuses the transaction: say so here, where
+            # the answer can name the flags.
+            raise WalletServiceError(
+                "an update_registration needs extend_epochs, bond or engine"
+            )
+        resolved_fee = self.required_fee(fee)
+        if self.state.spendable(sender) < (bond or 0) + resolved_fee:
+            raise WalletServiceError(
+                f"{sender} cannot cover a {format_coins((bond or 0) + resolved_fee)} update"
+            )
+        tx = Transaction(
+            network=self.params.network_id,
+            type=TxType.UPDATE_REGISTRATION,
+            sender=sender,
+            nonce=self._resolve_nonce(sender, nonce),
+            fee=resolved_fee,
+            payload=payload,
+        )
+        return sign_transaction(keypair, tx)
+
     def build_register_token(  # noqa: C901  complexity 27
         self,
         keypair: HybridKeypair,

@@ -3,12 +3,21 @@
 ``serve``/``stop`` are the supervisor that used to live inside ``sccp node run``
 with ``# pragma: no cover`` on both thread bodies. These tests start the real
 runtime -- a real uvicorn server on an ephemeral port, and real worker threads --
-so the concurrency and the teardown are exercised rather than mocked.
+so the concurrency and the teardown are exercised rather than mocked. One of
+them goes one level further out and runs the CLI as a separate process, because
+the bug it pins lives between ``uvicorn`` and the interpreter: no in-process
+test can see a signal re-raised past ``server.run()``.
 """
 
 from __future__ import annotations
 
+import contextlib
+import os
+import signal
 import socket
+import sqlite3
+import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -27,6 +36,48 @@ from support import open_test_node
 
 MINER_ADDRESS = "sccpt1qyldp0gjpp2rj9c4hjtpygttkyceufmjnse3ncgu8w9ng4759xqmjsy30hw"
 """A devnet address the runtime can mine with; not a genesis validator."""
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+"""The checkout the child process imports ``sccp`` from."""
+
+GENESIS_DIR = REPO_ROOT / "genesis"
+"""Where the shipped genesis documents live; the child is pointed at it."""
+
+CLI_AS_A_PROCESS = (
+    "import runpy; runpy.run_module('sccp.cli', run_name='__main__', alter_sys=True)"
+)
+"""The console script's own entry, as a ``-c`` program.
+
+``runpy`` with ``alter_sys`` rewrites ``sys.argv[0]`` and leaves the rest, so
+``python -c <this> --data-dir … node run …`` parses exactly like ``sccp`` does.
+"""
+
+
+def _stored_height(path: Path) -> int:
+    """The height another process has committed to ``path``, or ``0``.
+
+    The node holds the database open for as long as it serves, so the only way to
+    see progress from outside is a second connection. Every failure means "not
+    yet" rather than "broken": the file appears when the node initialises its
+    schema, and a read that lands mid-write waits ``timeout`` and retries.
+    """
+    if not path.exists():
+        return 0
+    try:
+        with contextlib.closing(sqlite3.connect(path, timeout=2.0)) as connection:
+            row = connection.execute("SELECT value FROM meta WHERE key = 'height'").fetchone()
+    except sqlite3.Error:
+        return 0
+    return int(row[0]) if row else 0
+
+
+def _snapshot_heights(path: Path) -> list[int]:
+    """The snapshot heights in a database no process is holding any more."""
+    storage = Storage(path)
+    try:
+        return storage.snapshot_heights()
+    finally:
+        storage.close()
 
 
 def _wait_for(predicate: Any, *, timeout: float = 10.0) -> Any:
@@ -135,6 +186,31 @@ def test_close_snapshots_the_tip_before_it_releases_the_storage(tmp_path: Path) 
         reopened.close()
 
 
+def test_close_survives_a_volume_that_refuses_the_snapshot(tmp_path: Path) -> None:
+    """A read-only or full volume must not turn a shutdown into an exception.
+
+    ``persist_snapshot`` writes a cache, and SQLite answering a write with
+    ``SQLITE_READONLY`` / ``SQLITE_FULL`` is a ``sqlite3.Error``, not an
+    ``SccpError``: a guard that catches only the latter lets the shutdown raise
+    out of ``close`` and the storage handle stays open. That is the worst of
+    both -- no snapshot *and* no teardown -- on exactly the host that is out of
+    disk and being restarted.
+    """
+    path = tmp_path / "chain.sqlite"
+    service = NodeService.open(DEVNET, storage=Storage(path))
+    assert NodeMiner(service, MINER_ADDRESS).mine_once() is not None
+    storage = service.storage
+    assert storage is not None
+    storage._connection.execute("PRAGMA query_only=ON")
+    service.close()
+    assert service.storage is None
+    reopened = Storage(path)
+    try:
+        assert reopened.tip_hash() is not None
+    finally:
+        reopened.close()
+
+
 def test_the_serving_server_does_not_re_raise_the_signal_that_stopped_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -148,19 +224,92 @@ def test_the_serving_server_does_not_re_raise_the_signal_that_stopped_it(
     snapshot the thing that keeps a restart cheap the one thing a restarted node
     never wrote; the runtime therefore installs uvicorn's handler itself.
     """
-    import signal
-
     import uvicorn
 
-    from sccp.node.run import _signal_safe_server
+    from sccp.node.server import signal_safe_server
 
-    server = _signal_safe_server(uvicorn.Config(lambda scope, receive, send: None))
+    server = signal_safe_server(uvicorn.Config(lambda scope, receive, send: None))
     raised: list[int] = []
     monkeypatch.setattr(signal, "raise_signal", raised.append)
     with server.capture_signals():
         server.handle_exit(signal.SIGTERM, None)
     assert server.should_exit
     assert raised == []
+
+
+def test_a_supervised_process_leaves_its_tip_on_disk_and_exits_cleanly(
+    tmp_path: Path,
+) -> None:
+    """The whole stop path in a real process: SIGTERM in, snapshot out, exit 0.
+
+    The tests above drive ``serve``/``stop`` in-process, which cannot see the bug
+    they are about: a signal re-raised past ``server.run()`` kills the
+    interpreter, and an in-process caller never gets killed. So this runs the CLI
+    the way a supervisor does -- a separate process, a real SIGTERM once it has
+    mined -- and reads the result from outside: the exit status, the log, and the
+    database.
+
+    The exit status is the assertion that pins the re-raise. A killed
+    interpreter ends at 143 (128 + SIGTERM) and never returns from
+    ``server.run()``, so ``finally`` -- the worker joins, ``stop``, the storage
+    teardown -- is skipped; with the stock ``uvicorn.Server`` restored under
+    ``signal_safe_server`` this process ends at 143. A snapshot at the tip is
+    asserted too: it is what makes the restart after a stop cheap, and it must
+    survive the *combination* of the lifespan closing storage and ``stop``
+    running afterwards.
+    """
+    data = tmp_path / "data"
+    data.mkdir()
+    log_path = tmp_path / "node.log"
+    database = data / "chain.sqlite"
+    with log_path.open("wb") as sink:
+        process = subprocess.Popen(
+            [
+                sys.executable,
+                "-c",
+                CLI_AS_A_PROCESS,
+                "--data-dir",
+                str(data),
+                "node",
+                "run",
+                "--network",
+                "devnet",
+                "--host",
+                "127.0.0.1",
+                "--port",
+                "0",
+                "--mine",
+                "--miner-address",
+                MINER_ADDRESS,
+                "--mine-poll-seconds",
+                "0.2",
+                "--no-faucet",
+            ],
+            cwd=REPO_ROOT,
+            env={**os.environ, "SCCP_GENESIS_DIR": str(GENESIS_DIR)},
+            stdout=sink,
+            stderr=subprocess.STDOUT,
+        )
+        try:
+            try:
+                _wait_for(lambda: _stored_height(database) or None, timeout=60.0)
+            except AssertionError:
+                # The log is the only record of why it never mined; show it.
+                raise AssertionError(
+                    log_path.read_text(encoding="utf-8", errors="replace")
+                ) from None
+        finally:
+            if process.poll() is None:
+                process.send_signal(signal.SIGTERM)
+            status = process.wait(timeout=60.0)
+    output = log_path.read_text(encoding="utf-8", errors="replace")
+    # The tip may have moved between the poll and the signal, so the height to
+    # expect is the one the process left behind, not the one that was seen.
+    height = _stored_height(database)
+    assert status == 0, output
+    assert "Application shutdown complete" in output, output
+    assert height >= 1, output
+    assert height in _snapshot_heights(database), output
 
 
 def test_serve_bounds_the_graceful_shutdown_so_a_stalled_client_cannot_pin_it(
@@ -194,7 +343,7 @@ def test_serve_bounds_the_graceful_shutdown_so_a_stalled_client_cannot_pin_it(
             return
 
     monkeypatch.setattr(uvicorn, "Config", Config)
-    monkeypatch.setattr(node_run, "_signal_safe_server", lambda config: Server())
+    monkeypatch.setattr(node_run, "signal_safe_server", lambda config: Server())
     service = NodeService.open(DEVNET)
     try:
         NodeRuntime(service).serve()

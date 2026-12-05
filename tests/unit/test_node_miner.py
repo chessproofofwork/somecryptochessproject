@@ -10,6 +10,7 @@ import pytest
 
 from sccp.chain.mempool import Mempool
 from sccp.config import DEVNET
+from sccp.errors import ChainError
 from sccp.node.miner import NodeMiner
 from sccp.node.service import NodeService
 
@@ -77,6 +78,82 @@ def test_a_paced_miner_waits_for_the_tip_to_age(live_chain: Any, chain_match: An
     assert block.header.height == 4
     assert block.header.timestamp == now[0]
     assert service.height == 4
+    service.close()
+
+
+def test_the_miner_says_why_a_stalled_chain_stopped_advancing(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A node that cannot build has to say what it is waiting for.
+
+    The devnet testnet froze at its last block with an empty pool: no proof to
+    settle, nothing for a heartbeat block to carry, and no line in the log -- so
+    an operator could not tell a deliberate pause from a stall, and the first
+    health check to time out read as the node's fault. The poll repeats once a
+    second, so the reason is logged once and again only when it changes.
+    """
+    service = NodeService.open(DEVNET)
+    miner = NodeMiner(service, _address())
+    for expected in (1, 2, 3):
+        assert miner.mine_once() is not None
+        assert service.height == expected
+    with caplog.at_level(logging.WARNING, logger="sccp.node.miner"):
+        assert miner.mine_once() is None
+        assert miner.mine_once() is None
+    assert [record.getMessage() for record in caplog.records] == [
+        "miner: block 4: no proof this node may settle is pending and a heartbeat "
+        "block carries exactly one pending transaction, so there is nothing to "
+        "build; the chain advances when a transaction arrives"
+    ]
+    assert miner.last_error is not None
+    service.close()
+
+
+def test_a_miner_that_cannot_extend_the_bootstrap_window_says_so(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """``--no-mine-bootstrap`` is a configuration, and the log names it.
+
+    A pre-built chain is fed to the node by a script, so the background miner is
+    told not to extend the bootstrap window. Silence there is the same trap: the
+    node legitimately builds nothing, and the operator still has to be told which
+    flag stopped it.
+    """
+    service = NodeService.open(DEVNET)
+    miner = NodeMiner(service, _address(), mine_bootstrap=False)
+    with caplog.at_level(logging.WARNING, logger="sccp.node.miner"):
+        assert miner.mine_once() is None
+    assert [record.getMessage() for record in caplog.records] == [
+        "miner: block 1: it is inside the bootstrap window and this node does not "
+        "extend it (--no-mine-bootstrap), so it waits for the bootstrap chain"
+    ]
+    assert service.height == 0
+    service.close()
+
+
+def test_a_failed_attempt_is_not_replaced_by_the_nothing_to_build_message(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A real failure outranks "the pool is empty", so the note keeps it.
+
+    The candidate loop notes whatever stopped it. When a candidate *raised*, that
+    message is the diagnosis; a later candidate declining quietly must not
+    overwrite it with the generic reason, or the operator chases an empty pool
+    while the actual error scrolls away.
+    """
+    from sccp.miner.block_builder import BlockBuilder
+
+    service = NodeService.open(DEVNET)
+    miner = NodeMiner(service, _address())
+    for _ in range(3):
+        assert miner.mine_once() is not None
+
+    def refuse(*_: Any, **__: Any) -> Any:
+        raise ChainError("the boundary block has no drand attestation")
+
+    monkeypatch.setattr(BlockBuilder, "build", refuse)
+    assert miner.mine_once() is None
+    assert miner.last_error == "the boundary block has no drand attestation"
     service.close()
 
 

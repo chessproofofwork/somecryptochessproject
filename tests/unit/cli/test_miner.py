@@ -604,6 +604,97 @@ def test_miner_register_availability_and_reveal(
     assert recorded_node[0].payload["bond"] == 1_000_000_000
 
 
+def test_miner_renew_extends_the_lease_the_chain_records(
+    tmp_path: Path,
+    faucet_key: Path,
+    env: dict[str, str],
+    recorded_node: list[Any],
+) -> None:
+    """The renewal is built from real chain state, not from a guess.
+
+    The ``renew`` command reads the lease off the local chain and only then
+    builds, so this starts from a chain whose first block actually registered the
+    faucet key -- the shape a fleet is in when a lease is running out -- and
+    checks the transaction it hands the node. An address that is not registered
+    is refused, which is the other half: a renewal is never a way to register.
+    """
+    from sccp.chain.genesis import faucet_keypair
+    from sccp.chain.storage import Storage, persist_chain
+    from sccp.node.miner import NodeMiner
+    from sccp.node.service import NodeService
+    from sccp.wallet.service import WalletService
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    keypair = faucet_keypair("devnet")
+    service = NodeService.open(DEVNET)
+    # Devnet's bootstrap window accepts a registration in its blocks: that is
+    # the chain a fleet renews against, not the genesis one.
+    wallet = WalletService(DEVNET, service.chain.state, chain=service.chain)
+    service.submit_transaction(wallet.build_register(keypair, engine="stockfish-19"))
+    assert NodeMiner(service, wallet.address_for(keypair)).mine_once() is not None
+    storage = Storage(data_dir / "chain.sqlite")
+    try:
+        persist_chain(service.chain, storage)
+    finally:
+        storage.close()
+        service.close()
+
+    renew = runner.invoke(
+        app,
+        [
+            "--data-dir",
+            str(data_dir),
+            "miner",
+            "renew",
+            "--network",
+            "devnet",
+            "--key",
+            str(faucet_key),
+            "--extend-epochs",
+            "5",
+        ],
+        env=env,
+    )
+    assert renew.exit_code == 0, renew.output
+    assert "renewed the registration" in renew.stdout
+    assert [tx.type for tx in recorded_node] == ["update_registration"]
+    assert recorded_node[0].payload["extend_epochs"] == 5
+
+
+def test_miner_renew_refuses_an_address_the_chain_has_never_registered(
+    data_dir: Path,
+    faucet_key: Path,
+    env: dict[str, str],
+    recorded_node: list[Any],
+) -> None:
+    """A lapsed registration and a missing one are different answers.
+
+    ``update_registration`` extends a lease that exists; it never creates one, so
+    a genesis-only chain must say "register before renewing" rather than submit a
+    transaction the transaction layer would reject.
+    """
+    result = runner.invoke(
+        app,
+        [
+            "--data-dir",
+            str(data_dir),
+            "miner",
+            "renew",
+            "--network",
+            "devnet",
+            "--key",
+            str(faucet_key),
+            "--extend-epochs",
+            "5",
+        ],
+        env=env,
+    )
+    assert result.exit_code == 1
+    assert "is not registered" in result.output
+    assert recorded_node == []
+
+
 def test_miner_register_accepts_a_chain_registered_token_variant(
     data_dir: Path,
     faucet_key: Path,

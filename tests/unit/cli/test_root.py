@@ -19,6 +19,7 @@ def test_m4_help_lists_the_new_commands() -> None:
         ("node", "run"),
         ("miner", "run"),
         ("miner", "register"),
+        ("miner", "renew"),
         ("miner", "availability"),
         ("miner", "reveal"),
         ("chain", "info"),

@@ -22,21 +22,19 @@ own.
 
 from __future__ import annotations
 
-import contextlib
 import logging
-import signal
-import threading
-from collections.abc import Callable, Iterator
+import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from threading import Event, Thread
-from typing import Any
 
 from sccp.errors import SccpError
 from sccp.node.abuse import forwarded_allow_ips, trust_proxy_enabled
 from sccp.node.app import create_app
 from sccp.node.discovery import discover, vet_peer
 from sccp.node.miner import NodeMiner, proof_summary
+from sccp.node.server import SHUTDOWN_TIMEOUT_SECONDS, signal_safe_server
 from sccp.node.service import HttpPeerClient, NodeService, sync_peers
 
 logger = logging.getLogger(__name__)
@@ -47,56 +45,6 @@ JOIN_TIMEOUT_SECONDS = 5.0
 A worker sleeps in ``Event.wait``, so it notices the stop event immediately; the
 timeout bounds a worker stuck inside a request, it is not the normal path.
 """
-
-SHUTDOWN_TIMEOUT_SECONDS = 5
-"""How long uvicorn keeps the socket open draining connections after a stop.
-
-Unbounded by default, which means a client that opened a connection and stopped
-reading -- a relay mid-retry, a peer on a stalled TCP window -- keeps the process
-alive until its supervisor kills it. A container supervisor reads that as the
-node refusing to stop and force-kills it, so every restart spends the whole grace
-period in a state that serves nothing: with the timeout the restart is bounded
-and the time goes to serving again instead.
-"""
-
-
-def _signal_safe_server(config: Any) -> Any:
-    """Build the uvicorn server that :meth:`NodeRuntime.serve` serves with.
-
-    ``uvicorn.Server.capture_signals`` runs the graceful shutdown and then
-    re-raises the signal it handled with the original handler restored, so the
-    interpreter dies inside ``server.run()`` and ``serve``'s ``finally`` never
-    runs: no worker joins, no ``Storage.close``, no tip snapshot. ``docker stop``
-    and a supervisor's restart are both SIGTERM -- exactly the path where the tip
-    snapshot decides whether the next start replays the whole chain -- so the
-    runtime installs uvicorn's own handler (same flag, same double-Ctrl-C escape)
-    itself and lets the shutdown return, so a signalled node still leaves its
-    tip on disk.
-
-    ``uvicorn`` is imported here rather than at module scope so the commands that
-    never serve HTTP do not pay for it.
-    """
-    import uvicorn
-
-    class Server(uvicorn.Server):
-        @contextlib.contextmanager
-        def capture_signals(self) -> Iterator[None]:
-            # uvicorn's ``capture_signals`` without the ``raise_signal`` it does
-            # after restoring the handlers.
-            if threading.current_thread() is not threading.main_thread():
-                yield
-                return
-            handlers = {
-                signum: signal.signal(signum, self.handle_exit)
-                for signum in (signal.SIGINT, signal.SIGTERM)
-            }
-            try:
-                yield
-            finally:
-                for signum, handler in handlers.items():
-                    signal.signal(signum, handler)
-
-    return Server(config)
 
 
 def pinned_peer_client(url: str) -> HttpPeerClient:
@@ -183,7 +131,7 @@ class NodeRuntime:
             ssl_keyfile=None if self.tls_key is None else str(self.tls_key),
             timeout_graceful_shutdown=SHUTDOWN_TIMEOUT_SECONDS,
         )
-        server = _signal_safe_server(config)
+        server = signal_safe_server(config)
         self._server = server
         self.start()
         try:
@@ -215,7 +163,10 @@ class NodeRuntime:
         """
         try:
             height = self.service.persist_snapshot()
-        except SccpError as exc:
+        except (SccpError, sqlite3.Error) as exc:
+            # A storage engine that refuses the write -- a full or read-only
+            # volume -- is the case this guard exists for, and it is not an
+            # ``SccpError``: shutdown must not depend on the cache it writes.
             self._report(f"could not snapshot the tip on shutdown: {exc}")
             return
         if height is not None:

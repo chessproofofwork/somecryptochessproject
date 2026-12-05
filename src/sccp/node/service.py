@@ -17,6 +17,7 @@ import json
 import logging
 import os
 import random
+import sqlite3
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -423,13 +424,17 @@ class NodeService:
         genesis (see :meth:`persist_snapshot`); the write lock is held across the
         close so a miner still finishing a block cannot write into a closed
         handle. The snapshot is a cache, so a failure is logged and the handle is
-        released anyway.
+        released anyway -- including a storage engine that refuses the write,
+        which is a ``sqlite3.Error`` and not an ``SccpError``: a full or
+        read-only volume must not turn a shutdown into an exception, and a
+        blocked ``close`` leaves the database open for as long as the process
+        lasts.
         """
         if self.storage is not None:
             with self.write_lock:
                 try:
                     self.persist_snapshot()
-                except SccpError as exc:
+                except (SccpError, sqlite3.Error) as exc:
                     logger.warning("could not snapshot the tip on shutdown: %s", exc)
                 self.storage.close()
                 self.storage = None

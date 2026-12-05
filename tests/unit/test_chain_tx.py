@@ -342,6 +342,62 @@ def test_update_registration_cannot_set_an_endpoint(
     assert _reason(_resigned(nothing, alice), ledger) is TxFailure.SCHEMA
 
 
+def test_update_registration_extends_the_lease_without_a_second_bond(
+    ledger: State, protocol_accounts: Mapping[str, Any]
+) -> None:
+    """The lease can be extended, which is the only alternative to re-bonding.
+
+    ``registration_epochs`` is a lease, not a seat for life: a fleet that never
+    extends it falls off every roster in the same epoch, and on the testnet that
+    stopped finality and the pairing loop at epoch 25. The state machine always
+    applied ``extend_epochs``; the wallet could not build the transaction, so a
+    renewal meant a second ``register`` and a second bond.
+    """
+    alice = protocol_accounts["alice"]
+    params = _params(min_bond=1_000)
+    wallet = _wallet(ledger, params)
+    register = wallet.build_register(alice.keypair, engine="mock-v1", bond=5_000)
+    apply_transaction(ledger, register, height=HEIGHT)
+    before = ledger.account(alice.address)
+    lease = before.registered_until_epoch
+    assert lease is not None
+    bonded = before.bonded
+
+    tx = wallet.build_update_registration(alice.keypair, extend_epochs=7)
+    _check(tx, ledger, params=params)
+    # The envelope carries the public key; the lease is the only change.
+    assert set(tx.payload) == {"public_key", "extend_epochs"}
+    apply_transaction(ledger, tx, height=HEIGHT)
+    after = ledger.account(alice.address)
+    assert after.registered_until_epoch == lease + 7
+    assert after.bonded == bonded
+
+
+def test_update_registration_needs_a_registration_and_a_change(
+    ledger: State, protocol_accounts: Mapping[str, Any]
+) -> None:
+    """Both refusals are built, not submitted: a transaction nobody can act on.
+
+    An address the ledger has never registered has no lease to move, and a
+    payload that changes nothing is what the transaction layer rejects as a
+    ``TYPE`` failure -- so the builder says which flag is missing instead of
+    letting the fleet submit a transaction that will only ever be refused.
+    """
+    from sccp.crypto.pq import hybrid_keypair_from_seed
+    from sccp.wallet.service import WalletServiceError
+
+    alice = protocol_accounts["alice"]
+    wallet = _wallet(ledger)
+    stranger = hybrid_keypair_from_seed(bytes([9]) * 32)
+    with pytest.raises(WalletServiceError, match="not registered"):
+        wallet.build_update_registration(stranger, extend_epochs=1)
+
+    with pytest.raises(WalletServiceError, match="needs extend_epochs, bond or engine"):
+        wallet.build_update_registration(alice.keypair)
+    with pytest.raises(WalletServiceError, match="must be positive"):
+        wallet.build_update_registration(alice.keypair, extend_epochs=0)
+
+
 def test_register_below_the_minimum_bond_is_rejected(
     ledger: State, protocol_accounts: Mapping[str, Any]
 ) -> None:
