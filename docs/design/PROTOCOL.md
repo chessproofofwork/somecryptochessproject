@@ -377,28 +377,14 @@ score(m) = SHA256("sccp/v1/pair" || network || beacon || u64(round) || address)
 ```
 
 Candidates with a positive quota are sorted by `(score, address)`. Adjacent
-candidates are paired from the front; when a pair breaks the cooldown window the
-second seat is swapped with the first later candidate that satisfies it, and the
-violation is accepted if no swap exists. An odd miner sits the round out.
+candidates are paired from the front. An odd miner sits the round out.
 
 - Hard constraints: distinct addresses, both in the roster, both with quota.
-- Soft constraint: a recent opponent, when `opponent_cooldown > 0`. It is the
-  only one, and it is chain state: `State.open_epoch` writes each member's
-  `recent_opponents` as the opponents it played inside `opponent_cooldown`, read
-  from `MinerStats.last_opponent_epoch`. `NetworkParams.roster_recency_height`
-  names the first boundary that fills it; `None`, what every chain launched by
-  this tree carries, means every epoch.
-  The window is read when the epoch opens, so a game settled at or after that
-  boundary is in no hint for the epoch it opened: a rematch the record cannot
-  steer away from is paired, accepted and settled. That is the whole of the
-  constraint. There is no second check against the live counters, because one
-  would refuse games a relay had just paired from the record the chain serves.
 - Nothing else may move a pair. The roster is the epoch record's: `public_key`,
-  `max_games`, `variant` and `recent_opponents`. `roster_root` commits the public
-  key and the quota, plus the variant when it is not `standard` (section 11), and
-  the record itself, which is consensus state, carries the cooldown window. A
-  relay has no second source to consult: the pairing is the beacon's, and every
-  node that reads the epoch record derives the same list.
+  `max_games` and `variant`. `roster_root` commits the public key and the quota,
+  plus the variant when it is not `standard` (section 11). A relay has no second
+  source to consult: the pairing is the beacon's, and every node that reads the
+  epoch record derives the same list.
   Earlier revisions let a node project a funder, a subnet and an ASN off chain
   and let those steer a pair; a fact the chain could not derive meant a matchup
   `verify_pairing` refused, so the game could not settle, and two honest miners
@@ -406,12 +392,16 @@ violation is accepted if no swap exists. An odd miner sits the round out.
   clustering information itself is still available -- an indexer can derive who
   paid for an identity and publish it (section 14.1) -- but it is reported, not
   acted on, and no part of the protocol reads it.
+  A later revision carried a per-miner opponent-cooldown window instead, and
+  swapped a seat away from a recent opponent while another candidate existed.
+  That is gone too: the window was one more input a relay and a block had to
+  agree on, and a rematch is cheaper to price with the bond than to forbid in
+  consensus (WHITEPAPER.md 10.5). Two miners the beacon draws together play,
+  whether they played last epoch or not.
 - Verification recomputes the pairing from the roster it is handed and requires
   the proof's matchup to be the one that comes out, so every constraint that can
-  change the result has to travel with the roster. `recent_opponents` does, in
-  the epoch record; nothing else does. This recomputation is where the cooldown
-  is enforced: a proof for a rematch the hint steered the round away from is
-  refused (`pairing`), and one for a rematch the round could not avoid settles.
+  change the result has to travel with the roster. The roster, the beacon and the
+  round are the whole input; nothing else does.
 - Quota defaults to `max(0, min(max_games, rounds_per_epoch) - round)`: one game
   per miner per round, so a booked quota of `g` allows `g` rounds. Explicit
   quotas override the default.
@@ -1356,9 +1346,9 @@ nothing in it reads a clock, a random source or the network. It holds one
 | `registered_until_epoch`, `engine`, `unbonding_height`, `banned_until` | registration and bond lifecycle |
 
 alongside the proof and match registries (`game_hash -> proof_id`, match id ->
-epoch/round/seats), per-miner stats (wins, games, last opponent epoch, which is
-what the opponent cooldown reads), per-epoch records (beacon, roster, quotas,
-matchable flag), the availability commitments and reveals (by epoch), the clock
+epoch/round/seats), per-miner stats (wins, games), per-epoch records (beacon,
+roster, quotas, matchable flag), the availability commitments and reveals (by
+epoch), the clock
 witness registry, open/closed timeout claims, the DEX pools
 (`pool_id -> {asset_a, asset_b, reserve_a, reserve_b, total_shares, shares}`) and
 the live commit-reveal records
@@ -1528,18 +1518,11 @@ the winner on that roster; use a `game_hash` and `proof_id` not already on the
 chain and not repeated in the block; sit inside
 `(epoch_end, epoch_end + claim_window]`, i.e. settle from the first block of the
 next epoch until the claim window closes; carry the matchup the epoch roster and
-beacon derive, which is where `opponent_cooldown` applies -- a rematch of two
-miners that either one's `recent_opponents` lists is refused when the round could
-have paired them differently (a cooldown of `0` disables the rule, which is how
-testnet and devnet let a small roster settle every game it plays; mainnet keeps
-`4`); declare `low_ply` as `plies < variant.min_plies`; and carry
-`move_evidence` only for `checkmate` and `clock_evidence` for `time_forfeit`.
-The cooldown is measured once, on the roster section 7 describes: `open_epoch`
-fills `recent_opponents` from `MinerStats.last_opponent_epoch`, a relay pairs
-from that record, and a block recomputes the same pairing from it, so the window
-a relay steers by and the window a block refuses by are one object. The counters
-are not read again here: they move as proofs apply, and a record opened at a
-boundary cannot carry what the block that opened it settles.
+beacon derive, which is the only pairing rule (section 7) -- a rematch of two
+miners the beacon draws together is paired and settles like any other, because
+nothing else may move a pair; declare `low_ply` as `plies < variant.min_plies`;
+and carry `move_evidence` only for `checkmate` and `clock_evidence` for
+`time_forfeit`.
 Proofs are ordered by `proof_id`, which makes the body canonical.
 
 The exception is the *heartbeat*: past the bootstrap window a block may instead

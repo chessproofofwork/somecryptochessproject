@@ -704,7 +704,6 @@ export interface RosterMemberView {
   funder?: string | null;
   subnet?: string | null;
   asn?: number | null;
-  recent_opponents?: string[];
 }
 
 /** A derived epoch beacon with the reveals it commits to. */

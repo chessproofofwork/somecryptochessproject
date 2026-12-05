@@ -1004,7 +1004,6 @@ class Matchmaker:
                 epoch=self.beacon.epoch,
                 round_number=round_number,
                 rounds_per_epoch=self.params.rounds_per_epoch,
-                opponent_cooldown=self.params.opponent_cooldown,
             )
             now = self._now()
             created: list[MatchSession] = []
@@ -1469,7 +1468,6 @@ class Matchmaker:
             roster[address] = RosterEntry(
                 address=address,
                 max_games=member.max_games,
-                recent_opponents=member.recent_opponents,
                 variant=member.variant,
             )
             public_keys[address] = member.public_key

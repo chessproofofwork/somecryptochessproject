@@ -7,13 +7,10 @@ JSON because they are internal ordering keys, never a signed payload:
 
 ``score(m) = SHA256("sccp/v1/pair" || network || beacon || u64(round) || address)``
 
-Hard constraints (distinct addresses, quota remaining) are never violated. The
-one soft constraint is the cooldown window, and it is repaired by swapping the
-second seat with a later candidate; if no swap fixes the pair the violation is
-accepted, because keeping the epoch alive beats a rematch nicety. Nothing here
-reads a fact the chain cannot derive: the cooldown comes from the epoch record's
-``recent_opponents``, so :func:`verify_pairing` recomputes the same list a relay
-produced.
+Pairing is the beacon's alone: the score is the only thing that orders a round,
+so no operator can steer who it meets and no relay can serve a matchup the chain
+cannot re-derive. The hard constraints are distinct addresses and quota
+remaining, and neither is ever relaxed.
 """
 
 from __future__ import annotations
@@ -37,11 +34,10 @@ COLOUR_TAG: Final = b"color"
 
 @dataclass(frozen=True, slots=True)
 class RosterEntry:
-    """A matchable miner and the cooldown metadata known about it."""
+    """A matchable miner: its address, quota and variant."""
 
     address: str
     max_games: int = 1
-    recent_opponents: tuple[str, ...] = ()
     variant: str = STANDARD_VARIANT
 
 
@@ -127,13 +123,6 @@ def _default_quotas(
     }
 
 
-def _violates(a: RosterEntry, b: RosterEntry, opponent_cooldown: int) -> bool:
-    """Whether pairing ``a`` with ``b`` breaks the cooldown window."""
-    if opponent_cooldown <= 0:
-        return False
-    return b.address in a.recent_opponents or a.address in b.recent_opponents
-
-
 def _matchup(
     network: str,
     epoch: int,
@@ -168,7 +157,6 @@ def pair(
     round_number: int,
     rounds_per_epoch: int,
     quotas: Mapping[str, int] | None = None,
-    opponent_cooldown: int = 0,
 ) -> list[Matchup]:
     """Pair one round's candidates, deterministically and respecting quotas.
 
@@ -188,10 +176,6 @@ def pair(
         raise PairingError("rounds_per_epoch must be an integer")
     if rounds_per_epoch < 1:
         raise PairingError("rounds_per_epoch must be at least 1")
-    if not isinstance(opponent_cooldown, int) or isinstance(opponent_cooldown, bool):
-        raise PairingError("opponent_cooldown must be an integer")
-    if opponent_cooldown < 0:
-        raise PairingError("opponent_cooldown must not be negative")
     _check_roster(roster)
 
     if quotas is None:
@@ -232,21 +216,6 @@ def pair(
         while index + 1 < len(group):
             first = group[index]
             second = group[index + 1]
-            if _violates(first, second, opponent_cooldown):
-                replacement = next(
-                    (
-                        position
-                        for position in range(index + 2, len(group))
-                        if not _violates(first, group[position], opponent_cooldown)
-                    ),
-                    None,
-                )
-                if replacement is not None:
-                    group[index + 1], group[replacement] = (
-                        group[replacement],
-                        group[index + 1],
-                    )
-                    second = group[index + 1]
             matchups.append(
                 _matchup(
                     network,
@@ -272,7 +241,6 @@ def verify_pairing(
     *,
     rounds_per_epoch: int,
     quotas: Mapping[str, int] | None = None,
-    opponent_cooldown: int = 0,
 ) -> bool:
     """Return whether ``matchup`` is exactly what :func:`pair` emits."""
     try:
@@ -284,7 +252,6 @@ def verify_pairing(
             round_number=matchup.round,
             rounds_per_epoch=rounds_per_epoch,
             quotas=quotas,
-            opponent_cooldown=opponent_cooldown,
         )
     except PairingError:
         return False

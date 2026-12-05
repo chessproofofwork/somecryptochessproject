@@ -136,14 +136,15 @@ it, and only the first is consensus:
 1. **The quota.** Five games per epoch per identity is the hard ceiling. No
    amount of capital buys more games from one identity; it buys more identities.
 2. **The beacon decides the opponent.** `protocol/pairing.py` sorts the round's
-   candidates by a score over the beacon and pairs neighbours, with one exception:
-   a pair that played inside `opponent_cooldown` is separated when another
-   candidate is available, and that window travels in the epoch record so a
-   verifier recomputes the same list. A pair that wants to play itself can only
-   be drawn against itself. An earlier revision also separated pairs on a node's
-   off-chain funder, subnet and ASN projection; that was removed because the chain
-   could not reproduce the resulting matchup, so the games did not settle
-   (`WHITEPAPER.md` sections 10.5 and 13.3).
+   candidates by a score over the beacon and pairs neighbours; distinct
+   addresses and remaining quota are the only constraints. A pair that wants to
+   play itself can only be drawn against itself, and a rematch the draw makes is
+   played like any other game. Earlier revisions separated pairs on a
+   node-derived funder/subnet/ASN projection and later on an epoch-roster
+   opponent-cooldown window; both were removed because each was an input a relay
+   and a block had to agree on, and a mismatch there cost liveness rather than
+   collusion (`WHITEPAPER.md` sections 10.5 and 13.3). Rematch friction is the
+   bond's job, not consensus's.
 3. **Detection and slashing.** There is no consensus rule that proves
    self-play; only timeout and stall evidence is slashable (10% of the loser's
    bond on a proven stall). A self-play pair that plays legal chess is

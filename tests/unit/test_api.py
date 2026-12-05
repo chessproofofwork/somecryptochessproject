@@ -999,21 +999,33 @@ def test_a_request_never_enters_fastapis_opentelemetry_path(
 ) -> None:
     """A FastAPI/OpenTelemetry skew must not be able to break every route.
 
-    FastAPI 0.162's native telemetry calls ``opentelemetry._logs.get_logger`` with
-    positional arguments; ``opentelemetry-api`` 1.46.0 made them keyword-only, so
-    every request that entered the hook raised ``TypeError`` -- 144 tests in CI
+    FastAPI 0.162's native telemetry called ``opentelemetry._logs.get_logger``
+    with positional arguments; ``opentelemetry-api`` 1.46.0 made them keyword-only,
+    so every request that entered the hook raised ``TypeError`` -- 144 tests in CI
     while the same commit passed locally on 1.45.2. sccp emits no OpenTelemetry,
-    so every app opts out (``sccp.telemetry``). This fakes an *installed*
-    provider -- the only way the hook turns itself on -- and then refuses the OTel
-    logger outright: the request still has to be served.
+    so every app opts out (``sccp.telemetry``). This fakes an *installed* provider
+    -- the only way the hook turns itself on -- and then refuses the hook's entry
+    point: the request still has to be served.
+
+    The probe is the middleware, not the OpenTelemetry names inside it: FastAPI
+    0.165 moved those (the module-level ``_logs`` a previous version of this test
+    named is gone), so a test bound to them fails on upgrade instead of on the
+    behaviour it guards.
     """
+    from fastapi import FastAPI
     from fastapi.telemetry import _asgi
 
     def refuse(*args: Any, **kwargs: Any) -> Any:
         raise AssertionError("the request entered FastAPI's OpenTelemetry path")
 
     monkeypatch.setattr(_asgi, "_unconfigured", lambda provider: False)
-    monkeypatch.setattr(_asgi._logs, "get_logger", refuse)
+    monkeypatch.setattr(_asgi.NativeTelemetry, "__call__", refuse)
+
+    # Positive control: an app that does not opt out does enter the hook, so a
+    # served request below means the opt-out did the work, not a dead probe.
+    with pytest.raises(AssertionError, match="OpenTelemetry"), client_for(FastAPI()) as armed:
+        armed.get("/")
+
     service = _node()
     with _client(service) as client:
         assert client.get("/v1/status").status_code == 200

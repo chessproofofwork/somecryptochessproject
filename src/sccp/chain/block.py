@@ -657,18 +657,12 @@ def _proof_context(
         # The variant travels with the seat: a Chess960 proof is checked against
         # the same-variant half of the roster (PROTOCOL.md section 12.1), so
         # dropping it here would fail every C960 seat as "registered for
-        # 'standard'". ``recent_opponents`` travels for the same reason: the
-        # record carries the cooldown window the roster was opened with, and the
-        # relay pairs from this very record. Dropping it would make verification
-        # recompute a pairing the relay never produced, refusing every match the
-        # cooldown steered away from a rematch (section 7) -- a wasted game turns
-        # into a block that cannot be settled.
+        # 'standard'".
         roster={
             address: RosterEntry(
                 address=address,
                 max_games=member.max_games,
                 variant=member.variant,
-                recent_opponents=member.recent_opponents,
             )
             for address, member in record.roster.items()
         },
@@ -770,16 +764,6 @@ def check_proof(  # noqa: C901  complexity 25
             BlockFailure.PROOFS,
             f"win from height {ended} is older than the {params.claim_window}-block claim window",
         )
-    # The opponent cooldown is not a second rule here. ``verify_win_proof`` below
-    # re-derives the round's pairing from the epoch record's roster, which carries
-    # ``recent_opponents``, so a rematch the pairing steered away from is already
-    # refused there -- and one the pairing could not avoid settles, which is the
-    # soft constraint PROTOCOL.md section 7 describes. Judging the proof against
-    # the live counters as well made a third window: the record is filled when the
-    # epoch opens, before that same block's proofs apply, so its hint can never
-    # name an opponent within one epoch of the boundary. A rematch paired from
-    # the hint was then refused by ``check_proof`` and by nothing else, and a
-    # game two miners legally played could not be settled by anyone.
     variant_params = work.variant(proof.variant)
     if proof.low_ply != (proof.plies < variant_params.min_plies):
         _fail(
@@ -843,7 +827,6 @@ def _apply_proof(
         stats = work.stats(address)
         stats.games += 1
         stats.wins += delta
-        stats.last_opponent_epoch[proof.loser if delta else proof.winner] = proof.epoch
     if proof.termination == "time_forfeit" and proof.timeout_claim_id is not None:
         try:
             claim = timeout.finalise_claim(work, proof.timeout_claim_id, header.height)

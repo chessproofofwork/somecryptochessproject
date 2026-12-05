@@ -3031,16 +3031,6 @@
             "pattern": "^[0-9a-f]{3970}$",
             "type": "string"
           },
-          "recent_opponents": {
-            "default": [],
-            "items": {
-              "maxLength": 90,
-              "minLength": 8,
-              "pattern": "^[a-z0-9]+$",
-              "type": "string"
-            },
-            "type": "array"
-          },
           "variant": {
             "default": "standard",
             "maxLength": 32,
