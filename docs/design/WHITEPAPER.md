@@ -1345,6 +1345,7 @@ block chain.
 | `register` | Register a miner, lock the registration bond and choose a chess variant |
 | `register_token` | Permissionlessly create a variant token and fix its immutable asset, ruleset and issuance |
 | `register_witness` | Register a bonded clock witness |
+| `unregister_witness` | End a clock-witness seat and start unbonding its bond |
 | `update_registration` | Change metadata, extend registration, adjust bond |
 | `unregister` | Begin unbonding |
 | `withdraw_bond` | Withdraw a matured bond |

@@ -31,6 +31,8 @@ def test_m4_help_lists_the_new_commands() -> None:
         ("wallet", "history"),
         ("faucet", "send"),
         ("witness", "register"),
+        ("witness", "unregister"),
+        ("witness", "withdraw"),
         ("witness", "run"),
     ):
         result = runner.invoke(app, [group, "--help"])

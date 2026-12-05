@@ -982,6 +982,7 @@ class NodeService:
         if not validate_address(address, self.params):
             raise AddressError(f"{address!r} is not a {self.params.network_id} address")
         account = self.chain.state.account(address)
+        seat = self.chain.state.witnesses.get(address)
         return AccountView(
             network=self.params.network_id,
             address=address,
@@ -991,6 +992,9 @@ class NodeService:
             total=account.total,
             nonce=account.nonce,
             registered_until_epoch=account.registered_until_epoch,
+            witness_bond=None if seat is None else seat.bond,
+            witness_until_epoch=None if seat is None else seat.until_epoch,
+            unbonding_height=account.unbonding_height,
             engine=account.engine,
             variant=account.variant,
             assets=dict(sorted(account.assets.items())),

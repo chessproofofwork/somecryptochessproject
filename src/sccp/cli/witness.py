@@ -104,6 +104,113 @@ def witness_register(
     typer.echo(f"txid: {payload['txid']}")
 
 
+@witness_app.command("unregister")
+def witness_unregister(
+    ctx: typer.Context,
+    key: Annotated[Path, typer.Option("--key", help="Keyfile to release the seat of.")],
+    node: Annotated[
+        str | None,
+        typer.Option("--node", help="Node base URL that receives the transaction."),
+    ] = None,
+    network: Annotated[
+        str | None,
+        typer.Option("--network", help="Require the keyfile to belong to this network."),
+    ] = None,
+) -> None:
+    """Stop witnessing and start unbonding the seat's bond.
+
+    A witness seat locks its bond and nothing returns it on its own: the miner
+    ``unregister`` needs a registration lease, which a witness-only key never
+    has. This starts ``unbond_delay``; the bond itself moves back to spendable
+    with a later ``sccp witness withdraw``, so evidence against the seat can
+    still land in between.
+
+    The seat keeps signing for the rest of the current epoch and drops out of
+    ``active_witnesses`` at the boundary, so stopping does not change the quorum
+    a flag in flight is settled against.
+    """
+    passphrase = _passphrase(ctx, confirm=False)
+    wallet = _run(lambda: load_wallet(key, passphrase))
+    _check_network(ctx, network, wallet.network)
+    params = wallet.network_params
+    with _local_node(ctx, params.network_id) as service:
+        state = service.chain.state
+        record = state.witnesses.get(wallet.address)
+        bond = record.bond if record is not None else state.account(wallet.address).bonded
+        tx = _run(
+            lambda: WalletService(params, state, chain=service.chain).build_unregister_witness(
+                wallet.signer
+            )
+        )
+        unbonding_height = state.height + 1 + params.unbond_delay
+    receipt = _submit_transaction(ctx, node or DEFAULT_NODE_URL, tx)
+    payload = {
+        "txid": txid(tx),
+        "network": params.network_id,
+        "witness": wallet.address,
+        "bond": bond,
+        "unbond_delay": params.unbond_delay,
+        "withdraw_after_height": unbonding_height,
+        "accepted": receipt.get("accepted"),
+    }
+    if _options(ctx).json_output:
+        _echo_json(payload)
+        return
+    typer.echo(f"unregistered the witness seat of {wallet.address}")
+    typer.echo(
+        f"{_coins(bond)} bond starts unbonding; withdraw it with "
+        f"`sccp witness withdraw --key {key}` at height {unbonding_height}"
+    )
+    typer.echo(f"txid: {payload['txid']}")
+
+
+@witness_app.command("withdraw")
+def witness_withdraw(
+    ctx: typer.Context,
+    key: Annotated[Path, typer.Option("--key", help="Keyfile whose bond to withdraw.")],
+    node: Annotated[
+        str | None,
+        typer.Option("--node", help="Node base URL that receives the transaction."),
+    ] = None,
+    network: Annotated[
+        str | None,
+        typer.Option("--network", help="Require the keyfile to belong to this network."),
+    ] = None,
+) -> None:
+    """Move an unbonded clock-witness bond back to spendable.
+
+    The second half of ``sccp witness unregister``: once ``unbond_delay`` blocks
+    have passed, this pays the whole bonded balance back and drops the witness
+    record. Run it before the delay and the chain refuses, saying which height
+    the bond frees at.
+    """
+    passphrase = _passphrase(ctx, confirm=False)
+    wallet = _run(lambda: load_wallet(key, passphrase))
+    _check_network(ctx, network, wallet.network)
+    params = wallet.network_params
+    with _local_node(ctx, params.network_id) as service:
+        state = service.chain.state
+        bonded = state.account(wallet.address).bonded
+        tx = _run(
+            lambda: WalletService(params, state, chain=service.chain).build_withdraw_bond(
+                wallet.signer
+            )
+        )
+    receipt = _submit_transaction(ctx, node or DEFAULT_NODE_URL, tx)
+    payload = {
+        "txid": txid(tx),
+        "network": params.network_id,
+        "witness": wallet.address,
+        "bond": bonded,
+        "accepted": receipt.get("accepted"),
+    }
+    if _options(ctx).json_output:
+        _echo_json(payload)
+        return
+    typer.echo(f"withdrew the {_coins(bonded)} bond of {wallet.address} to its spendable balance")
+    typer.echo(f"txid: {payload['txid']}")
+
+
 @witness_app.command("run")
 def witness_run(
     ctx: typer.Context,

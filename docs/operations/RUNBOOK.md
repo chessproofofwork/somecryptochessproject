@@ -62,12 +62,15 @@ Healthy after a deploy means:
 
 Those criteria describe a fresh deploy. The bootstrap registers the fixed miners
 and all three witnesses once for `registration_epochs` (20 testnet epochs,
-roughly 50 minutes at the configured five-block, 30-second epoch), and no service
-renews a fixed seat or a witness while it stays up. After that window the node
-and the drip still run, so height advances on heartbeat blocks, but the bootstrap
-registrations have lapsed: `/v1/status` reports `witnesses: 0`, and the relay
-opens no rounds until the stack is reset. A role seat re-registers only when the
-traffic fleet starts it again.
+roughly 50 minutes at the configured five-block, 30-second epoch), and the
+`keeper` service is what keeps them alive past it: every 30 seconds it reads each
+fixed seat's lease and renews the ones within `--lead-epochs` of running out
+(`docker compose logs keeper` shows one line per renewal). A role seat has no
+renewal -- it re-registers when the traffic fleet starts it again -- so the two
+`traffic` seats are the part of the roster that still lapses. If the keeper is
+not running (or its keys cannot pay the fee) the old failure returns: `/v1/status`
+reports `witnesses: 0`, and the relay opens no rounds until the seats are renewed
+by hand (`sccp miner renew`, `sccp witness register`).
 
 `deploy/check_testnet_stack.py` automates the first two checks. The deploy
 workflow runs it inside the node container, then runs it a second time inside the
@@ -465,8 +468,10 @@ Race and reporting:
   Bring a witness back (`docker compose up -d witness-2 witness-3`), and the next
   poll opens the round by itself while its on-chain registration still covers the
   epoch. Registration is a lease, not a seat for life: the bootstrap registers
-  each witness once for `registration_epochs` (20 testnet epochs), and neither
-  the stack nor the relay renews one. Renew a seat before its window closes with
+  each witness once for `registration_epochs` (20 testnet epochs), and the
+  `keeper` service renews it -- but only while that container is running, which
+  is the first thing to check (`docker compose ps keeper`, then `docker compose
+  logs keeper`). Renew a seat by hand before its window closes with
   `sccp witness register --key ./stack/keys/witness-1.key` (`--bond N` to raise
   the stake): registering a key that already holds a seat is a *renewal*, so the
   chain carries the bond the seat holds and only moves `until_epoch` to
@@ -475,7 +480,9 @@ Race and reporting:
   nodes run that rule; run the command rather than a fresh bootstrap. Do not
   re-run the bootstrap against the running node: it posts no blocks. Never "fix"
   this on testnet or mainnet with `--allow-unwitnessed-rounds`; that flag is for
-  a devnet, which runs no witness service at all.
+  a devnet, which runs no witness service at all. `/v1/accounts/{address}` reports
+  `witness_bond` and `witness_until_epoch` for a key that holds a seat, which is
+  the quickest way to tell a lapsed seat from a stopped process.
 - **a claim the chain refuses** means quorum was not met or a receipt did not
   verify: read the miner log for `the match was flagged but no witness has a
   complete bundle` (no witness polled the flag) or `evidence does not verify`

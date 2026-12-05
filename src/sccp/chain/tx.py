@@ -419,6 +419,7 @@ ALLOWED: dict[TxType, frozenset[str]] = {
     TxType.TRANSFER: frozenset({"to", "amount", "asset", "public_key"}),
     TxType.REGISTER: frozenset({"public_key", "engine", "bond", "variant"}),
     TxType.REGISTER_WITNESS: frozenset({"public_key", "bond"}),
+    TxType.UNREGISTER_WITNESS: frozenset({"public_key"}),
     TxType.UPDATE_REGISTRATION: frozenset({"engine", "extend_epochs", "bond", "public_key"}),
     TxType.UNREGISTER: frozenset({"public_key"}),
     TxType.WITHDRAW_BOND: frozenset({"public_key"}),
@@ -797,9 +798,10 @@ def _validate_register_witness(
     A seat lasts ``registration_epochs``, which is a lease and not a seat for
     life: a witness that lapses stops counting toward ``clock_witness_quorum``,
     and below quorum a flag can never settle, so the relay stops pairing. Until
-    this rule existed a lapsed seat could not be renewed *or* released -- the
-    address could not register again and holds no miner lease to unregister --
-    which made every chain unrecoverable ``registration_epochs`` after bootstrap.
+    this rule existed a lapsed seat could not be renewed at all -- the address
+    could not register again, and a witness that holds no miner lease has no
+    ``unregister`` either -- which made every chain unrecoverable
+    ``registration_epochs`` after bootstrap.
 
     Renewal is allowed while the seat is still live, not only after it lapses:
     that is what lets a fleet extend a window before it closes, instead of
@@ -830,6 +832,46 @@ def _validate_register_witness(
     # ``bond - carried`` is what the renewal actually locks, and nothing when the
     # seat is being renewed at its current stake.
     _require_balance(state, tx.sender, bond - carried + tx.fee, "the witness bond")
+
+
+def _validate_unregister_witness(
+    params: NetworkParams, state: State, tx: Transaction, height: int
+) -> None:
+    """Validate a clock witness releasing the bond behind its seat.
+
+    A witness seat locks a bond and nothing hands it back: ``unregister`` is the
+    miner's exit and needs ``registered_until_epoch``, which a witness-only
+    account never has. Without this type a witness that stopped witnessing left
+    its bond in ``account.bonded`` with no transaction able to move it back to
+    spendable -- the same one-way door ``register_witness`` used to be at the
+    other end of the seat's life.
+
+    Releasing is two steps, exactly as it is for a miner: this starts
+    ``unbond_delay`` and ``withdraw_bond`` moves the money once it has elapsed.
+    The delay is the window evidence still lands in: the record survives until
+    the withdrawal, so a witness that equivocated and then unregistered is still
+    slashable.
+
+    A miner is refused here because its bond and its lease are one pot in this
+    state model: ``unregister`` is the transaction that ends that pot, and
+    letting two rules start an unbonding for one account would leave the
+    withdrawal unable to say which one it was paying out.
+    """
+    _check_unknown_keys(tx.payload, ALLOWED[TxType.UNREGISTER_WITNESS])
+    account = state.account(tx.sender)
+    if account.registered_until_epoch is not None:
+        _fail(
+            TxFailure.REGISTRATION,
+            f"{tx.sender} also holds a miner registration; unregister that lease, "
+            "which releases the whole bond",
+        )
+    if account.unbonding_height is not None:
+        _fail(TxFailure.REGISTRATION, f"{tx.sender} is already unbonding")
+    if tx.sender not in state.witnesses and account.bonded == 0:
+        _fail(
+            TxFailure.REGISTRATION,
+            f"{tx.sender} holds no clock-witness seat and no witness bond",
+        )
 
 
 def _validate_update_registration(
@@ -1166,6 +1208,7 @@ VALIDATORS = {
     TxType.TRANSFER: _validate_transfer,
     TxType.REGISTER: _validate_register,
     TxType.REGISTER_WITNESS: _validate_register_witness,
+    TxType.UNREGISTER_WITNESS: _validate_unregister_witness,
     TxType.UPDATE_REGISTRATION: _validate_update_registration,
     TxType.UNREGISTER: _validate_unregister,
     TxType.WITHDRAW_BOND: _validate_withdraw_bond,
@@ -1252,6 +1295,26 @@ def _apply_register_witness(state: State, tx: Transaction, height: int) -> None:
         registered_at_height=height,
         until_epoch=epoch_of(height, state.params) + state.params.registration_epochs,
     )
+
+
+def _apply_unregister_witness(state: State, tx: Transaction, height: int) -> None:
+    from sccp.chain.state import WitnessRecord
+
+    account = state.ensure(tx.sender)
+    record = state.witnesses.get(tx.sender)
+    if record is not None:
+        # The seat keeps signing for the rest of the current epoch and drops out
+        # of ``active_witnesses`` at the boundary, which is what ``unregister``
+        # does to a miner's lease: no flag is settled against a quorum that
+        # changed mid-epoch. The record itself stays until ``withdraw_bond``
+        # takes the bond, so evidence against the seat can still land.
+        state.witnesses[tx.sender] = WitnessRecord(
+            public_key=record.public_key,
+            bond=record.bond,
+            registered_at_height=record.registered_at_height,
+            until_epoch=min(record.until_epoch, epoch_of(height, state.params)),
+        )
+    account.unbonding_height = height + state.params.unbond_delay
 
 
 def _apply_update_registration(state: State, tx: Transaction, height: int) -> None:
@@ -1582,6 +1645,7 @@ APPLIERS = {
     TxType.TRANSFER: _apply_transfer,
     TxType.REGISTER: _apply_register,
     TxType.REGISTER_WITNESS: _apply_register_witness,
+    TxType.UNREGISTER_WITNESS: _apply_unregister_witness,
     TxType.UPDATE_REGISTRATION: _apply_update_registration,
     TxType.UNREGISTER: _apply_unregister,
     TxType.WITHDRAW_BOND: _apply_withdraw_bond,

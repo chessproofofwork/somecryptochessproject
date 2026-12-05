@@ -22,6 +22,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from deploy import keep_testnet_seats as keeper
 from deploy import seed_testnet_demo as seed
 from deploy import synthetic_testnet_traffic as traffic
 from deploy.init_testnet_stack import DEFAULT_PASSPHRASE, write_stack
@@ -43,6 +44,9 @@ BOOTSTRAP = "/app/deploy/bootstrap_testnet_stack.py"
 
 SEED = "deploy.seed_testnet_demo"
 """The demo pool and bridge seeder module, run with ``python -m``."""
+
+KEEPER = "/app/deploy/keep_testnet_seats.py"
+"""The lease-renewal service's script inside the container."""
 
 
 def _option_arguments(text: str, option: str) -> list[str]:
@@ -137,6 +141,33 @@ def test_the_bootstrap_funds_as_many_seats_as_the_traffic_asks_for() -> None:
 
     assert funded[funded.index("--seat-count") + 1] == "2"
     assert seated[seated.index("--extra-miners") + 1] == "2"
+
+
+def test_the_keeper_command_speaks_the_flags_the_keeper_accepts() -> None:
+    """Every seat is a lease, and this service is what keeps the fleet on chain.
+
+    `register` and `register_witness` both last `registration_epochs`; nothing
+    extends one by itself, and at 150 seconds an epoch a twenty-epoch lease is
+    under an hour. On 2026-11-30 the fleet lapsed at epoch 25 and the stack never
+    paired again. A stale flag here would put that back: the keeper would exit
+    and the containers would restart it in a loop, renewing nothing.
+    """
+    text = COMPOSE.read_text(encoding="utf-8")
+    argv = _service_arguments(text, KEEPER)
+    assert argv, "the keeper service lost its command"
+    parsed = keeper._parser().parse_args(argv)
+    assert parsed.node == "http://node:8645"
+    assert parsed.keys_dir == Path("/stack/keys")
+    assert parsed.passphrase_file == Path("/stack/passphrase")
+    assert parsed.lead_epochs == keeper.LEAD_EPOCHS > 0
+    assert parsed.poll_seconds > 0
+    assert not parsed.once, "a one-shot keeper renews once and then lapses with the fleet"
+
+    block = _service_block(text, "keeper")
+    # Read-only: the keeper reads keyfiles and signs, it never writes the stack.
+    assert "stack:/stack:ro" in block
+    assert "restart: unless-stopped" in block
+    assert "condition: service_completed_successfully" in block
 
 
 def test_the_seed_command_speaks_the_flags_the_seeder_accepts() -> None:

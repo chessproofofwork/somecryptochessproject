@@ -20,7 +20,7 @@ something to take when the identity misbehaves.
 | --- | --- | --- | --- | --- |
 | Miner registration | `min_bond` (500 ZQWX mainnet) | `Account.bonded` of the miner | `unregister` starts unbonding; `withdraw_bond` pays it back after `unbond_delay` (1,000 blocks) | Stall slash (10%); finality equivocation (100%) |
 | Miner top-up | any amount | same account | same | same |
-| Clock-witness registration | `clock_witness_bond` (50 ZQWX) | `WitnessRecord.bond` | renewing the seat (`register_witness` again) carries it; a witness that is also a miner releases it with its registration through `unregister`/`withdraw_bond` — there is no `unregister_witness`, so a witness-only account that stops witnessing leaves its bond locked | 100% on `slash_evidence` (contradictory receipts) |
+| Clock-witness registration | `clock_witness_bond` (50 ZQWX) | `WitnessRecord.bond` | renewing the seat (`register_witness` again) carries it; stopping releases it with `unregister_witness` (which starts `unbond_delay`) and `withdraw_bond` (which pays it back after) — on the CLI, `sccp witness unregister` and `sccp witness withdraw`. A witness that is also a miner releases it with its registration through `unregister`/`withdraw_bond`, and `unregister_witness` refuses a registered miner so the two exits never overlap | 100% on `slash_evidence` (contradictory receipts) |
 | Timeout claim | `min_timeout_bond` (10 ZQWX) | `TimeoutClaimRecord.bond` | returned to the claimant on dispute or on finalisation | Never. It is a hold, not a penalty; a false claim costs the fee and the settled dispute |
 | Finality attestation | none of its own | the miner's registration bond | not separately released | 100% of the account's bonded balance on proven checkpoint equivocation (`slash_equivocation`) |
 
@@ -36,7 +36,8 @@ height -- because that is the only behaviour a bond can make irrational.
 | Behaviour | Charge | Where |
 | --- | --- | --- |
 | Registering | `bond >= min_bond`, balance must cover bond + fee | `chain/tx.py: _validate_register` |
-| Unbonding | `unregister` sets `unbonding_height = height + unbond_delay`; the bond is unspendable until then | `_apply_unregister`, `_validate_withdraw_bond` |
+| Unbonding | `unregister` (a miner) or `unregister_witness` (a witness-only account) sets `unbonding_height = height + unbond_delay`; the bond is unspendable until then | `_apply_unregister`, `_apply_unregister_witness`, `_validate_withdraw_bond` |
+| Ending a witness seat | `until_epoch` is capped at the current epoch, so the seat drops out of `active_witnesses` at the boundary while the record stays for `slash_evidence` until the bond is withdrawn | `_apply_unregister_witness`, `_apply_withdraw_bond` |
 | Being in a roster | the account must be registered, bonded at `min_bond`, unexpired and unbanned at that epoch | `state.is_eligible`, `state.roster` |
 | Losing on time | 10% of `min_bond`, split 30% claimant / 20% witnesses / 50% burned, capped at what the seat still holds (bond first, then balance) | `chain/timeout.py: apply_stall_slash` |
 | A clock witness signing contradictory receipts | its whole witness bond is burned and the witness is de-registered and banned for `unbond_delay` | `chain/timeout.py: apply_slash` |

@@ -351,6 +351,37 @@ services:
         condition: service_completed_successfully
     restart: unless-stopped
 
+  keeper:
+    <<: *sccp-service
+    entrypoint: ["python", "/app/deploy/keep_testnet_seats.py"]
+    command:
+      - --node
+      - http://node:8645
+      - --keys-dir
+      - /stack/keys
+      - --passphrase-file
+      - /stack/passphrase
+      - --lead-epochs
+      - "5"
+      - --poll-seconds
+      - "30"
+    # Every seat on this chain is a lease: `register` and `register_witness` both
+    # last `registration_epochs`, and nothing on chain extends one by itself. At
+    # 30-second blocks an epoch is 150 seconds, so a twenty-epoch lease is under
+    # an hour -- on 2026-11-30 the whole fleet lapsed at epoch 25, no seat could be
+    # renewed or released, `active_witnesses` went empty, and the relay stopped
+    # pairing for good. This renews the four fixed miners and three witnesses
+    # `--lead-epochs` before their leases end. See deploy/README.md.
+    #
+    # The stack volume is mounted read-only: the keeper signs transactions, it
+    # never touches a key or a state file.
+    volumes:
+      - stack:/stack:ro
+    depends_on:
+      bootstrap:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
   traffic:
     <<: *sccp-service
     entrypoint: ["python", "/app/deploy/synthetic_testnet_traffic.py"]

@@ -6,7 +6,10 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from sccp.cli import app
+from sccp.cli import witness as cli_witness
 from sccp.config import DEVNET
 
 from ._helpers import runner
@@ -100,3 +103,135 @@ def test_witness_register_renews_a_seat_the_chain_already_holds(
     assert payload["registration_epochs"] == DEVNET.registration_epochs
     assert [tx.type for tx in recorded_node] == ["register_witness"]
     assert recorded_node[0].payload["bond"] == topped_up
+
+
+def test_witness_unregister_starts_the_unbonding_a_witness_could_not_start(
+    tmp_path: Path, faucet_key: Path, env: dict[str, str], recorded_node: list[Any]
+) -> None:
+    """The only exit a witness-only account has, and it names when it ends.
+
+    ``unregister`` needs a miner lease, so a witness seat's bond used to be
+    locked forever the moment it was registered. The command signs one
+    ``unregister_witness`` and prints the height the bond frees at, because the
+    second half -- ``sccp witness withdraw`` -- needs a number, not a guess.
+    """
+    data_dir = _chain_with_seat(tmp_path, DEVNET.clock_witness_bond)
+    result = runner.invoke(
+        app,
+        [
+            "--json",
+            "--data-dir",
+            str(data_dir),
+            "witness",
+            "unregister",
+            "--network",
+            "devnet",
+            "--key",
+            str(faucet_key),
+        ],
+        env=env,
+    )
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.stdout)
+    assert payload["bond"] == DEVNET.clock_witness_bond
+    assert payload["unbond_delay"] == DEVNET.unbond_delay
+    assert payload["withdraw_after_height"] >= DEVNET.unbond_delay
+    assert [tx.type for tx in recorded_node] == ["unregister_witness"]
+
+
+def test_witness_withdraw_pays_the_bond_back_to_the_seat(
+    data_dir: Path,
+    faucet_key: Path,
+    env: dict[str, str],
+    recorded_node: list[Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The second half of the release: one ``withdraw_bond`` once the delay ends.
+
+    The chain here is a real one -- the seat is registered and then unregistered
+    by the same transactions an operator would send -- and only the tip is moved
+    forward to the unlock height, because mining the fifty devnet blocks in
+    between (each hybrid-signed) would be a test of the miner. The delay itself
+    is covered on chain, in
+    ``test_unregister_witness_releases_a_witness_only_bond``.
+    """
+    from contextlib import contextmanager
+
+    from sccp.chain.genesis import faucet_keypair
+    from sccp.crypto.address import encode_address
+    from sccp.crypto.pq import hybrid_keypair_from_seed
+    from sccp.node.miner import NodeMiner
+    from sccp.node.service import NodeService
+    from sccp.wallet.service import WalletService
+
+    service = NodeService.open(DEVNET)
+    try:
+        keypair = faucet_keypair("devnet")
+        address = encode_address(keypair.public_key_bytes, DEVNET)
+        # Coinbase elsewhere: a body transaction from the coinbase address is
+        # refused as an imitation of it.
+        sink = encode_address(hybrid_keypair_from_seed(bytes([7]) * 32).public_key_bytes, DEVNET)
+        miner = NodeMiner(service, sink)
+        wallet = WalletService(DEVNET, service.chain.state, chain=service.chain)
+        seat_bond = DEVNET.clock_witness_bond
+        service.submit_transaction(wallet.build_register_witness(keypair, bond=seat_bond))
+        assert miner.mine_once() is not None
+        wallet = WalletService(DEVNET, service.chain.state, chain=service.chain)
+        service.submit_transaction(wallet.build_unregister_witness(keypair))
+        assert miner.mine_once() is not None
+        account = service.chain.state.account(address)
+        assert account.bonded == seat_bond
+        assert account.unbonding_height is not None
+        service.chain.state.height = account.unbonding_height - 1
+
+        @contextmanager
+        def local_node(_ctx: Any, _network: str | None) -> Any:
+            yield service
+
+        monkeypatch.setattr(cli_witness, "_local_node", local_node)
+        result = runner.invoke(
+            app,
+            [
+                "--json",
+                "--data-dir",
+                str(data_dir),
+                "witness",
+                "withdraw",
+                "--network",
+                "devnet",
+                "--key",
+                str(faucet_key),
+            ],
+            env=env,
+        )
+    finally:
+        service.close()
+    assert result.exit_code == 0, result.output
+    payload = json.loads(result.stdout)
+    assert payload["bond"] == DEVNET.clock_witness_bond
+    assert payload["witness"] == address
+    assert [tx.type for tx in recorded_node] == ["withdraw_bond"]
+
+
+def test_witness_withdraw_refuses_a_seat_that_is_not_unbonding(
+    tmp_path: Path, faucet_key: Path, env: dict[str, str], recorded_node: list[Any]
+) -> None:
+    """A live seat cannot be drained in one transaction."""
+    data_dir = _chain_with_seat(tmp_path, DEVNET.clock_witness_bond)
+    result = runner.invoke(
+        app,
+        [
+            "--data-dir",
+            str(data_dir),
+            "witness",
+            "withdraw",
+            "--network",
+            "devnet",
+            "--key",
+            str(faucet_key),
+        ],
+        env=env,
+    )
+    assert result.exit_code != 0
+    assert "has not started unbonding" in result.output
+    assert recorded_node == []
