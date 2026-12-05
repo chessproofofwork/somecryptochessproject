@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import logging
+import threading
 from typing import Any
+
+import pytest
 
 from sccp.chain.mempool import Mempool
 from sccp.config import DEVNET
@@ -81,3 +85,74 @@ def _address() -> str:
     from sccp.crypto.pq import hybrid_keypair_from_seed
 
     return encode_address(hybrid_keypair_from_seed(bytes([5]) * 32).public_key_bytes, DEVNET)
+
+
+def test_a_repeated_reason_is_logged_once_and_again_only_when_it_changes(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The miner polls once a second, so its reason must not be logged that often.
+
+    A stalled chain repeats the same reason -- an expired roster, a beacon that is
+    not published yet -- for hours, and a line per poll buries the one line an
+    operator needs. The first occurrence is the answer to "why is the chain not
+    advancing", so it is kept, and so is every change; only the repeats go.
+    """
+    service = NodeService.open(DEVNET)
+    miner = NodeMiner(service, _address())
+    with caplog.at_level(logging.WARNING, logger="sccp.node.miner"):
+        miner._note("roster for epoch 3 has no active witnesses")
+        miner._note("roster for epoch 3 has no active witnesses")
+        miner._note("beacon for round 900 is not published yet")
+        miner._note("beacon for round 900 is not published yet")
+    assert [record.getMessage() for record in caplog.records] == [
+        "miner: roster for epoch 3 has no active witnesses",
+        "miner: beacon for round 900 is not published yet",
+    ]
+    assert miner.last_error == "beacon for round 900 is not published yet"
+    service.close()
+
+
+def test_the_miner_does_not_hold_the_write_lock_while_building(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A write must not wait for a block the miner is building.
+
+    Building one block is not bounded: the finality set for a boundary below the
+    resident state window replays the chain from the nearest snapshot, which on
+    a chain whose snapshots are sparse (or longer than ``snapshot_interval``,
+    where the only snapshot is genesis) is seconds of CPU. The build used to run
+    inside ``write_lock``, so every write route -- and the drivers that retry
+    against them -- waited for it, once per poll, and on a small host the node
+    looked hung: health checks timed out, the supervisor restarted it, and the
+    restart replayed the chain the miner was still paying for.
+    """
+    service = NodeService.open(DEVNET)
+    miner = NodeMiner(service, _address())
+    building = threading.Event()
+    release = threading.Event()
+    walk = NodeService.finality_set_for_next_block
+
+    def slow_walk(self: NodeService, height: int) -> Any:
+        # Stands in for the replay: in flight and slow, which is all the lock
+        # discipline under test has to be correct for.
+        building.set()
+        assert release.wait(10.0), "the test never released the build"
+        return walk(self, height)
+
+    monkeypatch.setattr(NodeService, "finality_set_for_next_block", slow_walk)
+    built: list[Any] = []
+    worker = threading.Thread(target=lambda: built.append(miner.mine_once()), daemon=True)
+    worker.start()
+    try:
+        assert building.wait(10.0), "the miner never started building"
+        acquired = service.write_lock.acquire(timeout=1.0)
+        assert acquired, "the miner held the write lock while building the block"
+        service.write_lock.release()
+        release.set()
+        worker.join(timeout=10.0)
+    finally:
+        release.set()
+        worker.join(timeout=10.0)
+    assert built and built[0] is not None
+    assert service.height == 1
+    service.close()

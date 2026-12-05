@@ -22,11 +22,15 @@ own.
 
 from __future__ import annotations
 
+import contextlib
 import logging
-from collections.abc import Callable
+import signal
+import threading
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from threading import Event, Thread
+from typing import Any
 
 from sccp.errors import SccpError
 from sccp.node.abuse import forwarded_allow_ips, trust_proxy_enabled
@@ -43,6 +47,56 @@ JOIN_TIMEOUT_SECONDS = 5.0
 A worker sleeps in ``Event.wait``, so it notices the stop event immediately; the
 timeout bounds a worker stuck inside a request, it is not the normal path.
 """
+
+SHUTDOWN_TIMEOUT_SECONDS = 5
+"""How long uvicorn keeps the socket open draining connections after a stop.
+
+Unbounded by default, which means a client that opened a connection and stopped
+reading -- a relay mid-retry, a peer on a stalled TCP window -- keeps the process
+alive until its supervisor kills it. A container supervisor reads that as the
+node refusing to stop and force-kills it, so every restart spends the whole grace
+period in a state that serves nothing: with the timeout the restart is bounded
+and the time goes to serving again instead.
+"""
+
+
+def _signal_safe_server(config: Any) -> Any:
+    """Build the uvicorn server that :meth:`NodeRuntime.serve` serves with.
+
+    ``uvicorn.Server.capture_signals`` runs the graceful shutdown and then
+    re-raises the signal it handled with the original handler restored, so the
+    interpreter dies inside ``server.run()`` and ``serve``'s ``finally`` never
+    runs: no worker joins, no ``Storage.close``, no tip snapshot. ``docker stop``
+    and a supervisor's restart are both SIGTERM -- exactly the path where the tip
+    snapshot decides whether the next start replays the whole chain -- so the
+    runtime installs uvicorn's own handler (same flag, same double-Ctrl-C escape)
+    itself and lets the shutdown return, so a signalled node still leaves its
+    tip on disk.
+
+    ``uvicorn`` is imported here rather than at module scope so the commands that
+    never serve HTTP do not pay for it.
+    """
+    import uvicorn
+
+    class Server(uvicorn.Server):
+        @contextlib.contextmanager
+        def capture_signals(self) -> Iterator[None]:
+            # uvicorn's ``capture_signals`` without the ``raise_signal`` it does
+            # after restoring the handlers.
+            if threading.current_thread() is not threading.main_thread():
+                yield
+                return
+            handlers = {
+                signum: signal.signal(signum, self.handle_exit)
+                for signum in (signal.SIGINT, signal.SIGTERM)
+            }
+            try:
+                yield
+            finally:
+                for signum, handler in handlers.items():
+                    signal.signal(signum, handler)
+
+    return Server(config)
 
 
 def pinned_peer_client(url: str) -> HttpPeerClient:
@@ -127,8 +181,9 @@ class NodeRuntime:
             forwarded_allow_ips=",".join(forwarded_allow_ips()),
             ssl_certfile=None if self.tls_cert is None else str(self.tls_cert),
             ssl_keyfile=None if self.tls_key is None else str(self.tls_key),
+            timeout_graceful_shutdown=SHUTDOWN_TIMEOUT_SECONDS,
         )
-        server = uvicorn.Server(config)
+        server = _signal_safe_server(config)
         self._server = server
         self.start()
         try:
@@ -146,6 +201,25 @@ class NodeRuntime:
             if thread.is_alive():
                 thread.join(timeout=JOIN_TIMEOUT_SECONDS)
         self._threads.clear()
+        self._snapshot_tip()
+
+    def _snapshot_tip(self) -> None:
+        """Persist the tip state so a restart does not replay the whole chain.
+
+        A supervisor that restarts an unresponsive node reads the time to first
+        answer as the node's health: replaying every block on the way up is a
+        full core for as long as it takes, and the health check that triggered
+        the restart fails again while it runs. Storage is optional (an embedder
+        may run in memory) and this is a cache, so a failure is reported and
+        never raised -- shutdown must not depend on it.
+        """
+        try:
+            height = self.service.persist_snapshot()
+        except SccpError as exc:
+            self._report(f"could not snapshot the tip on shutdown: {exc}")
+            return
+        if height is not None:
+            self._report(f"wrote a state snapshot at height {height}")
 
     def __enter__(self) -> NodeRuntime:
         self.start()

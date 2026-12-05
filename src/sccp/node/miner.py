@@ -13,6 +13,7 @@ the miner uses, and submits the resulting block to its own node.
 
 from __future__ import annotations
 
+import logging
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -25,6 +26,8 @@ from sccp.miner.block_builder import BlockBuilder, DrandAttestation
 from sccp.node.drand import DrandFeed
 from sccp.node.service import NodeService, unix_now
 from sccp.protocol.models import Block
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(slots=True)
@@ -125,38 +128,62 @@ class NodeMiner:
         return (self.address,)
 
     def mine_once(self) -> Block | None:
-        """Build, ingest and return one block, or ``None`` if none is possible."""
-        with self.service.write_lock:
-            if not self._paced():
-                return None
-            height = self.service.height + 1
+        """Build, ingest and return one block, or ``None`` if none is possible.
+
+        Only the ingest runs under ``write_lock``; the build does not. Building
+        one block is not cheap and not bounded: the finality set for a boundary
+        below the resident state window replays the chain from the nearest
+        snapshot (tens of seconds on a chain whose snapshots are sparse, and a
+        full replay from genesis when ``snapshot_interval`` is longer than the
+        chain), and a boundary block fetches a drand round over the network.
+        Holding the write lock across that stalled every write route -- and any
+        reader that needs the lock -- for as long as it took, once per poll,
+        which on a small host is indistinguishable from a hung node. The ingest
+        still validates the block it is given against the tip it is given it at,
+        so a block built against a stale height is rejected there, not accepted.
+        """
+        if not self._paced():
+            return None
+        height = self.service.height + 1
+        try:
+            drand = self._drand(height)
+        except DrandUnavailableError as exc:
+            # The boundary block cannot be built without its round, and
+            # building one anyway would be a beacon nothing attested to
+            # (PROTOCOL.md 6). The next poll retries the fetch.
+            self._note(str(exc))
+            return None
+        for winner in self._candidates(height):
             try:
-                drand = self._drand(height)
-            except DrandUnavailableError as exc:
-                # The boundary block cannot be built without its round, and
-                # building one anyway would be a beacon nothing attested to
-                # (PROTOCOL.md 6). The next poll retries the fetch.
-                self.last_error = str(exc)
-                return None
-            for winner in self._candidates(height):
-                try:
-                    block = BlockBuilder(
-                        params=self.params,
-                        chain=self.service.chain,
-                        mempool=self.service.mempool,
-                        miner_address=winner,
-                        finality=self.service.finality_set_for_next_block(height),
-                    ).build(timestamp=self._timestamp(), drand=drand)
-                except (ChainError, SccpError, ValueError) as exc:
-                    self.last_error = str(exc)
-                    continue
-                if block is None:
-                    continue
-                ingested = self.service.ingest_block(block)
-                if ingested.accepted:
-                    self.last_error = None
-                    return block
+                block = BlockBuilder(
+                    params=self.params,
+                    chain=self.service.chain,
+                    mempool=self.service.mempool,
+                    miner_address=winner,
+                    finality=self.service.finality_set_for_next_block(height),
+                ).build(timestamp=self._timestamp(), drand=drand)
+            except (ChainError, SccpError, ValueError) as exc:
+                self._note(str(exc))
+                continue
+            if block is None:
+                continue
+            ingested = self.service.ingest_block(block)
+            if ingested.accepted:
+                self.last_error = None
+                return block
         return None
+
+    def _note(self, reason: str) -> None:
+        """Record why nothing was built, logging the reason when it changes.
+
+        The miner polls once a second, so a reason that keeps repeating (an
+        expired roster, a beacon that is not published yet) would fill the log;
+        an operator still has to see the first one and every change, because
+        that line is the answer to "why is the chain not advancing".
+        """
+        if reason != self.last_error:
+            logger.warning("miner: %s", reason)
+        self.last_error = reason
 
     def run(
         self,

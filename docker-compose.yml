@@ -109,14 +109,23 @@ services:
         - CMD
         - python
         - -c
-        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8645/v1/status', timeout=2)"
-      interval: 5s
-      timeout: 3s
-      retries: 24
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8645/v1/status', timeout=8)"
+      interval: 10s
+      # Ten seconds, not three: this host runs the node, the relay, the traffic
+      # generator, four miners and two witnesses on two vCPUs, and the check
+      # itself starts a Python interpreter. Under that contention a healthy node
+      # answers in hundreds of milliseconds but the *check* can take seconds, and
+      # a 3s timeout reports `unhealthy` for a node that is only busy — which is
+      # how a slow host turns into a restart loop. A node that is really wedged
+      # still fails 12 consecutive checks before autoheal acts.
+      timeout: 10s
+      retries: 12
       # Generous, because a node that starts against an existing volume replays
       # `chain.sqlite` before it binds 8645 — minutes, not seconds. A start period
       # shorter than that reports `unhealthy` mid-replay and autoheal restarts it,
       # which is a loop that can never finish the replay it keeps interrupting.
+      # The node also writes a snapshot on the way down (`persist_snapshot`), so
+      # in steady state that replay is bounded rather than from genesis.
       start_period: 300s
     depends_on:
       init:
