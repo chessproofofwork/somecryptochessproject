@@ -144,13 +144,17 @@ The bootstrap registers the four fixed miners and the three witnesses once, for
 so roughly 50 minutes). The two role seats are funded by the bootstrap in block 1
 (`--seat-count`) and register themselves when the traffic fleet starts them, from
 their own keys and nonces, so seating them needs no faucet transaction; they
-re-register only when it starts them again. Nothing renews a fixed
+re-register only when it starts them again. Nothing in the stack renews a fixed
 seat's or a witness's registration while it stays up, so a deploy has a finite
 match window: after it the bootstrap registrations have lapsed, `/v1/status`
 reports `witnesses: 0`, and the relay opens no rounds. The node API and the drip
 still run, so height keeps advancing on one-transaction heartbeat blocks, but no
-game or proof can settle. `down -v` plus a fresh bootstrap is the supported reset,
-and is the only way to restore an expired witness registration.
+game or proof can settle. The seats themselves are renewable, so this is a
+maintenance stop rather than a lost chain: `sccp miner renew --extend-epochs N`
+moves a miner's lease and `sccp witness register --key /stack/keys/witness-N.key`
+re-registers a witness, both carrying the bond the seat already holds instead of
+locking a second one. `down -v` plus a fresh bootstrap stays the supported reset,
+but it is no longer the only way back.
 
 ## Monthly cost estimate
 

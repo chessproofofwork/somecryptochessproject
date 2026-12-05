@@ -8,14 +8,100 @@ from typing import Annotated
 
 import typer
 
+from sccp.chain.tx import txid
+from sccp.config import coins_to_units
 from sccp.crypto.wallet import (
     load_wallet,
 )
+from sccp.wallet.service import WalletService
 from sccp.witness import WitnessService, create_witness_app
 
 from ._apps import witness_app
-from ._node_client import _node_variants
-from ._support import _check_network, _fail, _passphrase, _resolve_network, _run, _witness_keys
+from ._node_client import _local_node, _node_variants
+from ._support import (
+    DEFAULT_NODE_URL,
+    _check_network,
+    _coins,
+    _echo_json,
+    _fail,
+    _options,
+    _passphrase,
+    _resolve_network,
+    _run,
+    _submit_transaction,
+    _witness_keys,
+)
+
+
+@witness_app.command("register")
+def witness_register(
+    ctx: typer.Context,
+    key: Annotated[Path, typer.Option("--key", help="Keyfile registering as a clock witness.")],
+    bond: Annotated[
+        int,
+        typer.Option("--bond", help="Bond to lock, in whole coins; defaults to the network's."),
+    ] = 0,
+    node: Annotated[
+        str | None,
+        typer.Option("--node", help="Node base URL that receives the transaction."),
+    ] = None,
+    network: Annotated[
+        str | None,
+        typer.Option("--network", help="Require the keyfile to belong to this network."),
+    ] = None,
+) -> None:
+    """Register a clock witness, or renew the seat this key already holds.
+
+    A witness seat lasts ``registration_epochs``. Below ``clock_witness_quorum``
+    active witnesses a flag cannot settle, so the relay refuses to pair: a fleet
+    that lets its seats lapse stops being able to play a game whose result would
+    reach the chain. Running this again for the same key is the renewal -- the
+    chain carries the bond the seat already holds and locks only an increase, so
+    the cost of keeping a seat alive is the fee.
+    """
+    passphrase = _passphrase(ctx, confirm=False)
+    wallet = _run(lambda: load_wallet(key, passphrase))
+    _check_network(ctx, network, wallet.network)
+    params = wallet.network_params
+    with _local_node(ctx, params.network_id) as service:
+        state = service.chain.state
+        existing = state.witnesses.get(wallet.address)
+        tx = _run(
+            lambda: WalletService(params, state, chain=service.chain).build_register_witness(
+                wallet.signer,
+                bond=coins_to_units(bond) if bond else None,
+            )
+        )
+    receipt = _submit_transaction(ctx, node or DEFAULT_NODE_URL, tx)
+    bond_field = tx.payload.get("bond")
+    if not isinstance(bond_field, int):  # the builder always locks a bond
+        _fail("the built registration carries no bond")
+    locked = bond_field
+    carried = existing.bond if existing is not None else 0
+    payload = {
+        "txid": txid(tx),
+        "network": params.network_id,
+        "witness": wallet.address,
+        "bond": locked,
+        "carried_bond": carried,
+        "renewal": existing is not None,
+        "registration_epochs": params.registration_epochs,
+        "accepted": receipt.get("accepted"),
+    }
+    if _options(ctx).json_output:
+        _echo_json(payload)
+        return
+    if existing is None:
+        typer.echo(
+            f"registered {wallet.address} as a clock witness with a {_coins(locked)} bond "
+            f"for {params.registration_epochs} epoch(s)"
+        )
+    else:
+        typer.echo(
+            f"renewed the witness seat of {wallet.address}: {_coins(carried)} bond carried, "
+            f"{_coins(locked - carried)} added, {params.registration_epochs} epoch(s) from now"
+        )
+    typer.echo(f"txid: {payload['txid']}")
 
 
 @witness_app.command("run")

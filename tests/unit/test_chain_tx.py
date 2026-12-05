@@ -398,6 +398,119 @@ def test_update_registration_needs_a_registration_and_a_change(
         wallet.build_update_registration(alice.keypair, extend_epochs=0)
 
 
+def test_register_witness_renews_a_lapsed_seat_carrying_its_bond(
+    ledger: State, protocol_accounts: Mapping[str, Any]
+) -> None:
+    """A seat is a lease, and renewing it must not ask the fleet to stake twice.
+
+    ``register_witness`` used to refuse a second registration from the same
+    address while nothing else could move ``until_epoch``: a lapsed seat was
+    final, because a witness-only account holds no miner lease to unregister.
+    On the testnet every seat lapsed at epoch 25, ``active_witnesses`` went
+    empty, and the chain could never pair again. A renewal now carries the bond
+    the seat already holds, so its price is the fee and nothing else.
+    """
+    alice = protocol_accounts["alice"]
+    params = _params(clock_witness_bond=5_000)
+    wallet = _wallet(ledger, params)
+    first = wallet.build_register_witness(alice.keypair, bond=5_000)
+    _check(first, ledger, params=params)
+    apply_transaction(ledger, first, height=HEIGHT)
+    seat_until = HEIGHT + params.registration_epochs
+    assert ledger.witnesses[alice.address].until_epoch == seat_until
+    bonded = ledger.account(alice.address).bonded
+
+    # Devnet epochs are one block long, so the seat is past its window here.
+    lapsed = seat_until + 1
+    assert ledger.active_witnesses(lapsed) == {}
+    renew = wallet.build_register_witness(alice.keypair)
+    # The default bond is the one the seat holds, not the network minimum.
+    assert renew.payload["bond"] == 5_000
+    _check(renew, ledger, params=params, height=lapsed)
+    balance = ledger.account(alice.address).balance
+    apply_transaction(ledger, renew, height=lapsed)
+
+    seat = ledger.witnesses[alice.address]
+    assert seat.until_epoch == lapsed + params.registration_epochs
+    assert seat.registered_at_height == lapsed
+    assert ledger.account(alice.address).bonded == bonded
+    assert ledger.account(alice.address).balance == balance - renew.fee
+    assert len(ledger.witnesses) == 1
+    assert ledger.active_witnesses(lapsed) == {alice.address: seat}
+
+
+def test_register_witness_renews_a_live_seat_and_charges_only_the_increase(
+    ledger: State, protocol_accounts: Mapping[str, Any]
+) -> None:
+    """Renewing early is the point: a fleet extends a window before it closes.
+
+    Refusing a live seat would force every renewal to wait for the lapse, and
+    the blocks in between have no active witness -- which is exactly when the
+    relay declines to pair. The bond may still move on renewal, but only up:
+    a raised bond charges the increase, so the seat is not staked twice.
+    """
+    alice = protocol_accounts["alice"]
+    params = _params(clock_witness_bond=5_000)
+    wallet = _wallet(ledger, params)
+    apply_transaction(
+        ledger,
+        wallet.build_register_witness(alice.keypair, bond=5_000),
+        height=HEIGHT,
+    )
+    bonded = ledger.account(alice.address).bonded
+    balance = ledger.account(alice.address).balance
+
+    renew = wallet.build_register_witness(alice.keypair, bond=8_000)
+    _check(renew, ledger, params=params)
+    apply_transaction(ledger, renew, height=HEIGHT)
+
+    seat = ledger.witnesses[alice.address]
+    assert seat.bond == 8_000
+    assert seat.until_epoch == HEIGHT + params.registration_epochs
+    assert ledger.account(alice.address).bonded == bonded + 3_000
+    assert ledger.account(alice.address).balance == balance - 3_000 - renew.fee
+
+
+def test_register_witness_refuses_a_shrinking_renewal_and_a_banned_key(
+    ledger: State, protocol_accounts: Mapping[str, Any]
+) -> None:
+    """Two ways a renewal is not a renewal: shedding stake, or coming back early.
+
+    A seat's bond is what the record says the clock quorum can rely on, so a
+    renewal may not walk it down. And a witness slashed for equivocating is
+    banned for ``unbond_delay``; ``register_witness`` honours that ban instead
+    of letting a fresh bond undo the slash in the next block.
+    """
+    from sccp.wallet.service import WalletServiceError
+
+    alice = protocol_accounts["alice"]
+    params = _params(clock_witness_bond=5_000)
+    wallet = _wallet(ledger, params)
+    apply_transaction(
+        ledger,
+        wallet.build_register_witness(alice.keypair, bond=8_000),
+        height=HEIGHT,
+    )
+
+    # Above the network minimum and below the seat: refused for carrying, which
+    # is the reason that only exists once a seat exists.
+    shrink = _resigned(
+        wallet.build_register_witness(alice.keypair).model_copy(
+            update={
+                "payload": {"public_key": alice.keypair.public_key_hex, "bond": 6_000},
+            }
+        ),
+        alice,
+    )
+    assert _reason(shrink, ledger, params=params) is TxFailure.BOND
+    with pytest.raises(WalletServiceError, match="cannot lower it"):
+        wallet.build_register_witness(alice.keypair, bond=6_000)
+
+    ledger.ensure(alice.address).banned_until = HEIGHT + 50
+    banned = wallet.build_register_witness(alice.keypair)
+    assert _reason(banned, ledger, params=params) is TxFailure.REGISTRATION
+
+
 def test_register_below_the_minimum_bond_is_rejected(
     ledger: State, protocol_accounts: Mapping[str, Any]
 ) -> None:

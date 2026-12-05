@@ -464,14 +464,18 @@ Race and reporting:
   http://127.0.0.1:8645/v1/status | jq .witnesses` shows the count it is reading.
   Bring a witness back (`docker compose up -d witness-2 witness-3`), and the next
   poll opens the round by itself while its on-chain registration still covers the
-  epoch. Registration is not permanent: the bootstrap registers each witness once
-  for `registration_epochs` (20 testnet epochs), `register_witness` refuses a
-  second registration from the same key, and neither the stack nor the CLI renews
-  one. If the window has expired, only a freshly bootstrapped chain restores it:
-  redeploy the stack rather than re-running the bootstrap against the running node,
-  which posts no blocks. Never "fix" this on testnet or mainnet with
-  `--allow-unwitnessed-rounds`; that flag is for a devnet, which runs no witness
-  service at all.
+  epoch. Registration is a lease, not a seat for life: the bootstrap registers
+  each witness once for `registration_epochs` (20 testnet epochs), and neither
+  the stack nor the relay renews one. Renew a seat before its window closes with
+  `sccp witness register --key ./stack/keys/witness-1.key` (`--bond N` to raise
+  the stake): registering a key that already holds a seat is a *renewal*, so the
+  chain carries the bond the seat holds and only moves `until_epoch` to
+  `epoch + registration_epochs` -- the price is the fee, not a second bond. A
+  chain whose seats have already lapsed is recoverable the same way once its
+  nodes run that rule; run the command rather than a fresh bootstrap. Do not
+  re-run the bootstrap against the running node: it posts no blocks. Never "fix"
+  this on testnet or mainnet with `--allow-unwitnessed-rounds`; that flag is for
+  a devnet, which runs no witness service at all.
 - **a claim the chain refuses** means quorum was not met or a receipt did not
   verify: read the miner log for `the match was flagged but no witness has a
   complete bundle` (no witness polled the flag) or `evidence does not verify`

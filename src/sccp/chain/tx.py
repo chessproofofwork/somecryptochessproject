@@ -775,9 +775,38 @@ def _validate_register_token(
     _require_balance(state, tx.sender, tx.fee, "the token registration fee")
 
 
+def _carried_witness_bond(state: State, address: str) -> int:
+    """The bond a re-registration keeps instead of locking a second one.
+
+    A witness seat is one record per address, so ``register_witness`` from an
+    address that already holds one *renews* it rather than adding a seat. The
+    bond that backs the seat was locked when the seat was created: carrying it is
+    what makes a renewal cost the fee and nothing else. Nothing in the chain
+    clears a record except a slash, so the carry is never a bond the account has
+    to lock twice -- charging it again would stake one seat twice.
+    """
+    record = state.witnesses.get(address)
+    return record.bond if record is not None else 0
+
+
 def _validate_register_witness(
     params: NetworkParams, state: State, tx: Transaction, height: int
 ) -> None:
+    """Validate a clock-witness registration, or the renewal of an existing seat.
+
+    A seat lasts ``registration_epochs``, which is a lease and not a seat for
+    life: a witness that lapses stops counting toward ``clock_witness_quorum``,
+    and below quorum a flag can never settle, so the relay stops pairing. Until
+    this rule existed a lapsed seat could not be renewed *or* released -- the
+    address could not register again and holds no miner lease to unregister --
+    which made every chain unrecoverable ``registration_epochs`` after bootstrap.
+
+    Renewal is allowed while the seat is still live, not only after it lapses:
+    that is what lets a fleet extend a window before it closes, instead of
+    leaving the epochs between the lapse and the renewal without a witness.
+    Extending is the only change -- a renewal may raise the bond but never lower
+    it, so an active seat's weight cannot be walked down while it is counting.
+    """
     _check_unknown_keys(tx.payload, ALLOWED[TxType.REGISTER_WITNESS])
     bond = _field_int(tx.payload, "bond")
     if bond < params.clock_witness_bond:
@@ -785,9 +814,22 @@ def _validate_register_witness(
             TxFailure.BOND,
             f"a clock witness needs a bond of at least {params.clock_witness_bond}, got {bond}",
         )
-    if tx.sender in state.witnesses:
-        _fail(TxFailure.REGISTRATION, f"{tx.sender} is already a registered witness")
-    _require_balance(state, tx.sender, bond + tx.fee, "the witness bond")
+    account = state.account(tx.sender)
+    if height < account.banned_until:
+        _fail(
+            TxFailure.REGISTRATION,
+            f"{tx.sender} is banned until height {account.banned_until}",
+        )
+    carried = _carried_witness_bond(state, tx.sender)
+    if bond < carried:
+        _fail(
+            TxFailure.BOND,
+            f"{tx.sender} already holds a {carried}-unit witness bond; a renewal cannot "
+            f"lower it to {bond}",
+        )
+    # ``bond - carried`` is what the renewal actually locks, and nothing when the
+    # seat is being renewed at its current stake.
+    _require_balance(state, tx.sender, bond - carried + tx.fee, "the witness bond")
 
 
 def _validate_update_registration(
@@ -1195,9 +1237,15 @@ def _apply_register_witness(state: State, tx: Transaction, height: int) -> None:
     from sccp.chain.state import WitnessRecord
 
     bond = _field_int(tx.payload, "bond")
+    # The seat's existing bond is already in ``account.bonded``, so a renewal
+    # charges only the difference. Charging ``bond`` outright would stake the
+    # fleet twice for one seat, which is the bug this rule replaces: the old
+    # validator refused the second registration instead of carrying the bond,
+    # which left a lapsed witness with no way back on chain at all.
+    carried = _carried_witness_bond(state, tx.sender)
     account = state.ensure(tx.sender)
-    account.balance -= bond
-    account.bonded += bond
+    account.balance -= bond - carried
+    account.bonded += bond - carried
     state.witnesses[tx.sender] = WitnessRecord(
         public_key=account.public_key or "",
         bond=bond,

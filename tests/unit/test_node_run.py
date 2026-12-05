@@ -43,9 +43,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 GENESIS_DIR = REPO_ROOT / "genesis"
 """Where the shipped genesis documents live; the child is pointed at it."""
 
-CLI_AS_A_PROCESS = (
-    "import runpy; runpy.run_module('sccp.cli', run_name='__main__', alter_sys=True)"
-)
+CLI_AS_A_PROCESS = "import runpy; runpy.run_module('sccp.cli', run_name='__main__', alter_sys=True)"
 """The console script's own entry, as a ``-c`` program.
 
 ``runpy`` with ``alter_sys`` rewrites ``sys.argv[0]`` and leaves the rest, so

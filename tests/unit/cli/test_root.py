@@ -30,6 +30,8 @@ def test_m4_help_lists_the_new_commands() -> None:
         ("wallet", "send"),
         ("wallet", "history"),
         ("faucet", "send"),
+        ("witness", "register"),
+        ("witness", "run"),
     ):
         result = runner.invoke(app, [group, "--help"])
         assert result.exit_code == 0, result.output

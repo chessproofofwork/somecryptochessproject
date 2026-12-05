@@ -20,7 +20,7 @@ something to take when the identity misbehaves.
 | --- | --- | --- | --- | --- |
 | Miner registration | `min_bond` (500 ZQWX mainnet) | `Account.bonded` of the miner | `unregister` starts unbonding; `withdraw_bond` pays it back after `unbond_delay` (1,000 blocks) | Stall slash (10%); finality equivocation (100%) |
 | Miner top-up | any amount | same account | same | same |
-| Clock-witness registration | `clock_witness_bond` (50 ZQWX) | `WitnessRecord.bond` | `unregister_witness` returns it | 100% on `slash_evidence` (contradictory receipts) |
+| Clock-witness registration | `clock_witness_bond` (50 ZQWX) | `WitnessRecord.bond` | renewing the seat (`register_witness` again) carries it; a witness that is also a miner releases it with its registration through `unregister`/`withdraw_bond` — there is no `unregister_witness`, so a witness-only account that stops witnessing leaves its bond locked | 100% on `slash_evidence` (contradictory receipts) |
 | Timeout claim | `min_timeout_bond` (10 ZQWX) | `TimeoutClaimRecord.bond` | returned to the claimant on dispute or on finalisation | Never. It is a hold, not a penalty; a false claim costs the fee and the settled dispute |
 | Finality attestation | none of its own | the miner's registration bond | not separately released | 100% of the account's bonded balance on proven checkpoint equivocation (`slash_equivocation`) |
 

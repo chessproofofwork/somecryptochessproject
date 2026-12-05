@@ -915,8 +915,7 @@ class WalletService:
         account = self.state.account(sender)
         if account.registered_until_epoch is None:
             raise WalletServiceError(
-                f"{sender} is not registered on {self.params.network_id}; "
-                "register before renewing"
+                f"{sender} is not registered on {self.params.network_id}; register before renewing"
             )
         payload: dict[str, object] = {"public_key": keypair.public_key_hex}
         if extend_epochs is not None:
@@ -933,9 +932,7 @@ class WalletService:
             # ``public_key`` alone is the signature envelope, not a change, and
             # the transaction layer refuses the transaction: say so here, where
             # the answer can name the flags.
-            raise WalletServiceError(
-                "an update_registration needs extend_epochs, bond or engine"
-            )
+            raise WalletServiceError("an update_registration needs extend_epochs, bond or engine")
         resolved_fee = self.required_fee(fee)
         if self.state.spendable(sender) < (bond or 0) + resolved_fee:
             raise WalletServiceError(
@@ -1171,20 +1168,32 @@ class WalletService:
         The chain stores the sender's hybrid public key beside the bond, so a
         later claim can verify receipt and checkpoint signatures against the
         witness registry instead of trusting whoever presents them.
-        A witness cannot register twice: the transaction layer rejects a second
-        registration from the same address.
+
+        A seat lasts ``registration_epochs``, so registering the same key again
+        is a *renewal*: the chain carries the bond the seat already holds and
+        charges only an increase, which is why ``bond`` defaults to the larger
+        of the network's ``clock_witness_bond`` and the seat's current bond. An
+        address with no seat registers normally and locks the whole bond.
         """
         sender = self.address_for(keypair)
-        resolved_bond = self.params.clock_witness_bond if bond is None else bond
+        existing = self.state.witnesses.get(sender)
+        carried = existing.bond if existing is not None else 0
+        resolved_bond = max(self.params.clock_witness_bond, carried) if bond is None else bond
         if resolved_bond < self.params.clock_witness_bond:
             raise WalletServiceError(
                 f"witness bond {resolved_bond} is below the minimum "
                 f"{self.params.clock_witness_bond}"
             )
-        resolved_fee = self.required_fee(fee)
-        if self.state.spendable(sender) < resolved_bond + resolved_fee:
+        if resolved_bond < carried:
             raise WalletServiceError(
-                f"{sender} cannot cover a {format_coins(resolved_bond)} witness bond plus a "
+                f"the seat on {sender} already holds a {format_coins(carried)} bond; "
+                f"a renewal cannot lower it to {format_coins(resolved_bond)}"
+            )
+        resolved_fee = self.required_fee(fee)
+        locked = resolved_bond - carried
+        if self.state.spendable(sender) < locked + resolved_fee:
+            raise WalletServiceError(
+                f"{sender} cannot cover a {format_coins(locked)} witness bond plus a "
                 f"{format_coins(resolved_fee)} fee"
             )
         tx = Transaction(

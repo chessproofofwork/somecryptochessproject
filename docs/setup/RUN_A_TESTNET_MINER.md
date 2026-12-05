@@ -227,9 +227,10 @@ matchmaker on 127.0.0.1:8646 for testnet epoch 3 (2 matches, round 0, witness sc
   you do not want the prompt. Without a witness key, receipts carry no signatures
   and cannot settle a timeout on chain. A claim only settles against a witness
   that is registered and bonded on chain; the bootstrap registered witness 1, so
-  the stack is ready. A witness you create yourself needs a separate
-  `register_witness` transaction (PROTOCOL section 10.2), which the CLI does not
-  expose yet.
+  the stack is ready. A witness you create yourself needs its own seat
+  (PROTOCOL section 10.2): `sccp witness register --key ./my-witness.key` locks
+  the network's `clock_witness_bond`, and running it again before the seat's
+  `registration_epochs` run out renews the seat without a second bond.
 
 Leave the relay running.
 
@@ -498,8 +499,12 @@ signed receipts for <match-id>
 - `--host` and `--port` choose where its bundle is served (default
   `127.0.0.1:8647`); `--poll-seconds` sets the relay poll interval.
 - It writes nothing to the chain. The bootstrap already registered this key with
-  a 1-coin bond; a witness you create yourself needs its own `register_witness`
-  transaction, which the CLI does not expose yet.
+  a 1-coin bond; a witness you create yourself needs its own seat, which is
+  `sccp witness register --key ./stack/keys/witness-1.key`. That seat lasts
+  `registration_epochs` and the bootstrap does not renew it, so run the same
+  command before the window closes: the chain carries the bond the seat already
+  holds and only moves `until_epoch`, which is what keeps the relay's
+  `clock_witness_quorum` satisfied.
 
 Point the miners at it as a fallback. Each `--witness-url` is tried when the
 relay does not produce a complete bundle, and the matching key must also be
@@ -566,11 +571,13 @@ txid: 1c9d...
   locked for the life of the deployment.
 
 Registration is valid for `registration_epochs` (20 on testnet, 30 on mainnet).
-Re-run the command in section 5.1 before it lapses: the ledger accepts another
-`register` from the same key for the same variant, and it locks another bond
-(the earlier bond stays bonded). A running `miner run` does not renew itself.
-The transaction must be included in a block before the ledger changes; the CLI
-gets as far as the node's mempool (`PROTOCOL.md` section 10).
+Extend it before it lapses with `sccp miner renew --extend-epochs N`, which moves
+the lease and keeps the bond where it is; re-running `sccp miner register` still
+works but locks another bond (the earlier bond stays bonded). A running
+`miner run` does not renew itself, so the renewal is a cron entry or a step in
+whatever starts the fleet. The transaction must be included in a block before the
+ledger changes; the CLI gets as far as the node's mempool (`PROTOCOL.md` section
+10).
 
 ### 5.2 Commit availability
 

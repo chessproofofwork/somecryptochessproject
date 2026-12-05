@@ -167,7 +167,10 @@ cycle. Their registration has the same 20-epoch lifetime as the fixed seats: a
 role seat re-registers only when the fleet starts it again, and the fixed four
 never renew. Once that window closes, every seat that stayed up and all three
 witnesses have lapsed; `/v1/status` reports `witnesses: 0`, no round opens, and
-only a reset restores matchmaking.
+nothing in the stack brings them back. The chain itself is not lost: `sccp miner
+renew --extend-epochs N` and `sccp witness register --key /stack/keys/witness-N.key`
+move those leases from outside the stack, carrying the bond each seat already
+holds, which is what a reset would otherwise have to do.
 
 The seats are children of the `traffic` process, not Compose services, so
 `docker compose ps` cannot show them. The fleet writes what it holds to
@@ -319,9 +322,12 @@ testnet, 3 on mainnet). A flag that fewer witnesses signed can never settle a `t
 so the round would only produce games whose losses cannot reach the chain. This
 stack registers all three witnesses in the bootstrap, so the gate is satisfied
 while their registrations cover the epoch (20 testnet epochs). Nothing in the
-stack renews a witness registration and `register_witness` refuses a second one,
-so a stack that must run past that window needs a reset (the deploy workflow
-starts with `docker compose down -v`). The devnet stack writes
+stack renews one, so a stack that must run past that window renews the seats from
+outside it: `sccp witness register --key /stack/keys/witness-N.key` for each,
+which is a renewal rather than a second seat -- the chain carries the bond the
+seat already holds and only extends `until_epoch`, so it costs the fee. Without
+that, the alternative is a reset (the deploy workflow starts with
+`docker compose down -v`). The devnet stack writes
 `require_witnesses: false` instead, because it runs no witness service.
 
 ## The devnet stack, without Compose
