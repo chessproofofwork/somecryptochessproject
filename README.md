@@ -232,12 +232,16 @@ reorganisation, so games orphaned by a reorg can be mined again.
 
 - Miners commit to a random nonce in epoch `e-2` and reveal it in epoch `e-1`.
 - The epoch beacon is derived from the last block of `e-1` (`H_e`) and the valid
-  reveals, and optionally mixed with one drand signature:
+  reveals, and mixed with one drand quicknet signature on testnet and mainnet:
   `digest = SHA-256("sccp/v1/beacon" || network || e || block_hash(H_e)
   || sorted(commitment || nonce))`, then `B_e = SHA-256(digest || drand_sig)`
-  when `drand_used = 1`, else `B_e = digest`. The first block of epoch `e`
-  declares `B_e` and (on mainnet) carries the signature; `drand_used = 0` is
-  always valid, so a drand outage cannot halt the chain.
+  when `drand_used = 1`, else `B_e = digest`. Whether drand is mixed is a
+  network parameter, never a per-block choice: on a drand network the block that
+  opens epoch `e` must carry the round and its signature, the round is derived
+  from the parent's median time past (so it is always a round that already
+  exists), and a beacon without it is invalid. An outage therefore delays a
+  boundary instead of producing an un-attested beacon; devnet runs with drand
+  off, and is the only network where `drand_used = 0` is valid.
 - Pairings are a **deterministic function** of the active roster and `B_e`:
   every miner is ranked by `H("sccp/v1/pair", {network, epoch, round, beacon,
   address})`, the sorted list is paired adjacent, and colour plus opening line
@@ -339,7 +343,7 @@ hash and signature, so testnet transactions and proofs are invalid on mainnet.
 | Game length | 20-300 plies | 30-400 plies |
 | Engines allowed | any UCI engine, incl. mock | any UCI engine; Stockfish is the default reference engine; `--require-pinned-engine` is optional hardening |
 | Move-quality arbitration | none | none (see [`PROTOCOL.md` §9.2](docs/design/PROTOCOL.md#92-why-quality-is-not-arbitrated-on-chain)) |
-| Beacon | commit-reveal | commit-reveal; optional drand mix-in (pinned quicknet verifier ships, chain wiring pending) |
+| Beacon | commit-reveal | commit-reveal; the drand quicknet mix-in is mandatory — the derived round and its 48-byte signature ride in the block that opens each epoch and are checked against the pinned BLS key |
 | Minimum fee | 1,000 base units | 1,000 base units |
 
 `devnet` (in-process, mock engines, zero seal difficulty) exists for tests and CI.
@@ -467,7 +471,7 @@ responsibility rather than a construction phase.
 │   ├── chain/                    # tx, blocks, state, mempool, fork choice,
 │   │                             # storage, difficulty, timeouts, genesis
 │   ├── node/                     # FastAPI app, gossip, services, faucet,
-│   │                             # proof settler (routes in node/api/)
+│   │                             # drand feed, proof settler (routes in node/api/)
 │   ├── miner/                    # matchmaker/relay, block builder, engine miner
 │   ├── witness/                  # clock witness: observe, audit, co-sign
 │   ├── bridge/                   # ETH↔ZQWX HTLC orders and configuration
@@ -558,7 +562,12 @@ sccp --passphrase-file ./stack/passphrase witness run --network testnet \
     --relay-witness-key-file ./stack/keys/witness-1.pub \
     --relay http://127.0.0.1:8646 --node http://127.0.0.1:8645
 
-# Serve a full node (chain in ./data/chain.sqlite, API on port 8645)
+# Serve a full node (chain in ./data/chain.sqlite, API on port 8645).
+# Testnet and mainnet need a drand round to open an epoch, so the node fetches
+# and verifies one from --drand-url (default: the quicknet endpoint) and serves
+# it at GET /v1/drand/{round} for miners with no egress. A node that cannot
+# reach drand stalls at the boundary rather than mining an un-attested beacon;
+# --drand-url '' declares that acceptable. Devnet runs with drand off.
 sccp --data-dir ./data node run --network testnet --port 8645
 
 # Read that node's chain from the same data directory
@@ -735,12 +744,11 @@ The work that remains is operational and economic rather than foundational:
 
 - run a persistent public testnet and publish a 72-hour soak report;
 - add metrics and alerting;
-- mix drand into production beacons (the pinned verifier and the offline check
-  ship; `epoch_beacon` and the miner do not request a signature yet);
 - work out how a small roster stays live when the beacon alone pairs: with no
   anti-rematch window, measure how often a mainnet-sized roster leaves a seat
   unmatched and how binding the quota really is;
-- harden storage, peer networking, faucet limits and miner/relay resilience;
+- harden storage, peer networking, the drand feed, faucet limits and miner/relay
+  resilience;
 - complete the audit, economic review and mainnet go/no-go decision.
 
 The prioritized list, acceptance criteria and improvement areas are in
@@ -869,8 +877,9 @@ serves the relay (`POST /v1/matches/{match_id}/join|move|resign|result`,
 every accepted move and flags a clock that reaches zero, and a JSON store
 survives restarts. `sccp verify proof` re-checks the certificate, pairing,
 beacon, signatures and PGN offline, and it verifies a drand-attested beacon with
-the quicknet key pinned in `sccp.protocol.drand`. `drand_used = 0` needs no
-verifier, is always valid, and is what the chain currently produces.
+the quicknet key pinned in `sccp.protocol.drand`. Testnet and mainnet produce
+drand-mixed beacons, so that pinned key is what a verifier uses there; a devnet
+beacon carries `drand_used = 0`, which needs no verifier.
 
 ### The ledger, wallets and blocks
 
