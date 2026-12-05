@@ -5,9 +5,9 @@
 | **Reviewer** | Cline (AI-assisted review), steered and spot-checked by the project owner |
 | **Date** | 2026-12-05 |
 | **Target** | commit `76fa2d2` (branch `audit-12-5-26`), `sccp 0.63.1` |
-| **Scope** | The mempool's admission and eviction path (`src/sccp/chain/mempool.py`), the state it projects (`chain/tx.py: _apply_swap`, `apply_transaction`), the block builder that consumes it (`src/sccp/miner/block_builder.py`, `src/sccp/node/miner.py`), the clearing auction it has to agree with (`chain/dex.py: clear_pool`, `chain/tx.py: plan_swaps`, `chain/block.py: apply_block_body`), and the DEX deposit path (`chain/dex.py: initial_shares`, `added_shares`, `chain/tx.py: _validate_add_liquidity`, `_apply_add_liquidity`) |
-| **Out of scope** | Proofs, finality, the HTLC bridge, the wallet KDF path, gossip rate limits, the chess engine, and the economics of bonds and rewards |
-| **Method** | Every reader and writer of the mempool projection traced to its call site; four runnable repros (Appendix A) driven against the shipped code and the repository's `.venv`, each one an assertion about behaviour rather than an eyeball; a read of `PROTOCOL.md` 10.1, 10.7 and 12 against what the code does; baseline `ruff`, `mypy` and the full suite (Section 8). Nothing in this report changes a source file: the repros were deleted before the baseline was taken. |
+| **Scope** | The mempool's admission and eviction path (`src/sccp/chain/mempool.py`), the state it projects (`chain/tx.py: _apply_swap`, `apply_transaction`), the block builder that consumes it (`src/sccp/miner/block_builder.py`, `src/sccp/node/miner.py`), the clearing auction it has to agree with (`chain/dex.py: clear_pool`, `chain/tx.py: plan_swaps`, `chain/block.py: apply_block_body`), and the DEX deposit path (`chain/dex.py: initial_shares`, `added_shares`, `chain/tx.py: _validate_add_liquidity`, `_apply_add_liquidity`). **Added to the scope of this pass at the owner's request, and recorded in Section 10:** the proof paths (`protocol/verification.py`, `light/proofs.py`), finality (`chain/finality.py`), the HTLC bridge (`chain/tx.py`'s HTLC transactions, `bridge/{config,orders,eth,evm}.py`), the wallet KDF path (`crypto/wallet.py`), and the node's request and gossip limits (`node/abuse.py`, `node/app.py`, `node/p2p.py`) |
+| **Out of scope** | The chess engine (`src/sccp/chess/`), the economics of bonds and rewards, the browser wallet UI, and `contracts/EthHtlc.sol` as a contract — the bridge is read from this repository's side of it only. Proofs, finality, the HTLC bridge, the wallet KDF path and the rate limits were **out** of the first draft and are in scope now: Section 10 records, per surface, what was read and why it produced no finding. |
+| **Method** | Every reader and writer of the mempool projection traced to its call site; four runnable repros (Appendix A) driven against the shipped code and the repository's `.venv`, each one an assertion about behaviour rather than an eyeball; a read of `PROTOCOL.md` 10.1, 10.7 and 12 against what the code does; baseline `ruff`, `mypy` and the full suite (Section 8). Nothing in this report changes a source file: the repros were deleted before the baseline was taken. The five surfaces added in the second pass (Section 10) were read for the shape the three defects share — a boundary one component checks and another relies on — and Section 10 names, per surface, the guard, the state transition behind it and the test that pins both, so the reading can be checked rather than repeated. |
 | **Baseline** | `ruff check src tests` clean, `ruff format --check src tests` clean (234 files), `mypy src` clean (108 files), `pytest` green: 1860 passed, 12 deselected, 2 warnings in 58 s (Section 8) |
 
 The mempool is allowed to be wrong about *policy* — it is this node's opinion about
@@ -67,6 +67,13 @@ the same theft, and the victim's wallet has nothing to check it against. H-02 is
 the chain stopping: nothing is stolen and no state is corrupted, but a network
 whose every builder refuses to build the next height is not a network, and the
 recovery is an operator command, not a timeout.
+
+Section 10 sits outside that argument on purpose. It records the five surfaces the
+first draft excluded and this pass added — proofs, finality, the HTLC bridge, the
+wallet KDF path and the node's rate limits — each read for the same shape the
+defects below have, and each clean. That is a narrower claim than "safe" and a
+wider one than silence: it is the difference between a reader who knows we looked
+and a reader who assumes we did not.
 
 ---
 
@@ -490,8 +497,8 @@ Every node does derive the same fills *in validation*. The mempool — the one
 component that decides what goes into the block, and the one a wallet asks about
 its pending order — never calls `plan_swaps` at all (`chain/mempool.py:446-458`
 applies transactions one at a time, which is the branch `_apply_swap` documents at
-`chain/tx.py:1464-1473`). Section 10.7 should say so, because the two prices are
-not the same number and the difference is the whole of H-02.
+`chain/tx.py:1464-1473`). `PROTOCOL.md` 10.7 should say so, because the two prices
+are not the same number and the difference is the whole of H-02.
 
 > a swap whose share is cancelled still pays its fee … a client that wants
 > certainty re-signs with a wider `min_amount_out` rather than assuming a fill
@@ -698,6 +705,247 @@ finding rather than moving it:
    reader look for H-02 instead of assuming it away.
 5. **I-05, the ranking.** Fold into (3) — with flat fees the honest tie-break is
    oldest first.
+
+---
+
+## 10. The five surfaces added to the scope, and why they are clean
+
+The first draft of this report excluded proofs, finality, the HTLC bridge, the
+wallet KDF path and the node's rate limits. They are in the scope now, so this
+section says what that means. Each was read for the shape the three defects above
+share — a boundary that one component checks and another relies on — and each one
+came back clean. A clean entry here is a record of what was read, not a proof of
+safety, so every entry names the files and line ranges, the guard a hostile input
+has to cross, the state transition behind it, and the test that pins both. The
+suites these five sections name are green on `76fa2d2`: `.venv/bin/pytest` over the
+twelve of them is **321 passed, 1 warning in 4.39 s** — Section 8's command with a
+different file list and the marker deselection cleared (`-o addopts= -q`).
+
+### 10.1 Proofs
+
+Two documents, one property: the verifier recomputes what it can and believes no
+field it could have derived itself.
+
+`protocol/verification.py: verify_win_proof` (`:121-471`) is ordered cheapest check
+first (`:3-8`) and refuses at the first failure with a stable reason
+(`ProofFailure`, `:68-83`). Everything a claimant chose is rebuilt from something
+else: `match_id` from the two seats (`:226-235`), the colour draw from the beacon
+(`:236-237`), the opening from the line the beacon selected (`:239-297`),
+`game_hash`, result, termination and plies from the PGN replay (`:365-406`), the
+move commitment from the replayed SAN stream (`:393-398`), and `proof_id` from
+three of its own fields (`:451-463`). A proof naming a variant the caller's
+registry does not list is a **context** error, not a silent fall-through to a
+built-in of the same name (`:153-165`) — that divergence was a real finding in the
+previous audit (D-04), and the guard is still in front of the check rather than
+behind it. Duplicates are looked up in the chain's own sets (`:465-469`), which is
+the only place they can be.
+
+`light/proofs.py` makes the opposite bet, and correctly: the client supplies the
+root, the document only supplies a path. `verify_state_proof` compares the
+document's claimed root with the verified header's (`:137-142`) and then verifies
+against *that* root; it re-canonicalises the leaf value and compares the bytes
+(`:164-172`), so a prover cannot spell the same number differently; it refuses a
+value attached to an absence proof (`:155-161`); and it turns an `IndexError` out
+of the trie verifier into a rejected proof rather than a traceback (`:150-154`).
+`verify_body_proof` pins the txid the caller asked about (`:226-230`) and treats
+`count` as a consistency claim rather than a fact (`:214-218`). The wire models
+bound what the verifier would otherwise have to bound itself: a step's `nbits` at
+`PATH_BITS - 1` (`:44-53`), and a branch prefix checked against its own `nbits`
+(`:189-196`).
+
+Not read, and not claimed: the chess engine's move generation, and whether a
+replayed game was *played well*. The protocol deliberately does not arbitrate
+quality (`verification.py:9-12`), so neither does this section.
+
+Pinned by `tests/unit/test_verification.py`, `tests/unit/test_pairing.py`,
+`tests/unit/test_light.py` (the proof cases, `:524-722`) and
+`tests/unit/test_state_tree.py`.
+
+### 10.2 Finality
+
+`chain/finality.py` is the one place where this chain signs a statement about an
+*earlier* block, so the questions are what is signed, who may sign it, what a
+signature weighs, and what a contradiction costs.
+
+- **What is signed** is `H("sccp/v1/checkpoint", {network, height, block_hash})`
+  with the checkpoint header's own finality set excluded from the hash (`:3-12`,
+  `:72-79`). A block cannot commit to signatures over itself, so the attestations
+  ride in a later header, where that header's ordinary hash covers them.
+- **Binding** is checked rather than assumed: an attestation's network, height and
+  hash must equal the checkpoint the chain supplied (`:170-171`, `:185-190`), and
+  the checkpoint must be older than the block carrying it and sit on an epoch
+  boundary (`:172-176`).
+- **Weight** is bonded capital, not a headcount: `3 * attested >= 2 * total`
+  (`:14-19`, `:147-151`), with a zero total returning `False` instead of dividing
+  by nothing, and a devnet whose `min_bond` is zero weighting every eligible seat
+  once (`:140-143`).
+- **Who may sign** is the eligible roster read from the checkpoint's own state, not
+  from the block that carries the signatures (`:115-121`, `:124-144`). The case
+  where those two disagree is exactly where this file used to raise `KeyError` out
+  of `weights[signer]`: a seat slashed inside its own epoch is still named by the
+  roster snapshot, so `:196-205` refuses it as a `FinalityError`. That is the one
+  member of this class this codebase has already had, and the fix sits in front of
+  the lookup rather than around it.
+- **Duplicates** are refused per set (`:191-192`), and re-finalising a height must
+  name the hash already final there (`:240-248`).
+- **The contradiction** costs the whole bond. `validate_equivocation` (`:262-307`)
+  requires exactly the payload keys `EQUIVOCATION_KEYS` allows (`:44`), one
+  signer, one height, two *different* hashes, and both signatures verified against
+  the account's registered public key before `apply_equivocation` (`:310-322`)
+  burns anything — so a burn is always evidence-backed. It also drops the
+  account's witness record, because `bonded` backs every role on that account.
+
+A below-threshold set is a legal block that finalises nothing (`:18-19`,
+`:238-239`): signatures accumulate, they do not have to arrive together. That is
+the property a reader is most likely to mistake for a gap, and it is deliberate.
+
+Pinned by `tests/unit/test_chain_finality.py`, including
+`test_a_seat_slashed_at_the_checkpoint_cannot_attest_it` (`:323`) and
+`test_a_finalised_checkpoint_refuses_a_heavier_conflicting_branch` (`:150`).
+
+### 10.3 The HTLC bridge
+
+Two legs, and only one of them is consensus. `bridge/config.py:1-8` states the
+split: chain id, contract address and confirmation depth are deployment facts an
+operator sets by environment, and "the only thing consensus enforces is the SCCP
+HTLC itself". Everything below is read against that split — the question is never
+"does the node trust Ethereum", it is "can the SCCP leg be taken without the ETH
+leg having happened, or taken twice".
+
+**The SCCP leg** (`chain/tx.py`). The lock id is `H("sccp/v1/htlc", {from, nonce})`
+(`:327-334`), so a lock is addressable by its own creation and cannot be replayed
+onto another sender's. `_validate_htlc_lock` (`:1149-1161`) refuses unknown payload
+keys, a hashlock that is not a 32-byte digest, a timelock at or before the current
+height, a beneficiary that is not an address on this network, a non-positive
+amount, and a sender who cannot cover amount plus fee. `_validate_htlc_claim`
+(`:1164-1185`) requires a live record, the beneficiary as the claimant — not the
+sender, and not a passer-by — a height strictly below the timelock,
+`sha256(preimage) == hashlock`, and a fee. The refund (`:1188-1204`) is the same
+shape mirrored: sender only, timelock reached, fee paid. Both appliers
+(`:1607-1641`) move the asset exactly once and write a terminal status, and a closed
+record keeps its preimage and closing height (`chain/state.py:958-959`), which is
+what makes a second claim on it a `WINDOW` failure rather than a re-read.
+
+One asymmetry is deliberate and documented where it happens: a **native** claim or
+refund may pay its fee out of the amount being released (`:1128-1146`), because a
+bridge taker holds no ZQWX by construction — while a token HTLC still needs native
+balance for the fee, exactly like every other token transaction.
+
+**The ETH leg** is admitted off-consensus, so these checks are the client's and the
+chain trusts none of them. `check_eth_timelock` (`bridge/eth.py:185-203`) refuses a
+lock in the past or more than seven days out, at the third of the three places a
+lock can be created. `verify_lock` (`:526-549`) compares every field the take
+named — depositor, beneficiary, hashlock, timelock, amount — and requires the lock
+to still be open. `verify_lock_receipt` (`:390-432`) requires a successful receipt
+*to the configured contract, from the depositor*, at or beyond the configured
+confirmation depth (`:414-415` refuses a depth below one), which is what turns "the
+ETH is locked" into a fact rather than an announcement. The order book bounds the
+one lever a taker has: `MAX_TAKES_PER_TAKER = 3` (`bridge/orders.py:44-56`) exists
+because a take is a free signature that pins an order; `_prune` drops a take as soon
+as the ETH leg's wall-clock timelock passes, so the order it pinned is free again
+(`:431-450`); and every mutation holds an `RLock` because the routes run on worker
+threads and `submit_take` awaits an RPC between reading the order and recording the
+take (`:409-424`). The book is
+explicitly not an authority: "a maker's ZQWX is protected by the HTLC on chain, not
+by admission here" (`:421-423`).
+
+Not read, and not claimed: `contracts/EthHtlc.sol` as a contract (that is its own
+audit), and the Keccak/RLP/ECDSA internals of `bridge/evm.py` — correctness there is
+fixed by external vectors (the EIP-155 worked example, the `EthHtlc` selectors),
+not by reading.
+
+Pinned by `tests/unit/test_wallet_htlc.py` (builders and every lock/claim/refund
+precondition, `:63-318`), `tests/unit/test_bridge_orders.py`,
+`tests/unit/test_bridge_eth.py`, `tests/unit/test_bridge_evm.py`,
+`tests/unit/test_bridge.py`, and `tests/unit/test_chain_state.py` for the record
+invariants.
+
+### 10.4 The wallet KDF path
+
+`crypto/wallet.py` is the only place a passphrase becomes a key, and the only input
+to it an attacker chooses is the file. `KeyfileHeader` therefore bounds the header
+before anything is derived: `KdfParams.check_bounded` (`:120-140`) requires `n` in
+`[2**10, 2**20]`, `r <= 16`, `p <= 4` and `n * r <= 2**23` — the last because
+scrypt's memory is `128 * n * r`, so the product is the only figure that predicts
+the cost, and the ceiling is 1 GiB (`:87-100` records the measured
+`n=2**19, p=524287` that motivated it). Shape — `n` a power of two, positive `r`
+and `p` — is checked at construction (`:114-118`), so a malformed header cannot
+reach the bound check in a shape that makes it meaningless. The bound is applied in
+`KeyfileHeader` (`:251`), the one path both the reader and the writer take, so this
+wallet cannot emit a file it would then refuse, and the order is **validate, then
+derive**. `derive_key` (`:170-190`) stays unbounded on purpose and says so in its
+own docstring; it also checks the salt length and NFKD-normalises the passphrase
+(`:165-167`) so a file written on one platform opens on another.
+
+The profile is the expensive one (`DEFAULT_KDF`, `n=2**17`, 128 MiB per guess,
+`:146-151`) with `FAST_KDF` confined to tests (`:153-154`), and
+`MIN_PASSPHRASE_CHARS = 12` is labelled for what it is — a usability floor, not an
+entropy bound (`:156-162`). Keyfile version 2 is the only version accepted and the
+only scheme is hybrid Ed25519 + ML-DSA-65 (`:69-73`); version 1 is retired rather
+than supported.
+
+This is also a previously filed item: the 2026-11-29 finding L-03 ("keyfile KDF cost
+unbounded"), recorded as fixed at `DEEPSEEK_AUDIT_12_3_26.md:97` and at
+`crypto/wallet.py:106-140`. The guard is still where that fix put it, in the loader
+*and* in the writer, which is exactly what the tests below assert from both sides.
+
+Pinned by `tests/unit/test_wallet.py`:
+`test_the_loader_bounds_what_a_header_may_cost` (`:340`, all four axes plus the
+`n*r` product), `test_the_writer_cannot_emit_a_keyfile_it_would_refuse` (`:369`),
+`test_default_kdf_is_the_hard_profile` (`:326`), `test_invalid_kdf_params` (`:335`),
+`test_derive_key_is_salt_bound` (`:318`).
+
+### 10.5 Gossip and request rate limits
+
+`node/abuse.py` is a token bucket per client in front of the routes that "run real
+work before it can say no" (`:1-23`): writes at 20/s with a burst of 100, and a
+**separate** guard for the light-client proof reads at 50/s with a burst of 200
+(`:44-60`, `:160-166`), so a wallet paging headers cannot spend its own write budget
+and a writer cannot starve a reader (`node/service.py:268`, `node/api/ledger.py:72`,
+`node/api/light.py:60`, `:77`). The bucket table is bounded at 4096 clients and
+pruned twice — full-and-stale first, oldest-seen as a backstop (`:144-157`) — so the
+limiter is not itself an unbounded map. Bodies are capped per route before parsing
+(`node/app.py: ROUTE_BODY_LIMITS`, `:48-72`), with `/v1/tx` raised to the network's
+own `max_tx_bytes` when the app is created (`:308`), so the transport never refuses
+a transaction consensus would accept.
+
+The identity a bucket is keyed on is the interesting part, because it must not be
+forgeable: `client_identity` (`:93-111`) uses the socket peer, unless the operator
+opts in with `SCCP_TRUST_PROXY` — and even then it reads only the **rightmost**
+`X-Forwarded-For` entry, and only when the socket peer is in `forwarded_allow_ips()`
+(loopback by default). A caller that reaches the port directly, with any header it
+likes, is still keyed on its own address.
+
+`node/p2p.py` bounds the relay the same way: fanout 4 (`:68-69`), a 4096-entry dedupe
+cache per gossip kind (`:77-78`), at most 4 concurrent outbound requests per
+broadcast (`:86-92`, the previous audit's D-03), 2 slots per host and 4 per /24 or
+/64 in the untrusted peer table (`:98-102`), 3 failures before a 300-second ban
+(`:71-75`), and a pull-sync budget of 16 requests of 200 blocks (`:80-84`).
+
+None of this is consensus, and — the part that matters for this report — none of it
+bounds M-03. The guard is per source address, which costs an attacker nothing to
+change, and `POST /v1/tx` spends its token *before* the mempool is touched, which is
+the one thing a limiter cannot fix: `add_transaction` evicts before it validates, so
+a rejected 128 KiB transaction has already cost a queue. One address at the default
+20 writes/s is 2.5 MiB/s of eviction, so the 16 MiB pool (`chain/mempool.py:28`)
+still empties in seconds, and a second address is a second bucket. Section 4.3's
+reordering is the fix; a lower rate is not.
+
+Pinned by `tests/unit/test_api.py`:
+`test_the_write_routes_are_rate_limited_per_client` (`:1058`),
+`test_the_proof_routes_are_rate_limited_per_client` (`:1035`) and
+`test_a_trusted_proxy_header_is_ignored_unless_it_is_opted_into` (`:1077`), with
+`tests/unit/test_gossip.py` for the relay bounds.
+
+### 10.6 What this section does not say
+
+It does not say these five surfaces are safe. It says that a reader of the scope
+line in this report can now tell "we looked and found nothing" from "we did not
+look", and that each clean entry names its files, its guard and its test so the next
+pass starts from a narrower question than this one did. The defects in this report
+are not in any of them: H-01 and H-02 are the pool's arithmetic and the pool's
+pricing, M-03 is the order of two calls in admission, and neither the KDF bounds nor
+the rate limits move their cost or their fix.
 
 ---
 
