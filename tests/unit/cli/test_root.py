@@ -19,6 +19,7 @@ def test_m4_help_lists_the_new_commands() -> None:
         ("node", "run"),
         ("miner", "run"),
         ("miner", "register"),
+        ("miner", "renew"),
         ("miner", "availability"),
         ("miner", "reveal"),
         ("chain", "info"),
@@ -29,6 +30,10 @@ def test_m4_help_lists_the_new_commands() -> None:
         ("wallet", "send"),
         ("wallet", "history"),
         ("faucet", "send"),
+        ("witness", "register"),
+        ("witness", "unregister"),
+        ("witness", "withdraw"),
+        ("witness", "run"),
     ):
         result = runner.invoke(app, [group, "--help"])
         assert result.exit_code == 0, result.output

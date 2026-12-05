@@ -44,6 +44,7 @@ _LABELS: dict[str, str] = {
     "transfer": "transfer",
     "register": "registration",
     "register_witness": "witness registration",
+    "unregister_witness": "witness unregistration",
     "update_registration": "registration update",
     "unregister": "unregistration",
     "withdraw_bond": "bond withdrawal",

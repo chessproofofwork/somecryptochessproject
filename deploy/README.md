@@ -2,11 +2,12 @@
 
 `docker-compose.yml` runs the testnet deployment on one machine: a full node, the
 matchmaking relay, one deterministic bootstrap job, a demo seeder, a traffic drip,
-four Stockfish miners -- two standard-chess seats and two Chess960 seats -- plus
-three clock witnesses and two extra role miners (a deliberately slow seat and a
-GNU Chess seat). It starts from the pinned `testnet` genesis, funds and registers
-all four fixed miners for their variants, registers the witnesses, commits/reveals
-availability, opens a matchable epoch and settles the winning proofs on chain.
+a seat keeper, four Stockfish miners -- two standard-chess seats and two Chess960
+seats -- plus three clock witnesses and two extra role miners (a deliberately slow
+seat and a GNU Chess seat). It starts from the pinned `testnet` genesis, funds and
+registers all four fixed miners for their variants, registers the witnesses,
+commits/reveals availability, opens a matchable epoch and settles the winning
+proofs on chain.
 The fixed four open one game per variant per round; the two role seats add a
 second standard-chess game once they are matchable. It also runs `autoheal`, a
 sidecar that restarts the node, the relay or a miner when its healthcheck has
@@ -114,6 +115,7 @@ proof to settle.
 | `bootstrap` | `python deploy/bootstrap_testnet_stack.py --stack /stack --node http://node:8645 --seat-count 2` | funds/registers all four fixed miners for their variants, funds and registers the three clock witnesses, funds the two traffic role seats (they register themselves), commits and reveals availability, writes `relay.json` from epoch 3 (and keeps it on a re-run) |
 | `seed` | `python -m deploy.seed_testnet_demo --stack /stack --node http://node:8645` | verifies the genesis-seeded ZQWX/C960 pool and completed SCCP HTLC; falls back to creating them on a custom chain whose genesis does not |
 | `drip` | `python deploy/drip_testnet_traffic.py --node http://node:8645` | keeps one ordinary transfer in the pool so every epoch has the ledger work its blocks need |
+| `keeper` | `python deploy/keep_testnet_seats.py --node http://node:8645 --keys-dir /stack/keys --lead-epochs 5` | renews the four fixed miner leases and the three witness seats before they lapse: `update_registration` for a miner, `register_witness` for a witness, each carrying the bond the seat already holds. It skips a seat that is unbonding (that is `sccp witness unregister` doing its job) and mounts the stack volume read-only, because it only reads keyfiles and signs |
 | `traffic` | `python deploy/synthetic_testnet_traffic.py --node http://node:8645 --relay http://relay:8646 --extra-miners 2 --no-extra-miner-churn` | creates ten reproducible wallets on startup, funds them in the first cycle, then per cycle tops up and moves coins between 2-10 of the wallets, exercises bridge HTLCs and DEX pools/swaps when funded, waits for both phases to be mined, and idles 1-5 minutes; every twelve cycles it also fires an 80-transfer burst over five waves, and it keeps the two extra role miners seated (`synthetic-miner-1` slow, `synthetic-miner-2` GNU Chess) |
 | `relay` | `sccp matchmaker run --config /stack/relay.json --roster-source chain --store /stack/relay-state.json --node http://node:8645 --witness-key /stack/keys/witness-1.key` | takes policy (timeout, 60 s round cadence, opening round) from `relay.json` but builds the roster from `/v1/epochs/{e}`; opens round 0, pairs within each variant, runs the 10+0 clock and follows the chain's epoch so a newly registered miner joins without an operator edit |
 | `miner-1`, `miner-2` | `sccp miner run --variant standard --engine-profile stockfish-19 --nodes-per-move 5000 --nonce-secret-file /stack/keys/miner-N.nonce --submit-timeout-claims` | standard-chess pair: join, play, co-sign, announce win proofs, submit bonded timeout claims and their finalising proofs, and commit/reveal their own availability |
@@ -164,10 +166,16 @@ own fingerprint), so the roster is not six copies of one binary. Both are fixed
 roles rather than a churn (`--no-extra-miner-churn`): their identities are
 derived from published seeds, and a seat that exits is repaired on the next
 cycle. Their registration has the same 20-epoch lifetime as the fixed seats: a
-role seat re-registers only when the fleet starts it again, and the fixed four
-never renew. Once that window closes, every seat that stayed up and all three
-witnesses have lapsed; `/v1/status` reports `witnesses: 0`, no round opens, and
-only a reset restores matchmaking.
+role seat re-registers only when the fleet starts it again. The fixed four and
+all three witnesses are renewed by the `keeper` service (`docker compose logs
+keeper` prints one line per renewal), because every seat on this chain is a
+lease and nothing else extends one. When the keeper is not running -- or a seat's
+key cannot pay the fee -- the window closes: every seat that stayed up and all
+three witnesses lapse, `/v1/status` reports `witnesses: 0`, no round opens, and
+nothing else in the stack brings them back. The chain itself is not lost: `sccp
+miner renew --extend-epochs N` and `sccp witness register --key
+/stack/keys/witness-N.key` move those leases from outside the stack, carrying the
+bond each seat already holds, which is what a reset would otherwise have to do.
 
 The seats are children of the `traffic` process, not Compose services, so
 `docker compose ps` cannot show them. The fleet writes what it holds to
@@ -318,10 +326,15 @@ active witness count is below the network's `clock_witness_quorum` (1 on
 testnet, 3 on mainnet). A flag that fewer witnesses signed can never settle a `timeout_claim`,
 so the round would only produce games whose losses cannot reach the chain. This
 stack registers all three witnesses in the bootstrap, so the gate is satisfied
-while their registrations cover the epoch (20 testnet epochs). Nothing in the
-stack renews a witness registration and `register_witness` refuses a second one,
-so a stack that must run past that window needs a reset (the deploy workflow
-starts with `docker compose down -v`). The devnet stack writes
+while their registrations cover the epoch (20 testnet epochs). The `keeper`
+service renews them (and the four fixed miners) five epochs before each lease
+ends, which is what keeps a long-running stack paired; a stack that still lapses
+-- the keeper stopped, or a seat's key cannot pay the fee -- is renewed from
+outside it with `sccp witness register --key /stack/keys/witness-N.key` for each.
+That is a renewal rather than a second seat: the chain carries the bond the seat
+already holds and only extends `until_epoch`, so it costs the fee. Without either
+the alternative is a reset (the deploy workflow starts with
+`docker compose down -v`). The devnet stack writes
 `require_witnesses: false` instead, because it runs no witness service.
 
 ## The devnet stack, without Compose

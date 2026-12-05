@@ -376,10 +376,11 @@ def _transactions_for(
         The bond is locked in this block and the chain records each witness's
         hybrid public key, which is what a timeout claim verifies receipts and
         checkpoints against. Registration lasts ``registration_epochs`` like a
-        miner's, and this is the only place the stack registers a witness: a
-        re-run against the existing chain posts no blocks, ``register_witness``
-        refuses a second registration from the same key, and no service renews
-        one. Rebuilding the bootstrap window (a fresh chain) registers them again.
+        miner's, and this is not the only place the stack can register a witness:
+        ``register_witness`` from a key that already holds a seat *renews* it,
+        carrying the bond the seat holds, so an operator keeps a witness alive
+        with ``sccp witness register`` instead of needing a fresh chain. A re-run
+        of this bootstrap against an existing chain posts no blocks at all.
         """
         for witness in witnesses:
             tx = wallet().build_register_witness(

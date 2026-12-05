@@ -23,6 +23,7 @@ own.
 from __future__ import annotations
 
 import logging
+import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -33,6 +34,7 @@ from sccp.node.abuse import forwarded_allow_ips, trust_proxy_enabled
 from sccp.node.app import create_app
 from sccp.node.discovery import discover, vet_peer
 from sccp.node.miner import NodeMiner, proof_summary
+from sccp.node.server import SHUTDOWN_TIMEOUT_SECONDS, signal_safe_server
 from sccp.node.service import HttpPeerClient, NodeService, sync_peers
 
 logger = logging.getLogger(__name__)
@@ -127,8 +129,9 @@ class NodeRuntime:
             forwarded_allow_ips=",".join(forwarded_allow_ips()),
             ssl_certfile=None if self.tls_cert is None else str(self.tls_cert),
             ssl_keyfile=None if self.tls_key is None else str(self.tls_key),
+            timeout_graceful_shutdown=SHUTDOWN_TIMEOUT_SECONDS,
         )
-        server = uvicorn.Server(config)
+        server = signal_safe_server(config)
         self._server = server
         self.start()
         try:
@@ -146,6 +149,28 @@ class NodeRuntime:
             if thread.is_alive():
                 thread.join(timeout=JOIN_TIMEOUT_SECONDS)
         self._threads.clear()
+        self._snapshot_tip()
+
+    def _snapshot_tip(self) -> None:
+        """Persist the tip state so a restart does not replay the whole chain.
+
+        A supervisor that restarts an unresponsive node reads the time to first
+        answer as the node's health: replaying every block on the way up is a
+        full core for as long as it takes, and the health check that triggered
+        the restart fails again while it runs. Storage is optional (an embedder
+        may run in memory) and this is a cache, so a failure is reported and
+        never raised -- shutdown must not depend on it.
+        """
+        try:
+            height = self.service.persist_snapshot()
+        except (SccpError, sqlite3.Error) as exc:
+            # A storage engine that refuses the write -- a full or read-only
+            # volume -- is the case this guard exists for, and it is not an
+            # ``SccpError``: shutdown must not depend on the cache it writes.
+            self._report(f"could not snapshot the tip on shutdown: {exc}")
+            return
+        if height is not None:
+            self._report(f"wrote a state snapshot at height {height}")
 
     def __enter__(self) -> NodeRuntime:
         self.start()

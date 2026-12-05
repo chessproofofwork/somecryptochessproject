@@ -93,6 +93,7 @@ class TxType(StrEnum):
     TRANSFER = "transfer"
     REGISTER = "register"
     REGISTER_WITNESS = "register_witness"
+    UNREGISTER_WITNESS = "unregister_witness"
     UPDATE_REGISTRATION = "update_registration"
     UNREGISTER = "unregister"
     WITHDRAW_BOND = "withdraw_bond"

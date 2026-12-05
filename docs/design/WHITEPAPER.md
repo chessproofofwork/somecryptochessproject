@@ -2,7 +2,7 @@
 
 ## Chess as proof of work
 
-**Whitepaper for protocol v1 · reference implementation 0.61.0 · December 2026**
+**Whitepaper for protocol v1 · reference implementation 0.62.0 · December 2026**
 
 > **Scope.** This document explains how the current reference implementation
 > works end to end: identity, chess proofs, matchmaking, the ledger, consensus,
@@ -1345,6 +1345,7 @@ block chain.
 | `register` | Register a miner, lock the registration bond and choose a chess variant |
 | `register_token` | Permissionlessly create a variant token and fix its immutable asset, ruleset and issuance |
 | `register_witness` | Register a bonded clock witness |
+| `unregister_witness` | End a clock-witness seat and start unbonding its bond |
 | `update_registration` | Change metadata, extend registration, adjust bond |
 | `unregister` | Begin unbonding |
 | `withdraw_bond` | Withdraw a matured bond |

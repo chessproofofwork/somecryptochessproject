@@ -889,6 +889,65 @@ class WalletService:
         )
         return sign_transaction(keypair, tx)
 
+    def build_update_registration(
+        self,
+        keypair: HybridKeypair,
+        *,
+        extend_epochs: int | None = None,
+        bond: int | None = None,
+        engine: str | None = None,
+        fee: int | None = None,
+        nonce: int | None = None,
+    ) -> Transaction:
+        """Build and sign an ``update_registration`` for a miner already on chain.
+
+        Registration is a lease of ``registration_epochs`` epochs rather than a
+        permanent seat, and this is the transaction that moves the lease without
+        paying the bond again. The state machine has always applied it (the
+        ``extend_epochs``, ``bond`` and ``engine`` fields), but nothing could
+        build one, so the only renewal path was a second ``register`` and a
+        second bond -- and a fleet that did neither fell off every roster in the
+        same epoch. That is what the testnet did at epoch 25: no roster, no
+        finality, and no pairing either, because its clock witnesses had lapsed
+        on the same schedule.
+        """
+        sender = self.address_for(keypair)
+        account = self.state.account(sender)
+        if account.registered_until_epoch is None:
+            raise WalletServiceError(
+                f"{sender} is not registered on {self.params.network_id}; register before renewing"
+            )
+        payload: dict[str, object] = {"public_key": keypair.public_key_hex}
+        if extend_epochs is not None:
+            if extend_epochs <= 0:
+                raise WalletServiceError("extend_epochs must be positive")
+            payload["extend_epochs"] = extend_epochs
+        if bond is not None:
+            if bond <= 0:
+                raise WalletServiceError(f"a bond top-up must be positive, got {bond}")
+            payload["bond"] = bond
+        if engine is not None:
+            payload["engine"] = engine
+        if len(payload) == 1:
+            # ``public_key`` alone is the signature envelope, not a change, and
+            # the transaction layer refuses the transaction: say so here, where
+            # the answer can name the flags.
+            raise WalletServiceError("an update_registration needs extend_epochs, bond or engine")
+        resolved_fee = self.required_fee(fee)
+        if self.state.spendable(sender) < (bond or 0) + resolved_fee:
+            raise WalletServiceError(
+                f"{sender} cannot cover a {format_coins((bond or 0) + resolved_fee)} update"
+            )
+        tx = Transaction(
+            network=self.params.network_id,
+            type=TxType.UPDATE_REGISTRATION,
+            sender=sender,
+            nonce=self._resolve_nonce(sender, nonce),
+            fee=resolved_fee,
+            payload=payload,
+        )
+        return sign_transaction(keypair, tx)
+
     def build_register_token(  # noqa: C901  complexity 27
         self,
         keypair: HybridKeypair,
@@ -1109,20 +1168,32 @@ class WalletService:
         The chain stores the sender's hybrid public key beside the bond, so a
         later claim can verify receipt and checkpoint signatures against the
         witness registry instead of trusting whoever presents them.
-        A witness cannot register twice: the transaction layer rejects a second
-        registration from the same address.
+
+        A seat lasts ``registration_epochs``, so registering the same key again
+        is a *renewal*: the chain carries the bond the seat already holds and
+        charges only an increase, which is why ``bond`` defaults to the larger
+        of the network's ``clock_witness_bond`` and the seat's current bond. An
+        address with no seat registers normally and locks the whole bond.
         """
         sender = self.address_for(keypair)
-        resolved_bond = self.params.clock_witness_bond if bond is None else bond
+        existing = self.state.witnesses.get(sender)
+        carried = existing.bond if existing is not None else 0
+        resolved_bond = max(self.params.clock_witness_bond, carried) if bond is None else bond
         if resolved_bond < self.params.clock_witness_bond:
             raise WalletServiceError(
                 f"witness bond {resolved_bond} is below the minimum "
                 f"{self.params.clock_witness_bond}"
             )
-        resolved_fee = self.required_fee(fee)
-        if self.state.spendable(sender) < resolved_bond + resolved_fee:
+        if resolved_bond < carried:
             raise WalletServiceError(
-                f"{sender} cannot cover a {format_coins(resolved_bond)} witness bond plus a "
+                f"the seat on {sender} already holds a {format_coins(carried)} bond; "
+                f"a renewal cannot lower it to {format_coins(resolved_bond)}"
+            )
+        resolved_fee = self.required_fee(fee)
+        locked = resolved_bond - carried
+        if self.state.spendable(sender) < locked + resolved_fee:
+            raise WalletServiceError(
+                f"{sender} cannot cover a {format_coins(locked)} witness bond plus a "
                 f"{format_coins(resolved_fee)} fee"
             )
         tx = Transaction(
@@ -1135,6 +1206,91 @@ class WalletService:
                 "public_key": keypair.public_key_hex,
                 "bond": resolved_bond,
             },
+        )
+        return sign_transaction(keypair, tx)
+
+    def build_unregister_witness(
+        self,
+        keypair: HybridKeypair,
+        *,
+        fee: int | None = None,
+        nonce: int | None = None,
+    ) -> Transaction:
+        """Build and sign an ``unregister_witness`` releasing a witness bond.
+
+        A clock-witness seat locks ``clock_witness_bond`` and nothing hands it
+        back on its own: the miner's ``unregister`` needs a registration lease,
+        which a witness-only account never has. This starts ``unbond_delay``; the
+        bond itself moves back to spendable with a later ``withdraw_bond``, so
+        evidence against the seat can still land in between.
+
+        A key that also mines is refused: the whole bonded pot belongs to that
+        lease, and ``unregister`` -- not this -- is what ends it.
+        """
+        sender = self.address_for(keypair)
+        account = self.account(sender)
+        if account.registered_until_epoch is not None:
+            raise WalletServiceError(
+                f"{sender} also holds a miner registration on {self.params.network_id}; "
+                "run the miner unregister instead, which releases the whole bond"
+            )
+        if account.unbonding_height is not None:
+            raise WalletServiceError(
+                f"{sender} is already unbonding since height {account.unbonding_height}"
+            )
+        witness = self.state.witnesses.get(sender)
+        if witness is None and account.bonded == 0:
+            raise WalletServiceError(
+                f"{sender} holds no clock-witness seat and no witness bond to release"
+            )
+        resolved_fee = self.required_fee(fee)
+        if self.state.spendable(sender) < resolved_fee:
+            raise WalletServiceError(f"{sender} cannot cover the {format_coins(resolved_fee)} fee")
+        tx = Transaction(
+            network=self.params.network_id,
+            type=TxType.UNREGISTER_WITNESS,
+            sender=sender,
+            nonce=self._resolve_nonce(sender, nonce),
+            fee=resolved_fee,
+            payload={"public_key": keypair.public_key_hex},
+        )
+        return sign_transaction(keypair, tx)
+
+    def build_withdraw_bond(
+        self,
+        keypair: HybridKeypair,
+        *,
+        fee: int | None = None,
+        nonce: int | None = None,
+    ) -> Transaction:
+        """Build and sign the ``withdraw_bond`` that ends an unbonding.
+
+        This is the second half of ``unregister_witness`` (and of the miner's
+        ``unregister``): the bond sits in ``bonded`` until ``unbond_delay`` has
+        elapsed, and this moves the whole pot back to spendable and drops the
+        witness record with it.
+        """
+        sender = self.address_for(keypair)
+        account = self.account(sender)
+        if account.unbonding_height is None:
+            raise WalletServiceError(f"{sender} has not started unbonding")
+        if self.state.height + 1 < account.unbonding_height:
+            raise WalletServiceError(
+                f"the bond on {sender} is locked until height {account.unbonding_height}; "
+                f"the next block is {self.state.height + 1}"
+            )
+        if account.bonded == 0:
+            raise WalletServiceError(f"{sender} has no bond left to withdraw")
+        resolved_fee = self.required_fee(fee)
+        if self.state.spendable(sender) < resolved_fee:
+            raise WalletServiceError(f"{sender} cannot cover the {format_coins(resolved_fee)} fee")
+        tx = Transaction(
+            network=self.params.network_id,
+            type=TxType.WITHDRAW_BOND,
+            sender=sender,
+            nonce=self._resolve_nonce(sender, nonce),
+            fee=resolved_fee,
+            payload={"public_key": keypair.public_key_hex},
         )
         return sign_transaction(keypair, tx)
 

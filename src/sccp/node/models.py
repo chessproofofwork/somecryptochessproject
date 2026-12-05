@@ -264,6 +264,24 @@ class AccountView(ProtocolModel):
     total: int = Field(ge=0)
     nonce: int = Field(ge=0)
     registered_until_epoch: int | None = Field(default=None, ge=0)
+    witness_bond: int | None = Field(default=None, ge=0)
+    """The clock-witness bond this address holds, or ``null`` with no seat.
+
+    A witness seat is a record of its own, not a miner lease, so
+    ``registered_until_epoch`` says nothing about it. A tool that renews seats
+    -- the stack's keeper, or ``sccp witness register`` -- needs the bond to
+    carry and the lease to watch for, and both live here.
+    """
+    witness_until_epoch: int | None = Field(default=None, ge=0)
+    """The last epoch this address's clock-witness seat covers, if any."""
+    unbonding_height: int | None = Field(default=None, ge=0)
+    """The height from which this account's bond may be withdrawn, while unbonding.
+
+    ``unregister`` and ``unregister_witness`` both start one; nothing renews a
+    seat that is on its way out, so a tool that keeps leases alive reads this to
+    leave an operator's decision alone.
+    """
+
     engine: str | None = None
     variant: str = "standard"
     assets: dict[str, int] = Field(default_factory=dict)

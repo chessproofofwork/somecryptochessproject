@@ -13,6 +13,7 @@ the miner uses, and submits the resulting block to its own node.
 
 from __future__ import annotations
 
+import logging
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -25,6 +26,8 @@ from sccp.miner.block_builder import BlockBuilder, DrandAttestation
 from sccp.node.drand import DrandFeed
 from sccp.node.service import NodeService, unix_now
 from sccp.protocol.models import Block
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(slots=True)
@@ -125,38 +128,102 @@ class NodeMiner:
         return (self.address,)
 
     def mine_once(self) -> Block | None:
-        """Build, ingest and return one block, or ``None`` if none is possible."""
-        with self.service.write_lock:
-            if not self._paced():
-                return None
-            height = self.service.height + 1
+        """Build, ingest and return one block, or ``None`` if none is possible.
+
+        Only the ingest runs under ``write_lock``; the build does not. Building
+        one block is not cheap and not bounded: the finality set for a boundary
+        below the resident state window replays the chain from the nearest
+        snapshot (tens of seconds on a chain whose snapshots are sparse, and a
+        full replay from genesis when ``snapshot_interval`` is longer than the
+        chain), and a boundary block fetches a drand round over the network.
+        Holding the write lock across that stalled every write route -- and any
+        reader that needs the lock -- for as long as it took, once per poll,
+        which on a small host is indistinguishable from a hung node. The ingest
+        still validates the block it is given against the tip it is given it at,
+        so a block built against a stale height is rejected there, not accepted.
+        """
+        if not self._paced():
+            return None
+        height = self.service.height + 1
+        try:
+            drand = self._drand(height)
+        except DrandUnavailableError as exc:
+            # The boundary block cannot be built without its round, and
+            # building one anyway would be a beacon nothing attested to
+            # (PROTOCOL.md 6). The next poll retries the fetch.
+            self._note(str(exc))
+            return None
+        candidates = self._candidates(height)
+        if not candidates:
+            self._note(self._why_no_candidate(height))
+            return None
+        raised = False
+        for winner in candidates:
             try:
-                drand = self._drand(height)
-            except DrandUnavailableError as exc:
-                # The boundary block cannot be built without its round, and
-                # building one anyway would be a beacon nothing attested to
-                # (PROTOCOL.md 6). The next poll retries the fetch.
-                self.last_error = str(exc)
-                return None
-            for winner in self._candidates(height):
-                try:
-                    block = BlockBuilder(
-                        params=self.params,
-                        chain=self.service.chain,
-                        mempool=self.service.mempool,
-                        miner_address=winner,
-                        finality=self.service.finality_set_for_next_block(height),
-                    ).build(timestamp=self._timestamp(), drand=drand)
-                except (ChainError, SccpError, ValueError) as exc:
-                    self.last_error = str(exc)
-                    continue
-                if block is None:
-                    continue
-                ingested = self.service.ingest_block(block)
-                if ingested.accepted:
-                    self.last_error = None
-                    return block
+                block = BlockBuilder(
+                    params=self.params,
+                    chain=self.service.chain,
+                    mempool=self.service.mempool,
+                    miner_address=winner,
+                    finality=self.service.finality_set_for_next_block(height),
+                ).build(timestamp=self._timestamp(), drand=drand)
+            except (ChainError, SccpError, ValueError) as exc:
+                self._note(str(exc))
+                raised = True
+                continue
+            if block is None:
+                continue
+            ingested = self.service.ingest_block(block)
+            if ingested.accepted:
+                self.last_error = None
+                return block
+        if not raised:
+            # Every candidate declined without an error, which means the pool had
+            # nothing to put in a block. A raised failure is already the better
+            # answer, so it is not overwritten here.
+            self._note(self._why_no_block(height))
         return None
+
+    def _why_no_candidate(self, height: int) -> str:
+        """Why no address may build ``height`` -- only the bootstrap rule can.
+
+        :meth:`_candidates` names the node's own address inside the bootstrap
+        window unless the deployment opted out of extending it, so this is the
+        pre-built-chain case: the bootstrap blocks are fed in by a script and the
+        background miner has to wait for them rather than race them.
+        """
+        return (
+            f"block {height}: it is inside the bootstrap window and this node does not "
+            "extend it (--no-mine-bootstrap), so it waits for the bootstrap chain"
+        )
+
+    def _why_no_block(self, height: int) -> str:
+        """Why every candidate declined to build ``height``.
+
+        :meth:`BlockBuilder.build` returns ``None`` in one situation only: past
+        the bootstrap window, no proof this node may settle is pending *and* the
+        pool holds no transaction for a heartbeat block. That is the shape a
+        frozen chain has -- on 2026-12-04 the testnet sat at its last block with
+        an empty pool, nothing in the log, and no way to tell a deliberate pause
+        from a stall -- so the reason is what the operator is handed.
+        """
+        return (
+            f"block {height}: no proof this node may settle is pending and a heartbeat "
+            "block carries exactly one pending transaction, so there is nothing to "
+            "build; the chain advances when a transaction arrives"
+        )
+
+    def _note(self, reason: str) -> None:
+        """Record why nothing was built, logging the reason when it changes.
+
+        The miner polls once a second, so a reason that keeps repeating (an
+        expired roster, a beacon that is not published yet) would fill the log;
+        an operator still has to see the first one and every change, because
+        that line is the answer to "why is the chain not advancing".
+        """
+        if reason != self.last_error:
+            logger.warning("miner: %s", reason)
+        self.last_error = reason
 
     def run(
         self,

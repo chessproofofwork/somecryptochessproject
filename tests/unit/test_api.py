@@ -21,7 +21,7 @@ from sccp.chain.dex import NATIVE_ASSET
 from sccp.chain.dex import pool_id as derive_pool_id
 from sccp.chain.genesis import faucet_keypair
 from sccp.chain.mempool import Mempool
-from sccp.chain.state import Pool, ProofRecord, TokenRecord
+from sccp.chain.state import Pool, ProofRecord, TokenRecord, WitnessRecord
 from sccp.chain.tx import txid
 from sccp.config import (
     CHESS960_ASSET_ID,
@@ -149,6 +149,38 @@ def test_account_view_for_the_faucet() -> None:
     # the ledger and from the view that reads it.
     assert "endpoint" not in payload
     assert invalid.status_code == 400
+
+
+def test_account_view_reports_the_clock_witness_seat() -> None:
+    """A seat is a record of its own, so the account has to name one.
+
+    ``registered_until_epoch`` is the miner's lease and says nothing about the
+    clock witness; a tool that renews seats -- the stack's keeper, or an operator
+    reading one account -- needs the bond to carry and the epoch it covers.
+    ``unbonding_height`` is what tells such a tool that a seat is on its way out.
+    """
+    service = _node()
+    with _client(service) as client:
+        before = client.get(f"/v1/accounts/{FAUCET_ADDRESS}").json()
+
+    assert before["witness_bond"] is None
+    assert before["witness_until_epoch"] is None
+    assert before["unbonding_height"] is None
+
+    service.chain.state.witnesses[FAUCET_ADDRESS] = WitnessRecord(
+        public_key=FAUCET.public_key_hex,
+        bond=DEVNET.clock_witness_bond,
+        registered_at_height=0,
+        until_epoch=7,
+    )
+    service.chain.state.ensure(FAUCET_ADDRESS).unbonding_height = 42
+    with _client(service) as client:
+        after = client.get(f"/v1/accounts/{FAUCET_ADDRESS}").json()
+
+    assert after["witness_bond"] == DEVNET.clock_witness_bond
+    assert after["witness_until_epoch"] == 7
+    assert after["unbonding_height"] == 42
+    assert after["registered_until_epoch"] is None
 
 
 def test_pool_routes_report_reserves_and_positions() -> None:

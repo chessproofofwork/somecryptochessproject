@@ -14,8 +14,10 @@ exercise the real HTTP routes.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import random
+import sqlite3
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -191,6 +193,8 @@ from sccp.version import PROTOCOL_VERSION
 
 GENESIS_DIR_ENV = "SCCP_GENESIS_DIR"
 """Environment variable pointing at a directory of ``<network>.json`` files."""
+
+logger = logging.getLogger(__name__)
 
 
 def unix_now() -> int:
@@ -410,9 +414,30 @@ class NodeService:
             self.storage.bind_network(self.params)
 
     def close(self) -> None:
-        """Release the storage handle on shutdown."""
+        """Snapshot the tip, then release the storage handle on shutdown.
+
+        The snapshot belongs here rather than in every caller: the app's lifespan
+        closes the service when uvicorn shuts down, and that happens *before* the
+        supervisor's own teardown, so a snapshot taken after it finds a closed
+        database. Persisting first also means the last block a node built is on
+        disk as a state, so the next start replays from the tip instead of from
+        genesis (see :meth:`persist_snapshot`); the write lock is held across the
+        close so a miner still finishing a block cannot write into a closed
+        handle. The snapshot is a cache, so a failure is logged and the handle is
+        released anyway -- including a storage engine that refuses the write,
+        which is a ``sqlite3.Error`` and not an ``SccpError``: a full or
+        read-only volume must not turn a shutdown into an exception, and a
+        blocked ``close`` leaves the database open for as long as the process
+        lasts.
+        """
         if self.storage is not None:
-            self.storage.close()
+            with self.write_lock:
+                try:
+                    self.persist_snapshot()
+                except (SccpError, sqlite3.Error) as exc:
+                    logger.warning("could not snapshot the tip on shutdown: %s", exc)
+                self.storage.close()
+                self.storage = None
         if self.drand is not None:
             self.drand.close()
 
@@ -957,6 +982,7 @@ class NodeService:
         if not validate_address(address, self.params):
             raise AddressError(f"{address!r} is not a {self.params.network_id} address")
         account = self.chain.state.account(address)
+        seat = self.chain.state.witnesses.get(address)
         return AccountView(
             network=self.params.network_id,
             address=address,
@@ -966,6 +992,9 @@ class NodeService:
             total=account.total,
             nonce=account.nonce,
             registered_until_epoch=account.registered_until_epoch,
+            witness_bond=None if seat is None else seat.bond,
+            witness_until_epoch=None if seat is None else seat.until_epoch,
+            unbonding_height=account.unbonding_height,
             engine=account.engine,
             variant=account.variant,
             assets=dict(sorted(account.assets.items())),
@@ -1892,6 +1921,39 @@ class NodeService:
             duplicate=duplicate,
             reorged=reorg is not None,
         )
+
+    def persist_snapshot(self) -> int | None:
+        """Write the tip state as a snapshot; return its height, or ``None``.
+
+        Snapshots are written in ``_persist`` every ``snapshot_interval`` blocks
+        (audit D-06), which on a young or stalled chain can be longer than the
+        chain: the node then replays every block on each start, and a
+        ``state_of`` for an epoch boundary below the resident window replays from
+        genesis. Both are CPU-bound, both hold the GIL, and on a small host both
+        starve the request loop long enough for a health check to fail -- so a
+        node that is restarted for being unresponsive spends its first half
+        minute unable to answer. Writing one on the way out bounds that: the
+        snapshot is a cache, checked against the replayed state root on load
+        (``restore_chain``), never trusted.
+        """
+        storage = self.storage
+        if storage is None:
+            return None
+        # Against ingest: the tip state and the height it belongs to have to be
+        # the same block's, and the miner may be mid-block in another thread.
+        with self.write_lock:
+            stored = self.chain.block_at_height(self.chain.height)
+            if stored is None:
+                return None
+            # The tip's state is normally resident, but only a window of states
+            # is (audit D-01), and a node that has been mining or serving finality
+            # walks has evicted older ones; reconnecting is what ``state_of`` is
+            # for and ``save_snapshot`` takes the result as an override.
+            storage.save_snapshot(
+                stored, state=self.chain.state_of(stored), keep=self.snapshot_keep
+            )
+        logger.info("wrote a state snapshot at height %d", stored.height)
+        return stored.height
 
     def _persist(self, stored: StoredBlock) -> None:
         if self.storage is None:
