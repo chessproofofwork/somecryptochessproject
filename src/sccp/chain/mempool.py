@@ -48,12 +48,44 @@ def _settleable(proof: WinProof, *, height: int, params: NetworkParams) -> bool:
     ``epoch_end_height(e)`` still belongs to epoch ``e``. Settlement therefore
     starts at the first block of epoch ``e + 1`` and closes
     ``claim_window`` blocks after the epoch's last one. Admission, selection and
-    re-basing all use this one test, so the pool is never stricter than a block
-    (which would strand a proof the next block would accept) and never looser
-    (which would offer a builder a proof its block cannot carry).
+    re-basing all use this one test for the epoch window, so the pool is never
+    stricter than a block (which would strand a proof the next block would
+    accept) and never looser (which would offer a builder a proof its block
+    cannot carry). A ``time_forfeit`` proof has a second window, the dispute
+    window of the claim it finalises: see :func:`_waiting_for_its_claim`.
     """
     ended = epoch_end_height(proof.epoch, params)
     return ended < height <= ended + params.claim_window
+
+
+def _waiting_for_its_claim(proof: WinProof, state: State, *, height: int) -> bool:
+    """Whether ``proof``'s timeout claim is still inside its dispute window.
+
+    A ``time_forfeit`` proof that names a claim is also that claim's
+    finalisation (PROTOCOL.md 10.4): :func:`sccp.chain.block._apply_proof` runs
+    :func:`sccp.chain.timeout.finalise_claim` and refuses the whole body when it
+    says no. A claim finalises only in a block *past* its ``deadline_height`` --
+    ``timeout_dispute_window`` blocks after it was opened -- and that is a clock
+    the proof's own epoch window (:func:`_settleable`) knows nothing about, so the
+    pool could hold a proof inside the epoch window that no block could carry.
+
+    A body the chain refuses is normally rebuilt without the transaction it
+    named (H-02), but a proof has no fee and no txid to drop: the builder raised
+    on every poll, for every miner, and the chain stopped at that height (the
+    2026-12-06 testnet halt at height 174, where the pool offered a
+    ``time_forfeit`` proof whose claim could not finalise yet).
+
+    The claim's certificate, claimant and dispute state are what
+    :func:`sccp.chain.block.check_proof` already checked at admission, so the
+    deadline is what is left to wait for; a claim the pool's projection does not
+    hold at all cannot be finalised by any block either, so that proof waits too,
+    until a re-base brings the claim into view. Waiting is not dropping: the proof
+    stays in the pool and the first block past the deadline may settle it.
+    """
+    if proof.termination != "time_forfeit" or proof.timeout_claim_id is None:
+        return False
+    record = state.timeout_claims.get(proof.timeout_claim_id)
+    return record is None or height <= record.deadline_height
 
 
 @dataclass(slots=True)
@@ -506,12 +538,16 @@ class Mempool:
 
         Eligibility is the block checklist's, not a stricter rule of the pool's
         own: a game from the epoch that ``height`` belongs to is settleable once
-        ``height`` is that epoch's last block (:func:`_settleable`).
+        ``height`` is that epoch's last block (:func:`_settleable`), and a
+        ``time_forfeit`` proof also waits until a block at ``height`` could
+        finalise the claim it names (:func:`_waiting_for_its_claim`).
         """
         live = [
             proof
             for proof in self.proofs.values()
-            if proof.winner == miner and _settleable(proof, height=height, params=self.params)
+            if proof.winner == miner
+            and _settleable(proof, height=height, params=self.params)
+            and not _waiting_for_its_claim(proof, self.projection, height=height)
         ]
         live.sort(key=lambda proof: proof.proof_id)
         return live[:count]

@@ -926,6 +926,11 @@ nothing. The pool is also a *ranking heuristic, not a price*: a pending swap is
 projected at the marginal price against the running reserves, while a block
 settles every swap for a pool at one clearing price (10.7), so a balance read
 from the pool is what the sender is likely to have, not what the block will pay.
+The same rule applies to proofs, and there it decides *when*, not *whether*: a
+`time_forfeit` proof whose timeout claim cannot finalise in the next block
+(10.4) is held pending rather than offered, because a proof carries no fee and no
+txid, so a builder cannot drop a refused one the way it drops a refused
+transaction -- it would rebuild the same body on every poll and stop the chain.
 
 The fee is covered, never overdrawn. The balance rule lives in the validator and
 not in each type, because the applier debits the fee for every type it does not
