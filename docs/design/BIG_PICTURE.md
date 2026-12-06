@@ -1,6 +1,6 @@
 # The big picture: a wallet, a bridge and a DEX
 
-> **Status (tree at 0.64.1).** Implemented except for the optional `wETH`
+> **Status (tree at 0.65.0).** Implemented except for the optional `wETH`
 > federation and the items marked **not built**. The browser wallet (section 4),
 > variant assets (section 5), the native DEX (section 6) and the trustless
 > ETH<->SCCP HTLC bridge (section 7) are in the tree; the bridge contract is
@@ -712,7 +712,10 @@ htlc_refund {htlc_id}
 - The HTLC record is part of state and therefore part of the state root and the
   snapshot; `GET /v1/accounts/{address}` carries the account's locks as `htlcs`,
   `GET /v1/htlcs?address=&hashlock=` lists them, and `GET /v1/htlcs/{htlc_id}`
-  reads one.
+  reads one. A claimed or refunded record stays readable for
+  `HTLC_CLOSE_RETENTION_BLOCKS` (1,000) blocks, after which the block-connect
+  sweep deletes it so the trie does not grow with every lock ever made; a lock
+  that is never closed is never reclaimed.
 
 Shipped in 0.24.0 and exercised end to end on the hosted testnet
 (`docs/guides/TEST_DEVNET_BRIDGE_DEX.md`): a lock, a claim with the preimage and a
@@ -922,7 +925,7 @@ mainnet rather than testnet. Page-reload recovery is manual, not Playwright.
 ## 8. Release train
 
 The train below is history through 0.30.0, plus the milestones still open.
-`CHANGELOG.md` carries the itemised history from 0.31.0 to 0.64.1, where the
+`CHANGELOG.md` carries the itemised history from 0.31.0 to 0.65.0, where the
 patch cadence outgrew this table; the rows here remain the plan's original
 checkpoints.
 

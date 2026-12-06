@@ -1033,11 +1033,15 @@ C960 follows the same rule: the shipped networks register it with ticket `0960`,
 internal variant `token-0960`, and no protocol privilege over any other token.
 
 `htlc_id = H("sccp/v1/htlc", {from, nonce})`. A claimed or refunded record stays
-in state (and in `state_root`) so an explorer and the counterparty can read the
-preimage; a lock has no preimage until a claim reveals it. A native claim or
-refund may pay its network fee out of the amount being released, which lets a
-bridge taker who holds no ZQWX claim the first leg. The hash is plain SHA-256,
-not a domain hash, because the Ethereum contract checks the same 32 bytes.
+in state (and in `state_root`) for `HTLC_CLOSE_RETENTION_BLOCKS` (1,000) blocks,
+so an explorer and the counterparty can read the preimage; a lock has no preimage
+until a claim reveals it, and a lock that is never closed is never reclaimed. A
+record buried that deep is deleted by the block-connect sweep (section 12), so
+the delete height depends only on its `closed_at_height` and the block height and
+every node deletes the same leaf. A native claim or refund may pay its network fee
+out of the amount being released, which lets a bridge taker who holds no ZQWX
+claim the first leg. The hash is plain SHA-256, not a domain hash, because the
+Ethereum contract checks the same 32 bytes.
 
 The DEX's swap fee is `dex_fee_bps` (30 basis points by default). It is charged
 inside the curve and stays in the input reserve, so it belongs to the pool's
@@ -1401,9 +1405,12 @@ registered tokens, it also commits one leaf per pool under the key
 `pool:<pool_id>`, one per hash lock under `htlc:<htlc_id>`, one per commitment
 under `swap_commit:<commitment>` and one per token under `token:<name>`, so
 reserves, LP positions, escrowed secrets and the right to reveal an order are as
-authenticated as balances, and no namespace can collide with an address. The
-finalised checkpoint (section 12.6) is one leaf under the key `finality`,
-present only once a checkpoint is final.
+authenticated as balances, and no namespace can collide with an address. A
+claimed or refunded hash lock is a leaf only until it is buried
+`HTLC_CLOSE_RETENTION_BLOCKS` (1,000) blocks; the block-connect sweep then deletes
+it, which bounds the trie by recent locks instead of by every lock ever made
+(section 10.2). The finalised checkpoint (section 12.6) is one leaf under the key
+`finality`, present only once a checkpoint is final.
 
 The map is committed by a **binary radix trie**: the shape of the tree follows
 from each key's own hash, never from which other keys happen to exist.
@@ -1836,8 +1843,8 @@ an orphan block on `POST /v1/blocks` → 202.
 | GET | `/v1/tokens/{reference}` | `TokenView`: one token by ticket, token id, internal variant name, display name or ticker (404 when unknown or ambiguous because a name or ticker is shared). An unapproved token is still returned with `approved: false`. |
 | GET | `/v1/tokens/{reference}/overview` | `TokenOverview`: the token record, its top ten holders by current and immature balance, the newest token-touching transactions (`?transaction_limit=`, default 50, max 200) with the adopted-chain total, and the miners whose blocks carried the most proofs for its variant. An unapproved token is still returned with `approved: false`. |
 | GET | `/v1/bridge` | `BridgeView`: the Ethereum chain id/name, HTLC contract, confirmation depth and SCCP margin for this network |
-| GET | `/v1/htlcs` | `HtlcList`: SCCP hash locks filtered by `?address=` or `?hashlock=` |
-| GET | `/v1/htlcs/{htlc_id}` | `HtlcView`: one lock, its status and the preimage once claimed |
+| GET | `/v1/htlcs` | `HtlcList`: SCCP hash locks filtered by `?address=` or `?hashlock=`; a claimed or refunded record is listed only until it is reclaimed |
+| GET | `/v1/htlcs/{htlc_id}` | `HtlcView`: one lock, its status and the preimage once claimed (404 when unknown or reclaimed after `HTLC_CLOSE_RETENTION_BLOCKS`) |
 | GET | `/v1/orders` | `OrderList`: open signed sell-ZQWX orders (`?maker_sccp=` filter) |
 | GET | `/v1/orders/{order_id}` | `OrderDetail`: one order and its take, if any |
 | POST | `/v1/orders` | `OrderAccepted`: publish a signed order in the off-consensus book |

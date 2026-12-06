@@ -104,6 +104,27 @@ close. Keep this at least as large as ``sccp.bridge.orders.MAX_ETH_TIMELOCK`` so
 the bridge can never build a lock the chain rejects.
 """
 
+HTLC_CLOSE_RETENTION_BLOCKS: int = 1_000
+"""Blocks a claimed or refunded hash lock stays in state before it is reclaimed.
+
+A closed record is not dead weight the moment it closes: it is what an explorer
+reads to show the preimage that settled a swap, and what the node reads *at the
+closing block* to tell a claimed take from a refunded one
+(:meth:`sccp.node.service.NodeService._retire_settled_takes`). It is not needed
+forever either. Every lock is a leaf in ``state_root``, every snapshot and every
+light-client state proof, and no code used to delete a closed one; that is the
+unbounded growth audit L-04 names. The sweep in
+:func:`sccp.chain.block.apply_block_body` deletes a record once it is buried this
+many blocks, so the delete height is a pure function of the record's
+``closed_at_height`` and the block height and every node derives the same root.
+
+1,000 blocks is the same horizon the swap deadline uses: about eight hours on the
+30-second testnet and seven days on the 600-second mainnet. Both are far beyond
+``reorg_depth`` (10) and the closing block the bridge needs, while the trie is
+bounded by the locks closed in that window plus the locks still open (themselves
+bounded by ``MAX_HTLC_ESCROW_SECONDS``) instead of by every lock ever made.
+"""
+
 TOKEN_NAME_PATTERN = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}\Z")
 """Variant and ruleset names are lowercase slugs; they appear in URLs and CLIs."""
 
@@ -1891,6 +1912,7 @@ def transaction_fee_total(transactions: tuple[Transaction, ...] | list[Transacti
 __all__ = [
     "ALLOWED",
     "APPLIERS",
+    "HTLC_CLOSE_RETENTION_BLOCKS",
     "MAX_HTLC_ESCROW_SECONDS",
     "MAX_SAFE_TEXT",
     "MAX_SWAP_DEADLINE_BLOCKS",

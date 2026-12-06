@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Mapping
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -14,8 +15,10 @@ from sccp.bridge.config import (
     bridge_environment,
     eth_environments,
 )
+from sccp.chain.block import apply_block_body
 from sccp.chain.state import HtlcRecord, HtlcStatus, State, TokenRecord
 from sccp.chain.tx import (
+    HTLC_CLOSE_RETENTION_BLOCKS,
     MAX_HTLC_ESCROW_SECONDS,
     TxFailure,
     apply_transaction,
@@ -300,6 +303,40 @@ def test_htlcs_are_committed_and_survive_a_snapshot(
     )
     restored = State.from_snapshot(DEVNET, state.snapshot())
     assert restored.htlcs[lock_id].status is HtlcStatus.CLAIMED
+
+
+def test_a_closed_htlc_leaves_the_ledger_once_it_is_buried(
+    protocol_accounts: Mapping[str, Any],
+) -> None:
+    """The block-connect sweep reclaims a claimed record at its burial height (L-04)."""
+    state = _state(protocol_accounts)
+    alice = protocol_accounts["alice"]
+    bob = protocol_accounts["bob"]
+    _apply(state, _lock(alice.keypair, bob.address), height=10)
+    lock_id = htlc_id(alice.address, 0)
+    _apply(
+        state,
+        _tx(
+            bob.keypair,
+            TxType.HTLC_CLAIM,
+            0,
+            {"htlc_id": lock_id, "preimage": PREIMAGE.hex()},
+        ),
+        height=11,
+    )
+    assert state.htlcs[lock_id].closed_at_height == 11
+
+    # Closed at 11: the block at 11 + retention - 1 still carries it ...
+    retained = state.copy()
+    retained.height = 11 + HTLC_CLOSE_RETENTION_BLOCKS - 1
+    apply_block_body(retained, DEVNET, SimpleNamespace(height=retained.height), (), ())
+    assert lock_id in retained.htlcs
+
+    # ... and the block at 11 + retention reclaims it from state_root.
+    reclaimed = state.copy()
+    reclaimed.height = 11 + HTLC_CLOSE_RETENTION_BLOCKS
+    apply_block_body(reclaimed, DEVNET, SimpleNamespace(height=reclaimed.height), (), ())
+    assert lock_id not in reclaimed.htlcs
 
 
 def test_each_sccp_network_maps_to_exactly_one_ethereum_chain() -> None:
