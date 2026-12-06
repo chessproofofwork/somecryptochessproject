@@ -13,6 +13,7 @@ lowering ``k``.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from sccp.chain.block import (
@@ -39,14 +40,15 @@ from sccp.chain.mempool import Mempool
 from sccp.chain.state import (
     ZERO_HASH,
     EpochRecord,
+    State,
     first_matchable_epoch,
 )
 from sccp.chain.tx import make_coinbase
 from sccp.config import NetworkParams
 from sccp.crypto.address import encode_address
 from sccp.crypto.pq import HybridKeypair
-from sccp.errors import ChainError
-from sccp.protocol.models import Block, BlockHeader, FinalitySet
+from sccp.errors import BlockValidationError, ChainError
+from sccp.protocol.models import Block, BlockHeader, FinalitySet, Transaction, WinProof
 
 MAX_SEAL_ATTEMPTS: int = 1 << 24
 """Upper bound on seal nonces before giving up; ``seal_bits = 0`` needs one."""
@@ -224,15 +226,14 @@ class BlockBuilder:
 
         needed = required_proofs(params, height, difficulty.wins_required)
         proofs = tuple(self.mempool.select_proofs(miner, needed, height=height))
-        if len(proofs) < needed:
+        heartbeat = len(proofs) < needed
+        if heartbeat:
             # No eligible proof for this miner. A heartbeat block carries one
             # pending transaction and mints no subsidy (PROTOCOL.md 12.2); it is
             # the chain's clock and only exists to move the ledger.
             if not proofless_allowed(params, height):
                 return None
-            transactions = tuple(self.mempool.select_transactions(height=height, limit=1))
-            if not transactions:
-                return None
+            limit: int | None = 1
             proofs = ()
         else:
             # A proof-carrying block still only carries the transactions the
@@ -240,12 +241,15 @@ class BlockBuilder:
             # the exception: no proof is required yet and the deploy scripts seed
             # those blocks offline, one scripted height at a time.
             budget = None if needed == 0 else self._transaction_budget(height=height)
-            if budget == 0:
-                transactions = ()
-            elif budget is None:
-                transactions = tuple(self.mempool.select_transactions(height=height))
-            else:
-                transactions = tuple(self.mempool.select_transactions(height=height, limit=budget))
+            limit = 0 if budget == 0 else budget
+
+        def select() -> tuple[Transaction, ...]:
+            """The body the pool offers right now, under this block's budget."""
+            if limit == 0:
+                return ()
+            if limit is None:
+                return tuple(self.mempool.select_transactions(height=height))
+            return tuple(self.mempool.select_transactions(height=height, limit=limit))
 
         epoch = height // params.epoch_length
         prev_hash = self.chain.tip_hash
@@ -270,12 +274,10 @@ class BlockBuilder:
             miner=miner,
         )
 
-        work = self.chain.state.copy()
-        work.height = height
-        work.timestamps = [*work.timestamps, timestamp][-recent_timestamp_window(params) :]
-        fees = apply_block_body(
-            work, params, provisional, transactions, proofs, book=self.chain.book
-        )
+        body = self._priced_body(provisional, select, proofs, heartbeat=heartbeat)
+        if body is None:
+            return None
+        transactions, work, fees = body
         subsidy = minted_subsidy(params, height, proofs=proofs, minted=self.chain.state.minted)
         rewards = minted_variant_rewards(
             params,
@@ -322,6 +324,60 @@ class BlockBuilder:
             coinbase=coinbase,
             transactions=transactions,
             proofs=proofs,
+        )
+
+    def _priced_body(
+        self,
+        header: BlockHeader,
+        select: Callable[[], tuple[Transaction, ...]],
+        proofs: tuple[WinProof, ...],
+        *,
+        heartbeat: bool,
+    ) -> tuple[tuple[Transaction, ...], State, int] | None:
+        """Apply a candidate body exactly as the validator will, dropping refusals.
+
+        The pool prices a swap at the marginal price against its running
+        projection (``chain/tx.py: _apply_swap`` without an auction), while a
+        block settles every swap for a pool at one clearing price fixed from the
+        block's start-of-block reserves. A body the pool selects can therefore
+        spend proceeds the block does not pay, and the validator refuses it.
+
+        Rebuilding that body on every poll is a network-wide halt (audit H-02),
+        so the builder runs the *real* :func:`apply_block_body` on a scratch
+        state and, when it names the transaction the chain refuses, drops that
+        transaction from the pool and selects again. The loop is bounded by the
+        pool, so it terminates, and what it returns is by construction a body
+        this chain accepts. ``None`` means the block has nothing left to carry.
+        """
+        attempts = self.mempool.pending_transaction_count + 1
+        for _ in range(attempts):
+            transactions = select()
+            if heartbeat and not transactions:
+                # A heartbeat block exists to carry a transaction; with the pool
+                # empty, or emptied by the drops above, there is no block.
+                return None
+            work = self.chain.state.copy()
+            work.height = header.height
+            work.timestamps = [*work.timestamps, header.timestamp][
+                -recent_timestamp_window(self.params) :
+            ]
+            try:
+                fees = apply_block_body(
+                    work, self.params, header, transactions, proofs, book=self.chain.book
+                )
+            except BlockValidationError as exc:
+                offender = exc.txid
+                if offender is None or not self.mempool.has_transaction(offender):
+                    # Not a body problem this builder can fix: a proof the block
+                    # cannot settle, or a transaction the pool no longer holds.
+                    # Raising keeps the failure loud, with the txid in the text.
+                    raise
+                self.mempool.remove_transaction(offender)
+                continue
+            return transactions, work, fees
+        raise ChainError(
+            f"no body the mempool offers for height {header.height} passes "
+            f"validation after dropping {attempts - 1} transaction(s)"
         )
 
     def build_and_append(self, *, timestamp: int) -> tuple[Block, Reorg | None] | None:

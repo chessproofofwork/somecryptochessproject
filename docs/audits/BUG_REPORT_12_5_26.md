@@ -9,6 +9,7 @@
 | **Out of scope** | The chess engine (`src/sccp/chess/`), the economics of bonds and rewards, the browser wallet UI, and `contracts/EthHtlc.sol` as a contract — the bridge is read from this repository's side of it only. Proofs, finality, the HTLC bridge, the wallet KDF path and the rate limits were **out** of the first draft and are in scope now: Section 10 records, per surface, what was read and why it produced no finding. |
 | **Method** | Every reader and writer of the mempool projection traced to its call site; four runnable repros (Appendix A) driven against the shipped code and the repository's `.venv`, each one an assertion about behaviour rather than an eyeball; a read of `PROTOCOL.md` 10.1, 10.7 and 12 against what the code does; baseline `ruff`, `mypy` and the full suite (Section 8). Nothing in this report changes a source file: the repros were deleted before the baseline was taken. The five surfaces added in the second pass (Section 10) were read for the shape the three defects share — a boundary one component checks and another relies on — and Section 10 names, per surface, the guard, the state transition behind it and the test that pins both, so the reading can be checked rather than repeated. |
 | **Baseline** | `ruff check src tests` clean, `ruff format --check src tests` clean (234 files), `mypy src` clean (108 files), `pytest` green: 1860 passed, 12 deselected, 2 warnings in 58 s (Section 8) |
+| **Fix status** | All five findings are fixed in `0.64.0`; Section 11 records, per finding, the files changed, the test that pins it and what the fix deliberately leaves alone. The fixed tree runs `ruff`, `ruff format --check` and `mypy src` clean, and `pytest`: 1867 passed, 12 deselected |
 
 The mempool is allowed to be wrong about *policy* — it is this node's opinion about
 what to hold — but it is not allowed to be wrong about *pricing*, because the
@@ -948,6 +949,57 @@ pricing, M-03 is the order of two calls in admission, and neither the KDF bounds
 the rate limits move their cost or their fix.
 
 ---
+
+## 11. Fix status (0.64.0)
+
+Every finding in this report is closed in `0.64.0`. This section records where,
+which test would have caught it, and what the fix deliberately did not do.
+
+| Finding | Status | Where |
+| --- | --- | --- |
+| H-01 | Fixed | `chain/dex.py` gains `MINIMUM_LIQUIDITY = 1_000`, `locks_minimum_liquidity`, `creator_shares`, `deposit_amounts`; `chain/tx.py` refuses a `create_pool` at or below the floor, credits the creator the mint less the floor, adds the optional `min_shares` to `add_liquidity` (in `ALLOWED`), and `_apply_add_liquidity` debits only what the minted shares are worth; `wallet/service.py` defaults `min_shares` to the quoted mint and `cli/dex.py` exposes `--min-shares`; `chain/state.py` relaxes the `Pool` invariant to "attributed shares at most the total" |
+| H-02 | Fixed | `miner/block_builder.py: _priced_body` applies the candidate body with the real `apply_block_body` on a scratch state, drops the txid the chain named, and re-selects, bounded by `pending_transaction_count + 1`; `chain/block.py: apply_block_body` and `_fail` carry that txid; `errors.py: BlockValidationError` gains the `txid` keyword |
+| M-03 | Fixed | `chain/mempool.py`: `_evict_for` became the pure `_evictable`, `add_transaction` validates against `_rebuild(exclude=victims)` and drops the victims only once the newcomer passes; the "mempool is full" text now reports the pool as it stands |
+| L-04 | Fixed | `PROTOCOL.md` 10.1 (the pool is a ranking heuristic, not a price, and admission's one addition to the checklist), 10.2 (`create_pool`/`add_liquidity` rows), 10.6 (the locked floor, the exact charge, `min_shares`, the genesis exemption), 10.7 (the builder prices the auction too), 14 (eviction ranking and atomicity) |
+| I-05 | Fixed | `chain/mempool.py: _evictable` ranks by `(queue's lowest fee, newest arrival, txid)` instead of fee per canonical byte |
+
+**The tests that would have caught them.** H-01 is
+`test_dex.py::test_a_first_depositor_cannot_skew_the_pool_or_keep_the_excess`
+(the ladder from A.1, now asserting the attacker gains nothing and the victim's
+shares are priced at the pool's own ratio), with
+`test_a_depositor_keeps_the_unused_side_of_a_lopsided_deposit`,
+`test_removing_every_owned_share_leaves_the_locked_floor_in_the_pool` and
+`test_a_deposit_states_its_own_floor_on_shares` for the three edges the fix
+introduces, and `test_wallet_dex.py` for the builder's default. H-02 is
+`test_block_builder.py::test_a_body_the_chain_refuses_is_priced_before_it_is_sealed`,
+which reproduces A.2 end to end -- the pool admits the round trip and the transfer
+that spends its projection, `apply_block_body` refuses the same body and names the
+transfer, and the builder seals the remaining two swaps and advances the chain.
+M-03 and I-05 are `test_chain_mempool.py::
+test_a_rejected_admission_leaves_the_pool_exactly_as_it_was` (unsigned, unaffordable
+and oversized newcomers, each leaving `transactions`, `transaction_bytes` and the
+projection untouched),
+`test_a_queue_is_ranked_by_its_cheapest_transaction` and
+`test_eviction_prefers_the_newest_queue_when_the_fees_tie`. The M-03, I-05 and
+H-02 tests were each run against the reverted source and fail there; the H-01 tests
+fail on the pre-fix arithmetic for the reasons A.1 measured (a one-share mintage at
+a skewed price) and import the new helpers, so they cannot pass without the fix.
+
+**What the fixes do not do.** `MINIMUM_LIQUIDITY` is a module constant, not a
+`NetworkParams` field, so `rules_hash` and every genesis hash are unchanged: a
+0.63.1 node and a 0.64.0 node agree on genesis and on all recorded history, and
+disagree only about new `create_pool`/`add_liquidity` transactions. Moving the
+floor into `NetworkParams` -- which is what would make the disagreement visible at
+connect -- is a genesis-invalidating change and belongs with an activation height,
+not with this patch; until then a mixed network splits on the first pool
+transaction, so nodes are upgraded together. Genesis pools are exempt from the
+floor on purpose (their deposit is committed by the genesis hash, and what a *later*
+depositor is charged is priced exactly either way). Finally, the pool still prices
+a pending swap at the marginal price: H-02 was fixed in the builder, which now
+refuses to seal a body the chain would not accept, not by making the projection
+agree with the auction -- so a wallet's pending swap proceeds remain provisional,
+which `PROTOCOL.md` 10.1 and 10.7 now say.
+
 
 ## Appendix A — the four repros
 

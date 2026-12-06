@@ -67,7 +67,9 @@ def test_create_pool_builds_the_canonical_pair_and_validates(
     _apply(state, tx, HEIGHT)
 
     pool_id = dex.pool_id(dex.NATIVE_ASSET, C960_ASSET_ID)
-    assert state.pools[pool_id].shares[alice.address] == dex.initial_shares(10 * COINS, 20 * COINS)
+    pool = state.pools[pool_id]
+    assert pool.shares[alice.address] == dex.creator_shares(10 * COINS, 20 * COINS)
+    assert pool.total_shares - pool.shares[alice.address] == dex.MINIMUM_LIQUIDITY
 
 
 def test_add_swap_and_remove_build_the_same_state_transitions(
@@ -121,7 +123,11 @@ def test_add_swap_and_remove_build_the_same_state_transitions(
         wallet.build_remove_liquidity(alice.keypair, pool_id=pool_id, shares=owned),
         HEIGHT + 3,
     )
-    assert pool_id not in state.pools
+    # Alice owns nothing in the pool now; the locked floor keeps the pool itself
+    # alive with the dust that backs it (audit H-01).
+    assert pool_id in state.pools
+    assert state.pools[pool_id].shares == {}
+    assert state.pools[pool_id].total_shares == dex.MINIMUM_LIQUIDITY
 
 
 def test_the_builders_refuse_obvious_mistakes(protocol_accounts: Mapping[str, Any]) -> None:

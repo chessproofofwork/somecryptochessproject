@@ -363,8 +363,12 @@ class WalletService:
         pool_id = dex.pool_id(resolved_a, resolved_b)
         if pool_id in self.state.pools:
             raise WalletServiceError(f"pool {pool_id} already exists")
-        if dex.initial_shares(amount_a, amount_b) <= 0:
-            raise WalletServiceError("the initial deposit is too small to mint a share")
+        if not dex.locks_minimum_liquidity(amount_a, amount_b):
+            raise WalletServiceError(
+                "the initial deposit is too small: a pool locks its first "
+                f"{dex.MINIMUM_LIQUIDITY} shares and this one would mint "
+                f"{dex.initial_shares(amount_a, amount_b)}"
+            )
         resolved_fee = self.required_fee(fee)
         self._require_trade_balance(sender, resolved_a, amount_a, resolved_fee, "the first side")
         self._require_trade_balance(sender, resolved_b, amount_b, resolved_fee, "the second side")
@@ -394,16 +398,26 @@ class WalletService:
         pool_id: str,
         amount_a: int,
         amount_b: int,
+        min_shares: int | None = None,
         fee: int | None = None,
         nonce: int | None = None,
     ) -> Transaction:
-        """Build and sign a proportional ``add_liquidity`` deposit."""
+        """Build and sign a proportional ``add_liquidity`` deposit.
+
+        ``min_shares`` is the deposit's own floor on what it is worth, the same
+        bound a swap puts on its output. Left unset it defaults to the shares the
+        observed reserves promise *now*, so a pool whose price moved between this
+        call and the block -- or, worse, a pool whose price was set by whoever
+        created it -- cannot quietly mint fewer shares than the wallet quoted.
+        Pass ``min_shares=0`` to opt out.
+        """
         sender = self.address_for(keypair)
         self._require_pool_id(pool_id)
         if amount_a <= 0 or amount_b <= 0:
             raise WalletServiceError("both liquidity amounts must be positive")
         pool = self.state.pools.get(pool_id)
         resolved_fee = self.required_fee(fee)
+        floor = 0
         if pool is None:
             if self.state.spendable(sender) < resolved_fee:
                 raise WalletServiceError(
@@ -419,6 +433,14 @@ class WalletService:
             )
             if shares <= 0:
                 raise WalletServiceError("the deposit is too small to mint a share")
+            floor = shares if min_shares is None else min_shares
+            if floor < 0:
+                raise WalletServiceError("min_shares cannot be negative")
+            if floor > shares:
+                raise WalletServiceError(
+                    f"the deposit mints {shares} shares at the pool's current ratio, "
+                    f"below the requested minimum of {floor}"
+                )
             self._require_trade_balance(sender, pool.asset_a, amount_a, resolved_fee, "the deposit")
             self._require_trade_balance(sender, pool.asset_b, amount_b, resolved_fee, "the deposit")
         tx = Transaction(
@@ -431,6 +453,7 @@ class WalletService:
                 "pool_id": pool_id,
                 "amount_a": amount_a,
                 "amount_b": amount_b,
+                "min_shares": floor,
                 "public_key": keypair.public_key_hex,
             },
         )

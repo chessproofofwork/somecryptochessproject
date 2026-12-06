@@ -224,12 +224,15 @@ class BlockValidationError(LedgerError):
     """A block failed validation.
 
     ``reason`` is a stable machine-readable code from
-    :class:`sccp.chain.block.BlockFailure`.
+    :class:`sccp.chain.block.BlockFailure`. ``txid`` names the body transaction
+    that failed, when there is one: a builder uses it to drop the transaction the
+    chain refuses instead of rebuilding the same body forever (audit H-02).
     """
 
-    def __init__(self, reason: object, message: str) -> None:
+    def __init__(self, reason: object, message: str, *, txid: str | None = None) -> None:
         super().__init__(message)
         self.reason = reason
+        self.txid = txid
 
 
 class StateError(LedgerError):

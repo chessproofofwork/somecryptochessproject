@@ -9,9 +9,10 @@ import pytest
 
 from sccp.chain.genesis import faucet_keypair
 from sccp.chain.mempool import Mempool, proof_size
-from sccp.chain.state import epoch_end_height
+from sccp.chain.state import TokenRecord, epoch_end_height
 from sccp.chain.tx import tx_size, txid
 from sccp.chess.pgn import validate_pgn
+from sccp.config import C960, C960_ASSET_ID, C960_VARIANT
 from sccp.crypto.address import encode_address
 from sccp.errors import MempoolError, PgnValidationError
 from sccp.protocol.models import OpeningRef, WinProof
@@ -521,10 +522,12 @@ def test_the_byte_cap_refuses_a_transaction_the_pool_cannot_hold(
 def test_pool_pressure_evicts_the_cheapest_whole_queue_and_then_stops(live_chain: Any) -> None:
     """A sender queueing cheap transactions must not cost more than its own queue.
 
-    Eviction is by fee per byte and a victim's whole queue goes, because dropping
-    one of a sender's transactions would orphan the rest on its nonce. The pass
-    also has to stop as soon as the newcomer fits: evicting a sender that was not
-    needed would let a flood of cheap transactions push better-paying ones out.
+    Eviction ranks a sender's queue by the *fee* a builder reads first -- the
+    queue's cheapest transaction stands for all of it -- and a victim's whole
+    queue goes, because dropping one of a sender's transactions would orphan the
+    rest on its nonce. The pass also has to stop as soon as the newcomer fits:
+    evicting a sender that was not needed would let a flood of cheap transactions
+    push better-paying ones out.
     """
     chain = live_chain.chain
     params = chain.params
@@ -562,6 +565,159 @@ def test_pool_pressure_evicts_the_cheapest_whole_queue_and_then_stops(live_chain
     assert sorted(entry.tx.sender for entry in pool.transactions.values()) == sorted(
         [alice.address, bob.address]
     )
+
+
+def _variant_state(chain: Any) -> Any:
+    """A copy of the tip state that knows the C960 variant.
+
+    A variant transfer carries the asset id, so it is a few dozen canonical bytes
+    larger than a native one: the cheapest way to hold two transactions of the same
+    fee at different sizes in a test.
+    """
+    state = chain.state.copy()
+    state.tokens[C960_VARIANT] = TokenRecord(
+        name=C960_VARIANT,
+        variant=C960,
+        owner=next(iter(state.accounts)),
+        registered_at_height=0,
+    )
+    return state
+
+
+def test_a_queue_is_ranked_by_its_cheapest_transaction(live_chain: Any) -> None:
+    """A rich transaction does not protect the cheap one beside it.
+
+    Alice queues one transaction at 8x the minimum and a chained one at the
+    minimum. Ranking her queue by its *best* transaction would make her look like
+    the richest sender in the pool and evict Bob instead; ranking it by the fee a
+    builder actually reads first -- the floor of the queue -- evicts her.
+    """
+    chain = live_chain.chain
+    params = chain.params
+    carol = live_chain.accounts["carol"]
+    alice = live_chain.accounts["alice"]
+    bob = live_chain.accounts["bob"]
+    to = carol.address
+
+    def build(pool: Mempool, keypair: Any, fee: int) -> Any:
+        wallet = WalletService(params, pool.projection)
+        recipient = to if wallet.address_for(keypair) != to else alice.address
+        return wallet.build_transfer(keypair, recipient, 1 * COINS, fee=fee)
+
+    probe = Mempool(params=params, tip_state=chain.state, book=chain.book)
+    rich = build(probe, alice.keypair, params.min_fee * 8)
+    probe.add_transaction(rich)
+    cheap = build(probe, alice.keypair, params.min_fee)
+    probe.add_transaction(cheap)
+    middle = build(probe, bob.keypair, params.min_fee * 4)
+    probe.add_transaction(middle)
+    incoming = build(probe, faucet_keypair("devnet"), params.min_fee * 6)
+
+    cap = sum(tx_size(item) for item in (rich, cheap, middle))
+    pool = Mempool(params=params, tip_state=chain.state, book=chain.book, max_bytes=cap)
+    for item in (rich, cheap, middle):
+        pool.add_transaction(item)
+    assert pool.transaction_bytes == cap
+
+    pool.add_transaction(incoming)
+    # Alice's whole queue went, so her chained nonce left with it, and Bob was kept
+    # because the pool already fit once her two transactions were gone.
+    assert set(pool.transactions) == {txid(middle), txid(incoming)}
+
+
+def test_eviction_prefers_the_newest_queue_when_the_fees_tie(live_chain: Any) -> None:
+    """Equal fees fall back to arrival order, not to the largest transaction.
+
+    Alice's queue is the older *and* the larger of the two (a variant transfer,
+    a few dozen bytes longer), so a per-byte ranking evicts her and an
+    oldest-first ranking keeps her forever. The documented tie-break is the
+    newest queue first, with the txid only for queues that arrived in the same
+    block -- two nodes holding the same pool then choose the same victim.
+    """
+    chain = live_chain.chain
+    params = chain.params
+    state = _variant_state(chain)
+    alice = live_chain.accounts["alice"]
+    bob = live_chain.accounts["bob"]
+    to = live_chain.accounts["carol"].address
+    state.credit_asset(alice.address, C960_ASSET_ID, 10 * COINS)
+
+    wallet = WalletService(params, state)
+    fee = params.min_fee * 4
+    older = wallet.build_transfer(alice.keypair, to, 1 * COINS, fee=fee, asset=C960_ASSET_ID)
+    newer = wallet.build_transfer(bob.keypair, to, 1 * COINS, fee=fee)
+    incoming = wallet.build_transfer(faucet_keypair("devnet"), alice.address, 1 * COINS, fee=fee)
+    assert tx_size(older) > tx_size(newer)
+
+    cap = tx_size(older) + tx_size(newer)
+    pool = Mempool(params=params, tip_state=state, book=chain.book, max_bytes=cap)
+    pool.add_transaction(older, height=pool.next_height)
+    pool.add_transaction(newer, height=pool.next_height + 1)
+
+    pool.add_transaction(incoming)
+    assert set(pool.transactions) == {txid(older), txid(incoming)}
+
+
+def test_a_rejected_admission_leaves_the_pool_exactly_as_it_was(live_chain: Any) -> None:
+    """Eviction is a decision taken after the checks, not before them (audit M-03).
+
+    The audit's repro showed one unsigned payload emptying another sender's queue
+    and then being refused for a balance it never had, and a payload larger than
+    the pool emptying it and being refused with an error that reported the emptied
+    pool. Neither attempt may change the pool.
+    """
+    chain = live_chain.chain
+    params = chain.params
+    state = _variant_state(chain)
+    faucet = faucet_keypair("devnet")
+    alice = live_chain.accounts["alice"]
+    bob = live_chain.accounts["bob"]
+    carol = live_chain.accounts["carol"]
+    state.credit_asset(alice.address, C960_ASSET_ID, 10 * COINS)
+    wallet = WalletService(params, state)
+
+    honest = [
+        wallet.build_transfer(faucet, alice.address, 1 * COINS),
+        wallet.build_transfer(bob.keypair, alice.address, 1 * COINS),
+    ]
+    cap = sum(tx_size(item) for item in honest)
+    pool = Mempool(params=params, tip_state=state, book=chain.book, max_bytes=cap + 8)
+    for item in honest:
+        pool.add_transaction(item)
+    before = (set(pool.transactions), pool.transaction_bytes, pool.projection.state_root())
+
+    def unchanged() -> None:
+        after = (set(pool.transactions), pool.transaction_bytes, pool.projection.state_root())
+        assert after == before
+
+    # 1. Unsigned. The audit's repro needed no signature at all to evict.
+    unsigned = WalletService(params, pool.projection).build_transfer(faucet, bob.address, 1 * COINS)
+    unsigned = unsigned.model_copy(update={"signature": None})
+    with pytest.raises(MempoolError, match="signature"):
+        pool.add_transaction(unsigned)
+    unchanged()
+
+    # 2. Signed, but against a balance the sender does not hold: the check the
+    #    repro ran last, after the eviction had already happened.
+    optimistic = pool.projection.copy()
+    optimistic.ensure(bob.address).balance = 10_000 * COINS
+    broke = WalletService(params, optimistic).build_transfer(
+        bob.keypair, carol.address, 5_000 * COINS
+    )
+    with pytest.raises(MempoolError, match="balance"):
+        pool.add_transaction(broke)
+    unchanged()
+
+    # 3. Larger than the pool can hold at all: refused, and the error reports the
+    #    pool as it stands rather than one it just emptied.
+    tight = Mempool(params=params, tip_state=state, book=chain.book, max_bytes=tx_size(honest[0]))
+    tight.add_transaction(honest[0])
+    oversized = wallet.build_transfer(alice.keypair, bob.address, 1 * COINS, asset=C960_ASSET_ID)
+    assert tx_size(oversized) > tight.max_bytes
+    with pytest.raises(MempoolError) as caught:
+        tight.add_transaction(oversized)
+    assert f"{tight.max_bytes} of {tight.max_bytes} bytes" in str(caught.value)
+    assert set(tight.transactions) == {txid(honest[0])}
 
 
 def test_a_zero_byte_cap_means_unbounded(devnet_chain: Any, protocol_accounts: Any) -> None:
