@@ -44,6 +44,7 @@ from sccp.chain.state import (
     first_matchable_epoch,
 )
 from sccp.chain.tx import (
+    HTLC_CLOSE_RETENTION_BLOCKS,
     apply_transaction,
     plan_swaps,
     tx_size,
@@ -1003,6 +1004,12 @@ def apply_block_body(
     # revealable at ``h`` and every node prunes the same keys from the same
     # height (PROTOCOL.md section 10.8).
     work.expire_swap_commits(header.height)
+    # A claimed or refunded hash lock is deleted once it is buried under
+    # HTLC_CLOSE_RETENTION_BLOCKS blocks (audit L-04). Like the sweep above it
+    # runs before the transactions and depends only on the record and the block
+    # height, so the delete height is deterministic and every node derives the
+    # same root; the delete itself is part of the root this block commits.
+    work.reclaim_closed_htlcs(header.height, retention=HTLC_CLOSE_RETENTION_BLOCKS)
     # A chain that ran before the fee-coverage rule can carry an account whose
     # balance went negative, which no snapshot can represent. The upgrade height
     # is where every node forgets those debts instead of refusing to replay, and

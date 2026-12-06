@@ -5,6 +5,45 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
+## [0.65.0] - 2026-12-06
+
+The escrow ledger now forgets. A claimed or refunded hash lock used to be a
+permanent leaf in `state_root`, every snapshot and every light-client state proof,
+so an HTLC cost the chain a leaf forever even after it settled. Closed records are
+now reclaimed once they are buried `HTLC_CLOSE_RETENTION_BLOCKS` (1,000) blocks,
+which bounds the closed-record leaves by that window instead of by every lock ever
+made (audit L-04, the second half).
+
+### Changed
+
+- **A closed hash lock leaves the ledger after a burial depth.** `tx.py` exports
+  `HTLC_CLOSE_RETENTION_BLOCKS = 1_000`; `State.reclaim_closed_htlcs` deletes a
+  `CLAIMED`/`REFUNDED` record once `closed_at_height + 1,000 <= height`, and
+  `apply_block_body` runs the sweep before the block's transactions. The rule reads
+  only the record and the block height, so the delete height is deterministic and
+  every node commits the same `state_root`. A `LOCKED` record has no closing height
+  and is never reclaimed. The window is the swap deadline's horizon: about eight
+  hours on the 30-second testnet and seven days on the 600-second mainnet, far
+  beyond `reorg_depth` (10) and the closing block the bridge reads.
+- **This is a consensus change applied from genesis.** Testnet and devnet are
+  redeployed for this release and mainnet has not launched, so no existing history
+  was validated with the records still present. A live chain would need an
+  activation height (the `balance_invariant_height` shape) instead.
+- **The `htlc` API says what it now means.** `GET /v1/htlcs/{htlc_id}` returns 404
+  for a record reclaimed after the retention window, and the list route omits it;
+  PROTOCOL.md sections 10.2, 11 and 14 and the `HtlcStatus`/`State.htlcs`
+  docstrings document the retrieval window.
+
+### Tests
+
+- `test_closed_htlc_records_are_reclaimed_only_once_buried` pins the boundary
+  (`closed_at + K - 1` retained, `closed_at + K` gone), both closed statuses, the
+  locked-record exemption, the cold-rebuild equality of `state_root`, and the
+  zero-window guard.
+- `test_a_closed_htlc_leaves_the_ledger_once_it_is_buried` drives a real
+  lock-then-claim through `apply_block_body` and asserts the record is present one
+  block before the burial height and gone at it.
+
 ## [0.64.1] - 2026-12-06
 
 The proof the pool could not carry. A `time_forfeit` proof that names a timeout

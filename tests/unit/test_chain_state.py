@@ -8,6 +8,8 @@ import pytest
 
 from sccp.chain.state import (
     Account,
+    HtlcRecord,
+    HtlcStatus,
     State,
     SwapCommitment,
     TokenRecord,
@@ -278,6 +280,66 @@ def test_the_burn_counter_is_not_a_state_root_leaf() -> None:
     before = state.state_root()
     state.burned = 9
     assert state.state_root() == before
+
+
+def test_closed_htlc_records_are_reclaimed_only_once_buried() -> None:
+    """A closed lock leaves the trie at a deterministic burial depth (L-04)."""
+    state = _state()
+    locked = HtlcRecord(
+        htlc_id="11" * 32,
+        sender=ALICE,
+        beneficiary=BOB,
+        hashlock="22" * 32,
+        timelock_height=50,
+        amount=7,
+        created_at_height=5,
+    )
+    claimed = HtlcRecord(
+        htlc_id="33" * 32,
+        sender=ALICE,
+        beneficiary=BOB,
+        hashlock="44" * 32,
+        timelock_height=50,
+        amount=7,
+        created_at_height=5,
+        status=HtlcStatus.CLAIMED,
+        closed_at_height=10,
+        preimage="55" * 32,
+    )
+    refunded = HtlcRecord(
+        htlc_id="66" * 32,
+        sender=ALICE,
+        beneficiary=BOB,
+        hashlock="77" * 32,
+        timelock_height=50,
+        amount=7,
+        created_at_height=5,
+        status=HtlcStatus.REFUNDED,
+        closed_at_height=12,
+    )
+    state.htlcs[locked.htlc_id] = locked
+    state.htlcs[claimed.htlc_id] = claimed
+    state.htlcs[refunded.htlc_id] = refunded
+    for record in (locked, claimed, refunded):
+        state.mark_htlc(record.htlc_id)
+    assert state.state_root() == _cold_root(state)
+
+    # The boundary: closed at 10, still readable at 10 + retention - 1 ...
+    assert state.reclaim_closed_htlcs(10 + 1_000 - 1, retention=1_000) == 0
+    assert set(state.htlcs) == {locked.htlc_id, claimed.htlc_id, refunded.htlc_id}
+
+    # ... and gone at 10 + retention, while the locked record always stays and
+    # the record closed two blocks later waits for its own burial height.
+    assert state.reclaim_closed_htlcs(10 + 1_000, retention=1_000) == 1
+    assert set(state.htlcs) == {locked.htlc_id, refunded.htlc_id}
+    assert state.state_root() == _cold_root(state)
+    assert state.reclaim_closed_htlcs(12 + 1_000, retention=1_000) == 1
+    assert set(state.htlcs) == {locked.htlc_id}
+    assert state.state_root() == _cold_root(state)
+
+    # A non-positive window is a caller bug, not a rule that deletes live locks.
+    with pytest.raises(StateError):
+        state.reclaim_closed_htlcs(20_000, retention=0)
 
 
 def _swap_commitment(*, expires_at_height: int) -> SwapCommitment:

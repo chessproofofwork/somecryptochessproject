@@ -482,9 +482,12 @@ def _check_swap_commitment(commitment: str, record: object) -> None:
 class HtlcStatus(StrEnum):
     """The three states an HTLC can be in.
 
-    A record is never deleted: a closed HTLC is what lets an explorer show the
-    preimage that settled an atomic swap, and it is part of the state root just
-    like a pool. ``locked`` funds live in consensus escrow, not in an account.
+    A closed record is kept for :data:`sccp.chain.tx.HTLC_CLOSE_RETENTION_BLOCKS`
+    blocks so an explorer can show the preimage that settled an atomic swap and
+    the node can tell a claimed take from a refunded one at the closing block.
+    After that the block-connect sweep deletes it, because an immortal leaf is
+    unbounded trie growth (audit L-04). ``locked`` funds live in consensus
+    escrow, not in an account.
     """
 
     LOCKED = "locked"
@@ -969,7 +972,14 @@ class State:
     pools: dict[str, Pool] = field(default_factory=dict)
     """``pool_id -> Pool`` for every DEX pair the chain has created."""
     htlcs: dict[str, HtlcRecord] = field(default_factory=dict)
-    """``htlc_id -> HtlcRecord`` for every hash lock, open or closed."""
+    """``htlc_id -> HtlcRecord`` for every live hash lock.
+
+    A record is created ``LOCKED`` and leaves the mapping in one of two ways: it
+    is closed (``CLAIMED``/``REFUNDED``) and then reclaimed by
+    :meth:`reclaim_closed_htlcs` once it is buried, or it is never closed and
+    stays. The mapping is therefore bounded by the locks opened but not yet
+    closed plus those closed within ``HTLC_CLOSE_RETENTION_BLOCKS`` blocks.
+    """
     swap_commits: dict[str, SwapCommitment] = field(default_factory=dict)
     """``commitment -> SwapCommitment`` for every live commit-reveal order.
 
@@ -1398,6 +1408,34 @@ class State:
         for commitment in stale:
             del self.swap_commits[commitment]
             self._dirty.add(f"{SWAP_COMMIT_LEAF}{commitment}")
+        return len(stale)
+
+    def reclaim_closed_htlcs(self, height: int, *, retention: int) -> int:
+        """Delete closed hash locks buried at least ``retention`` blocks; return how many.
+
+        A ``CLAIMED``/``REFUNDED`` record is removed once
+        ``closed_at_height + retention <= height``. The test reads only the
+        record and the block's height, so every node deletes the same keys in the
+        same block and their state roots agree; a record closed at ``c`` is
+        therefore still readable through blocks ``c .. c + retention - 1`` and
+        gone from ``c + retention`` on. A ``LOCKED`` record has no closing height
+        and is never reclaimed, however long it stays.
+
+        This runs in :func:`sccp.chain.block.apply_block_body` before the block's
+        transactions. A close transaction can only name a ``LOCKED`` record, so
+        it can never race the sweep, and the deletion is part of the state root
+        the block commits (audit L-04).
+        """
+        if retention < 1:
+            raise StateError("the htlc retention window must be at least one block")
+        stale = [
+            htlc_id
+            for htlc_id, record in self.htlcs.items()
+            if record.closed_at_height is not None and record.closed_at_height + retention <= height
+        ]
+        for htlc_id in stale:
+            del self.htlcs[htlc_id]
+            self._dirty.add(f"{HTLC_LEAF}{htlc_id}")
         return len(stale)
 
     def release_matured(self, height: int) -> int:

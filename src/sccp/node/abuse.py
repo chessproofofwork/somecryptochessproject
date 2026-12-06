@@ -25,6 +25,7 @@ read.
 from __future__ import annotations
 
 import os
+import threading
 from dataclasses import dataclass, field
 from typing import Final
 
@@ -120,6 +121,8 @@ class RequestGuard:
     max_clients: int = MAX_TRACKED_CLIENTS
     buckets: dict[str, tuple[float, float]] = field(default_factory=dict)
     """``client -> (tokens, last update)``, in seconds."""
+    _lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
+    """Serialises :meth:`take`. FastAPI runs these sync routes on its threadpool."""
 
     def take(self, client: str, *, now: int) -> None:
         """Spend one token for ``client`` or raise :class:`RateLimitError`.
@@ -129,17 +132,18 @@ class RequestGuard:
         """
         if self.burst <= 0 or self.rate <= 0:
             return
-        tokens, updated = self.buckets.get(client, (float(self.burst), float(now)))
-        replenished = min(float(self.burst), tokens + max(0.0, now - updated) * self.rate)
-        if replenished < 1.0:
-            wait = max(1, int((1.0 - replenished) / self.rate) + 1)
-            raise RateLimitError(
-                f"too many requests from {client}; this node accepts "
-                f"{self.rate:g} per second, try again in {wait} seconds",
-                retry_after=wait,
-            )
-        self.buckets[client] = (replenished - 1.0, float(now))
-        self._prune(now=now)
+        with self._lock:
+            tokens, updated = self.buckets.get(client, (float(self.burst), float(now)))
+            replenished = min(float(self.burst), tokens + max(0.0, now - updated) * self.rate)
+            if replenished < 1.0:
+                wait = max(1, int((1.0 - replenished) / self.rate) + 1)
+                raise RateLimitError(
+                    f"too many requests from {client}; this node accepts "
+                    f"{self.rate:g} per second, try again in {wait} seconds",
+                    retry_after=wait,
+                )
+            self.buckets[client] = (replenished - 1.0, float(now))
+            self._prune(now=now)
 
     def _prune(self, *, now: int) -> None:
         """Keep the bucket table bounded on a node with many distinct clients."""
