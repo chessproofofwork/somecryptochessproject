@@ -87,8 +87,11 @@ class Mempool:
     The pool is bounded. ``max_bytes``, ``max_proof_bytes`` and
     ``max_per_sender`` are node policy, not consensus: two nodes on one network
     accept the same blocks, but an operator decides how much unconfirmed work
-    this one holds. When the byte cap is reached the cheapest transaction per
-    byte is dropped first, so pressure removes what a miner would leave last.
+    this one holds. When the byte cap is reached the sender whose queue a builder
+    values least is dropped first -- lowest fee, then newest arrival, then txid --
+    and admission is transactional: a transaction that would displace others is
+    checked against the state that displacement would leave, and a rejected
+    admission changes nothing at all.
     """
 
     params: NetworkParams
@@ -155,51 +158,61 @@ class Mempool:
         """How many of ``sender``'s transactions are pending."""
         return sum(1 for entry in self.transactions.values() if entry.tx.sender == sender)
 
-    def _evict_for(self, size: int, sender: str) -> None:
-        """Make room for ``size`` bytes from ``sender``'s queue.
+    def _evictable(self, size: int, sender: str) -> tuple[str, ...]:
+        """The txids that would make room for ``size`` bytes from ``sender``.
 
-        Eviction is by fee per canonical byte, lowest first with the txid as the
-        tie-break, so a pool under pressure keeps what a builder would pick
-        first. A victim is always a *different* sender and its whole queue goes:
-        a sender's transactions are only valid in nonce order, so dropping one of
+        A victim is always a *different* sender and its whole queue goes: a
+        sender's transactions are only valid in nonce order, so dropping one of
         them would orphan the rest and leave the projection disagreeing with the
-        pool. Proofs are not evicted here; they have their own bound and cannot be
-        re-created cheaply.
+        pool. Proofs are not evicted here; they have their own bound and cannot
+        be re-created cheaply.
 
-        The candidates are ranked once, before anything is removed, because the
-        ranking cannot change: evicting one sender leaves every other sender's fee
-        per byte intact, and ``sender``'s own queue is never a candidate.
+        Ranking is by the fee a builder reads first -- lowest first, the queue's
+        cheapest transaction standing for the whole queue -- with arrival order as
+        the tie-break: the newest queue goes before an older one. Per-byte ranking
+        was the proxy this used to use, and with flat fees (every ordinary
+        transaction pays ``min_fee``) it degenerates to ``1 / size``, which evicts
+        exactly the large transactions a builder wants most (audit I-05). The txid
+        is the final tie-break, so two nodes holding the same pool choose the same
+        victims.
+
+        Nothing is mutated and nothing is re-projected: whether these victims are
+        dropped is the caller's decision, taken only once the newcomer has passed
+        its checks (audit M-03). The pool is never left smaller than it started by
+        a transaction that was then refused.
+
+        Raises :class:`MempoolError` when even evicting every other sender would
+        not make room, and the message then reports the pool as it stands.
         """
         if self.max_bytes <= 0:
-            return
+            return ()
         total = self.transaction_bytes
         if total + size <= self.max_bytes:
-            return
-        queues: dict[str, list[tuple[float, str, int]]] = {}
+            return ()
+        queues: dict[str, list[MempoolEntry]] = {}
         for entry in self.transactions.values():
-            if entry.tx.sender == sender:
-                continue
-            per_byte = entry.tx.fee / max(1, entry.size)
-            queues.setdefault(entry.tx.sender, []).append((per_byte, entry.txid, entry.size))
-        ranked: list[tuple[float, str, int, tuple[str, ...]]] = []
-        for entries in queues.values():
-            per_byte, txid = min((item[0], item[1]) for item in entries)
-            ranked.append(
-                (per_byte, txid, sum(item[2] for item in entries), tuple(i[1] for i in entries))
+            if entry.tx.sender != sender:
+                queues.setdefault(entry.tx.sender, []).append(entry)
+
+        def rank(entries: list[MempoolEntry]) -> tuple[int, int, str]:
+            return (
+                min(entry.tx.fee for entry in entries),
+                -max(entry.added_height for entry in entries),
+                min(entry.txid for entry in entries),
             )
-        for _, _, queued, txids in sorted(ranked):
+
+        victims: list[str] = []
+        for entries in sorted(queues.values(), key=rank):
             if total + size <= self.max_bytes:
                 break
-            total -= queued
-            # A full re-projection is the price of eviction; it is only paid when
-            # the pool is actually over its cap.
-            for victim in txids:
-                self.remove_transaction(victim)
+            total -= sum(entry.size for entry in entries)
+            victims.extend(entry.txid for entry in entries)
         if total + size > self.max_bytes:
             raise MempoolError(
                 f"mempool is full: {self.transaction_bytes} of {self.max_bytes} bytes "
                 f"are pending and this transaction needs {size}"
             )
+        return tuple(victims)
 
     # -- transactions -------------------------------------------------------
 
@@ -217,6 +230,10 @@ class Mempool:
         pool already validated at this or an earlier tip: the transaction is
         frozen, and :meth:`reset` checks its txid before taking this path. Public
         admission always verifies the signature.
+
+        Admission is atomic with respect to eviction: either the transaction
+        enters and the room it needed is made, or it is refused and the pool is
+        exactly as it was. See :meth:`_evictable`.
         """
         height = self.next_height if height is None else height
         try:
@@ -245,14 +262,22 @@ class Mempool:
                     f"transaction fee {tx.fee} is below this node's policy of "
                     f"{self.fee_per_byte} per byte ({floor} for {size} bytes)"
                 )
-        # Evict before validating: the projection has to be the one this
-        # transaction will actually be applied to, and eviction rebuilds it.
-        self._evict_for(size, tx.sender)
+        # Eviction is a decision, not a side effect. ``_evictable`` names the
+        # queues that would go and mutates nothing; the newcomer is validated
+        # against the state those evictions would leave; only a newcomer that
+        # passes drops anybody. A rejected transaction must leave the pool exactly
+        # as it found it: evicting first and validating second let one unsigned
+        # 128 KiB payload empty other senders' queues for free (audit M-03).
+        victims = self._evictable(size, tx.sender)
+        projection = self.projection
+        dropped: tuple[str, ...] = ()
+        if victims:
+            projection, dropped = self._rebuild(exclude=frozenset(victims))
         try:
             validate_transaction(
                 tx,
                 self.params,
-                self.projection,
+                projection,
                 height=height,
                 for_mempool=True,
                 verify_signature=verify_signature,
@@ -260,6 +285,14 @@ class Mempool:
             )
         except TxValidationError as exc:
             raise MempoolError(f"transaction rejected ({exc.reason}): {exc}") from exc
+        if dropped:
+            for victim in dropped:
+                self._drop_entry(victim)
+            self._projection = projection
+            # A pending proof can be admissible only because of a transaction
+            # that just left (a token registration, say), so the proof checklist
+            # is re-run against the projection the pool now holds.
+            self._recheck_proofs(projection)
         self.transactions[digest] = MempoolEntry(tx=tx, txid=digest, added_height=height, size=size)
         self._nonces[key] = digest
         apply_transaction(self.projection, tx, height=height)
@@ -267,13 +300,19 @@ class Mempool:
 
     def remove_transaction(self, digest: str) -> None:
         """Drop a transaction by txid; re-project the remaining pool."""
+        if digest not in self.transactions:
+            return
+        self._drop_entry(digest)
+        self._reproject()
+
+    def _drop_entry(self, digest: str) -> None:
+        """Remove one entry and its nonce index, without re-projecting."""
         entry = self.transactions.pop(digest, None)
         if entry is None:
             return
         key = (entry.tx.sender, entry.tx.nonce)
         if self._nonces.get(key) == digest:
             self._nonces.pop(key, None)
-        self._reproject()
 
     def has_transaction(self, digest: str) -> bool:
         """Whether this txid is pending."""
@@ -560,17 +599,23 @@ class Mempool:
             admitted_proof += 1
         return admitted_tx, admitted_proof
 
-    def _reproject(self) -> None:
+    def _rebuild(self, *, exclude: frozenset[str] = frozenset()) -> tuple[State, tuple[str, ...]]:
+        """Project ``tip_state`` over the pool, skipping ``exclude``; drop what fails.
+
+        Returns the projection and the txids it could not carry: the excluded
+        ones plus any that no longer apply once those are gone (a transaction
+        that spent an evicted sender's deposit, say). Nothing is removed from the
+        pool here -- that is the caller's decision, which is what lets an
+        admission be refused without the pool noticing (audit M-03).
+        """
         projection = self.tip_state.copy()
         height = self.next_height
+        dropped: list[str] = []
         for entry in sorted(
             self.transactions.values(), key=lambda item: (item.tx.sender, item.tx.nonce)
         ):
-            if _current_txid(entry.tx) != entry.txid:
-                self.transactions.pop(entry.txid, None)
-                key = (entry.tx.sender, entry.tx.nonce)
-                if self._nonces.get(key) == entry.txid:
-                    self._nonces.pop(key, None)
+            if entry.txid in exclude or _current_txid(entry.tx) != entry.txid:
+                dropped.append(entry.txid)
                 continue
             try:
                 validate_transaction(
@@ -583,20 +628,29 @@ class Mempool:
                 )
                 apply_transaction(projection, entry.tx, height=height)
             except TxValidationError:
-                self.transactions.pop(entry.txid, None)
-                key = (entry.tx.sender, entry.tx.nonce)
-                if self._nonces.get(key) == entry.txid:
-                    self._nonces.pop(key, None)
-        self._projection = projection
-        # A pending transaction can be the only reason a proof was admissible
-        # (a token registration, for instance). Re-run the proof checklist after
-        # a reprojection so the pool never offers a block a proof it cannot
-        # settle.
+                dropped.append(entry.txid)
+        return projection, tuple(dropped)
+
+    def _recheck_proofs(self, projection: State) -> None:
+        """Drop the pending proofs ``projection`` can no longer settle.
+
+        A pending transaction can be the only reason a proof was admissible (a
+        token registration, for instance), so the checklist is re-run whenever
+        the projection changes underneath it and the pool never offers a block a
+        proof it cannot settle.
+        """
         for proof_id, proof in list(self.proofs.items()):
             try:
                 self._check_proof(proof, projection)
             except MempoolError:
                 self._drop_proof(proof_id)
+
+    def _reproject(self) -> None:
+        projection, dropped = self._rebuild()
+        for digest in dropped:
+            self._drop_entry(digest)
+        self._projection = projection
+        self._recheck_proofs(projection)
 
 
 __all__ = [

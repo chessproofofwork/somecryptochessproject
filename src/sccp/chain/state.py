@@ -301,6 +301,10 @@ class Pool:
     ``asset_a`` is the empty string for native ZQWX and a 64-hex asset id
     otherwise. The pair is ordered, so a pool has exactly one representation and
     :func:`sccp.chain.dex.pool_id` can be derived from either side order.
+
+    ``total_shares`` counts every share that exists, including the
+    ``dex.MINIMUM_LIQUIDITY`` locked at creation; ``shares`` is the ledger of who
+    owns what, and its sum is at most the total by exactly that locked amount.
     """
 
     pool_id: str
@@ -334,8 +338,17 @@ class Pool:
                 raise StateError("pool share addresses must be non-empty strings")
             if not isinstance(amount, int) or isinstance(amount, bool) or amount <= 0:
                 raise StateError("pool share amounts must be positive integers")
-        if sum(self.shares.values()) != self.total_shares:
-            raise StateError("pool total_shares must equal the sum of LP shares")
+        # Ownership may be *less* than the total but never more: the difference
+        # is the liquidity locked when the pool was created
+        # (``dex.MINIMUM_LIQUIDITY``), which no address holds and no redemption
+        # can name. A ledger that credits more shares than exist is the bug this
+        # invariant exists for.
+        attributed = sum(self.shares.values())
+        if attributed > self.total_shares:
+            raise StateError(
+                "pool LP shares must not exceed total_shares "
+                f"({attributed} attributed of {self.total_shares})"
+            )
 
     def as_dict(self) -> dict[str, object]:
         """Canonical mapping committed by ``state_root`` and written to snapshots."""

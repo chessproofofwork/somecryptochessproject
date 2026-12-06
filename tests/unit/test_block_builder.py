@@ -2,16 +2,36 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
-from sccp.chain.block import block_hash, block_size, block_subsidy, seal_valid
+import pytest
+
+from sccp.chain.block import (
+    apply_block_body,
+    block_hash,
+    block_size,
+    block_subsidy,
+    seal_valid,
+)
 from sccp.chain.chain import Chain
+from sccp.chain.dex import NATIVE_ASSET
+from sccp.chain.dex import pool_id as derive_pool_id
 from sccp.chain.difficulty import Difficulty
-from sccp.chain.genesis import build_genesis, faucet_keypair
+from sccp.chain.genesis import (
+    GenesisAllocation,
+    GenesisPool,
+    build_genesis,
+    faucet_keypair,
+)
 from sccp.chain.mempool import Mempool
-from sccp.config import DEVNET, TESTNET
+from sccp.chain.state import TokenRecord
+from sccp.chain.tx import sign_transaction, txid
+from sccp.config import C960, C960_ASSET_ID, C960_VARIANT, DEVNET, TESTNET
 from sccp.crypto.address import encode_address
+from sccp.errors import BlockValidationError
 from sccp.miner.block_builder import BlockBuilder
+from sccp.protocol.models import Transaction, TxType
 from sccp.wallet.service import WalletService
 
 COINS = 100_000_000
@@ -281,3 +301,122 @@ def test_the_builder_seals_against_the_declared_bits(protocol_accounts: Any) -> 
     assert block.header.seal_bits == 8
     assert seal_valid(block_hash(block.header), 8)
     assert block_size(block) > 0
+
+
+def test_a_body_the_chain_refuses_is_priced_before_it_is_sealed(
+    protocol_params: Any, protocol_book: Any, protocol_accounts: Any
+) -> None:
+    """The pool prices a swap marginally, the block at one clearing price (H-02).
+
+    A round trip through one pool projects more native than the block pays for it,
+    so a transfer that spends the projection is admitted by the mempool and
+    refused by ``apply_block_body``. Before the fix the builder rebuilt that body
+    on every poll -- every miner address, forever -- and the chain could not
+    advance. It now prices the body itself and drops the transaction the chain
+    named, so the swaps still land and the chain still moves.
+    """
+    params = protocol_params
+    alice = protocol_accounts["alice"]
+    bob = protocol_accounts["bob"]
+    carol = protocol_accounts["carol"]
+    pool_id = derive_pool_id(NATIVE_ASSET, C960_ASSET_ID)
+
+    genesis, state = build_genesis(
+        params,
+        timestamp=1_700_000_000,
+        miner=carol.address,
+        allocations=(
+            GenesisAllocation(alice.address, alice.keypair.public_key_hex, 10 * COINS),
+            GenesisAllocation(
+                alice.address, alice.keypair.public_key_hex, 20 * COINS, C960_ASSET_ID
+            ),
+            GenesisAllocation(bob.address, bob.keypair.public_key_hex, 100 * COINS),
+            GenesisAllocation(bob.address, bob.keypair.public_key_hex, 100 * COINS, C960_ASSET_ID),
+        ),
+        pools=(
+            GenesisPool(
+                creator=alice.address,
+                asset_a=NATIVE_ASSET,
+                amount_a=10 * COINS,
+                asset_b=C960_ASSET_ID,
+                amount_b=20 * COINS,
+            ),
+        ),
+        tokens=(
+            TokenRecord(
+                name=C960_VARIANT,
+                variant=C960,
+                owner=alice.address,
+                registered_at_height=0,
+            ),
+        ),
+    )
+    chain = Chain(params=params, genesis_block=genesis, genesis_state=state, book=protocol_book)
+    assert chain.height == 0
+
+    def tx(keypair: Any, nonce: int, kind: TxType, payload: dict[str, object]) -> Transaction:
+        unsigned = Transaction(
+            network=params.network_id,
+            type=kind,
+            sender=encode_address(keypair.public_key_bytes, params),
+            nonce=nonce,
+            fee=params.min_fee,
+            payload={"public_key": keypair.public_key_hex, **payload},
+        )
+        return sign_transaction(keypair, unsigned)
+
+    pool = Mempool(params=params, tip_state=chain.state, book=chain.book)
+    out = tx(
+        bob.keypair,
+        0,
+        TxType.SWAP,
+        {
+            "pool_id": pool_id,
+            "amount_in": 1 * COINS,
+            "min_amount_out": 0,
+            "deadline_height": 10,
+        },
+    )
+    back = tx(
+        bob.keypair,
+        1,
+        TxType.SWAP,
+        {
+            "pool_id": pool_id,
+            "asset_in": C960_ASSET_ID,
+            "amount_in": 2 * COINS,
+            "min_amount_out": 0,
+            "deadline_height": 10,
+        },
+    )
+    for item in (out, back):
+        pool.add_transaction(item)
+    # Bob spends every native unit the pool's own projection says the round trip
+    # earned -- which is more than the block's single clearing price pays.
+    projected = pool.projection.account(bob.address).balance
+    spend = tx(
+        bob.keypair,
+        2,
+        TxType.TRANSFER,
+        {"to": alice.address, "amount": projected - params.min_fee},
+    )
+    pool.add_transaction(spend)
+
+    chosen = tuple(pool.select_transactions(height=1))
+    assert len(chosen) == 3
+    scratch = chain.state.copy()
+    scratch.height = 1
+    scratch.timestamps = [*scratch.timestamps, 1_700_000_600]
+    with pytest.raises(BlockValidationError) as caught:
+        apply_block_body(scratch, params, SimpleNamespace(height=1), chosen, book=chain.book)
+    # The failure names the transaction, which is what lets the builder drop it.
+    assert caught.value.txid == txid(spend)
+
+    builder = _builder(chain, carol.keypair, pool)
+    block = builder.build(timestamp=1_700_000_600)
+    assert block is not None
+    assert [txid(item) for item in block.transactions] == [txid(out), txid(back)]
+    assert not pool.has_transaction(txid(spend))
+    chain.add_block(block)
+    assert chain.height == 1
+    assert chain.tip_hash == block_hash(block.header)

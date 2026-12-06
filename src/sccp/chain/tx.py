@@ -434,7 +434,9 @@ ALLOWED: dict[TxType, frozenset[str]] = {
     TxType.SLASH_EVIDENCE: frozenset({"proof_id", "evidence", "public_key"}),
     TxType.SLASH_EQUIVOCATION: frozenset({"first", "second", "public_key"}),
     TxType.CREATE_POOL: frozenset({"asset_a", "amount_a", "asset_b", "amount_b", "public_key"}),
-    TxType.ADD_LIQUIDITY: frozenset({"pool_id", "amount_a", "amount_b", "public_key"}),
+    TxType.ADD_LIQUIDITY: frozenset(
+        {"pool_id", "amount_a", "amount_b", "min_shares", "public_key"}
+    ),
     TxType.REMOVE_LIQUIDITY: frozenset({"pool_id", "shares", "public_key"}),
     TxType.SWAP: frozenset(
         {
@@ -982,8 +984,14 @@ def _validate_create_pool(
     pool_id = dex.pool_id(asset_a, asset_b)
     if pool_id in state.pools:
         _fail(TxFailure.DUPLICATE, f"pool {pool_id} already exists")
-    if dex.initial_shares(amount_a, amount_b) <= 0:
-        _fail(TxFailure.TYPE, "the initial deposit is too small to mint a share")
+    # The pool locks dex.MINIMUM_LIQUIDITY of its first mint forever, so a first
+    # deposit that cannot fund that floor is not a pool (audit H-01).
+    if not dex.locks_minimum_liquidity(amount_a, amount_b):
+        _fail(
+            TxFailure.TYPE,
+            f"the initial deposit is too small: a pool locks its first "
+            f"{dex.MINIMUM_LIQUIDITY} shares and mints {dex.initial_shares(amount_a, amount_b)}",
+        )
     _require_trade_funds(state, tx.sender, asset_a, amount_a, tx.fee, "the first side")
     _require_trade_funds(state, tx.sender, asset_b, amount_b, tx.fee, "the second side")
 
@@ -998,8 +1006,19 @@ def _validate_add_liquidity(
         _fail(TxFailure.TYPE, f"unknown pool {pool_id}")
     amount_a = _field_int(tx.payload, "amount_a", minimum=1)
     amount_b = _field_int(tx.payload, "amount_b", minimum=1)
-    if dex.added_shares(pool.reserve_a, pool.reserve_b, pool.total_shares, amount_a, amount_b) <= 0:
+    shares = dex.added_shares(pool.reserve_a, pool.reserve_b, pool.total_shares, amount_a, amount_b)
+    if shares <= 0:
         _fail(TxFailure.TYPE, "the deposit is too small to mint a share")
+    # ``min_shares`` is the depositor's bound on what the deposit is worth, the
+    # same shape as a swap's ``min_amount_out`` and the only defence against a
+    # pool whose price was set by somebody else (audit H-01). It is optional so a
+    # payload that omits it keeps its old meaning.
+    minimum_shares = _field_int(tx.payload, "min_shares") if "min_shares" in tx.payload else 0
+    if shares < minimum_shares:
+        _fail(
+            TxFailure.TYPE,
+            f"the deposit mints {shares} shares, below the requested minimum of {minimum_shares}",
+        )
     _require_trade_funds(state, tx.sender, pool.asset_a, amount_a, tx.fee, "the deposit")
     _require_trade_funds(state, tx.sender, pool.asset_b, amount_b, tx.fee, "the deposit")
 
@@ -1411,6 +1430,10 @@ def _apply_create_pool(state: State, tx: Transaction, height: int) -> None:
     shares = dex.initial_shares(amount_a, amount_b)
     _debit_trade_asset(state, tx.sender, asset_a, amount_a)
     _debit_trade_asset(state, tx.sender, asset_b, amount_b)
+    # The floor is locked: it is counted in ``total_shares`` so every later
+    # deposit prices against it, and it is in nobody's ledger so no redemption
+    # can ever name it (audit H-01).
+    creator = dex.creator_shares(amount_a, amount_b)
     state.pools[pool_id] = Pool(
         pool_id=pool_id,
         asset_a=asset_a,
@@ -1418,7 +1441,7 @@ def _apply_create_pool(state: State, tx: Transaction, height: int) -> None:
         reserve_a=amount_a,
         reserve_b=amount_b,
         total_shares=shares,
-        shares={tx.sender: shares},
+        shares={tx.sender: creator} if creator > 0 else {},
     )
     state.mark_pool(pool_id)
 
@@ -1429,10 +1452,15 @@ def _apply_add_liquidity(state: State, tx: Transaction, height: int) -> None:
     amount_a = _field_int(tx.payload, "amount_a", minimum=1)
     amount_b = _field_int(tx.payload, "amount_b", minimum=1)
     shares = dex.added_shares(pool.reserve_a, pool.reserve_b, pool.total_shares, amount_a, amount_b)
-    _debit_trade_asset(state, tx.sender, pool.asset_a, amount_a)
-    _debit_trade_asset(state, tx.sender, pool.asset_b, amount_b)
-    pool.reserve_a += amount_a
-    pool.reserve_b += amount_b
+    # Only the amounts the minted shares are worth are taken; the rest of a
+    # lopsided deposit stays with the sender. Taking both amounts in full was the
+    # donation a first depositor harvested (audit H-01).
+    used_a, used_b = dex.deposit_amounts(pool.reserve_a, pool.reserve_b, pool.total_shares, shares)
+    used_a, used_b = min(used_a, amount_a), min(used_b, amount_b)
+    _debit_trade_asset(state, tx.sender, pool.asset_a, used_a)
+    _debit_trade_asset(state, tx.sender, pool.asset_b, used_b)
+    pool.reserve_a += used_a
+    pool.reserve_b += used_b
     pool.total_shares += shares
     pool.shares[tx.sender] = pool.shares.get(tx.sender, 0) + shares
     state.mark_pool(pool_id)

@@ -121,8 +121,8 @@ class BlockFailure(StrEnum):
     GENESIS = "genesis"
 
 
-def _fail(reason: BlockFailure, message: str) -> NoReturn:
-    raise BlockValidationError(reason, message)
+def _fail(reason: BlockFailure, message: str, *, txid: str | None = None) -> NoReturn:
+    raise BlockValidationError(reason, message, txid=txid)
 
 
 def header_payload(header: BlockHeader, *, include_finality: bool = True) -> dict[str, object]:
@@ -1019,9 +1019,14 @@ def apply_block_body(
         try:
             validate_transaction(tx, params, work, height=header.height)
         except TxValidationError as exc:
+            # The offending txid travels with the failure so a builder can drop
+            # exactly the transaction this body cannot carry and re-select,
+            # rather than rebuilding the same body until the pool is cleared by
+            # hand (audit H-02).
             _fail(
                 BlockFailure.TRANSACTIONS,
                 f"transaction {txid(tx)} is invalid at height {header.height}: {exc}",
+                txid=txid(tx),
             )
         apply_transaction(work, tx, height=header.height, swap_plan=swap_plan)
         fees += tx.fee

@@ -918,6 +918,15 @@ invalid block valid. Failures carry a stable reason: `schema`, `network`,
 `signature`, `nonce`, `balance`, `fee`, `type`, `size`, `duplicate`, `window`,
 `bond`, `registration`.
 
+The list is the same; the pool adds one thing to it and hides nothing else. Before
+the newcomer is checked, the pool decides which queues it would drop to make room
+(section 14's bounds), validates the newcomer against the state those evictions
+would leave, and only then removes them -- an admission that fails changes
+nothing. The pool is also a *ranking heuristic, not a price*: a pending swap is
+projected at the marginal price against the running reserves, while a block
+settles every swap for a pool at one clearing price (10.7), so a balance read
+from the pool is what the sender is likely to have, not what the block will pay.
+
 The fee is covered, never overdrawn. The balance rule lives in the validator and
 not in each type, because the applier debits the fee for every type it does not
 close a hash lock for: an `unregister`, `availability`, `reveal`,
@@ -987,8 +996,8 @@ the one scheme, not a second way to spend.
 | `timeout_dispute` | `claim_id`, `move`, `move_signature`, `clock_evidence`, `public_key`\* | the accused answers with a later signed move (10.4) |
 | `slash_evidence` | `evidence`, `proof_id`, `public_key`\* | burns an equivocating clock witness (10.4); `proof_id` is refused here |
 | `slash_equivocation` | `first`, `second`, `public_key`\* | burns the whole bonded balance of a miner that signed two different checkpoint hashes at one height (12.6); both signatures are checked against the accused's registered key |
-| `create_pool` | `asset_a`?, `amount_a`, `asset_b`?, `amount_b`, `public_key`\* | creates the ordered pair's first pool; both sides positive; the omitted asset key means native ZQWX; shares are `isqrt(amount_a * amount_b)` |
-| `add_liquidity` | `pool_id`, `amount_a`, `amount_b`, `public_key`\* | deposits both sides; mints `min(amount_a * shares / reserve_a, amount_b * shares / reserve_b)` shares |
+| `create_pool` | `asset_a`?, `amount_a`, `asset_b`?, `amount_b`, `public_key`\* | creates the ordered pair's first pool; both sides positive and the omitted asset key means native ZQWX; shares are `isqrt(amount_a * amount_b)`, of which `MINIMUM_LIQUIDITY` (1,000) stay locked for the life of the pool and the creator is credited the rest, so a first deposit whose `isqrt` is at or below the floor is refused |
+| `add_liquidity` | `pool_id`, `amount_a`, `amount_b`, `min_shares`?, `public_key`\* | deposits both sides; mints `min(amount_a * shares / reserve_a, amount_b * shares / reserve_b)` shares and charges only what those shares are worth, so a lopsided deposit keeps its change; `min_shares`, when present, refuses a mint below it |
 | `remove_liquidity` | `pool_id`, `shares`, `public_key`\* | burns the sender's shares and pays both reserves pro rata; a full redemption deletes the pool |
 | `swap` | `pool_id`, `asset_in`?, `amount_in`, `min_amount_out`, `deadline_height`, `salt`?, `public_key`\* | a limit order with an expiry: filled at its pool's single clearing price for the block (10.7), or cancelled if that price misses `min_amount_out`; omitted `asset_in` means ZQWX; `deadline_height` must be within `[height, height + 1,000]`; a `salt` turns it into the reveal half of a commit-reveal order (10.8) |
 | `swap_commit` | `commitment`, `expires_at_height`, `public_key`\* | commits to one swap without publishing it (10.8): `commitment = H("sccp/v1/swap-commit", {sender, pool_id, asset_in, amount_in, min_amount_out, deadline_height, salt})`; `expires_at_height` lies in `(height, height + 1,000]`, and a live digest cannot be committed again |
@@ -1208,18 +1217,34 @@ amount_out = amount_in * (10000 - fee_bps) * reserve_out
 ```
 
 rounded down. The fee remains in the input reserve. An initial deposit mints
-`isqrt(amount_a * amount_b)` shares; later deposits mint the minimum of the two
-proportional share counts, so a deliberately imbalanced deposit cannot mint value
-out of the pool. Removing shares pays each reserve pro rata, rounded down. The
-chain refuses a redemption that would pay zero of either side, and deletes the
-pool when the last share is burned.
+`isqrt(amount_a * amount_b)` shares, of which the first `MINIMUM_LIQUIDITY`
+(1,000) are **locked**: they are part of `total_shares`, so every later deposit
+prices against them, but no address owns them, so no redemption can ever name
+them. A first deposit whose `isqrt` is at or below the floor is refused, because
+such a pool would have nothing left to credit its creator. Later deposits mint
+the minimum of the two proportional share counts and are charged exactly what
+those shares are worth, rounded up; the rest of a lopsided deposit stays with the
+sender instead of being donated to the pool. Removing shares pays each reserve pro
+rata, rounded down. The chain refuses a redemption that would pay zero of either
+side, and deletes the pool when the last share is burned.
 
 All reserves are integer base units. Fees for DEX transactions are still paid in
 native ZQWX, so an account swapping a variant token needs a small ZQWX balance.
-Creating a pool costs nothing beyond the ordinary transaction fee: there is no
-pool-creation deposit and no protocol-owned minimum liquidity, so the first
-deposit is the whole of `k` and a zero-share initial deposit is refused rather
-than burned.
+Creating a pool costs nothing beyond the ordinary transaction fee, and the locked
+floor is the only protocol-owned liquidity: the first deposit is the whole of `k`,
+and a pool whose first deposit cannot fund the floor is refused rather than
+created.
+
+A deposit's share count is set by reserves the depositor may not have chosen: the
+first depositor chose them, and with integer arithmetic a skewed pair can price a
+later deposit at one share. `add_liquidity` therefore carries `min_shares`, the
+same kind of bound a swap puts on `min_amount_out`. It is optional and defaults to
+zero on the wire, keeping a payload that omits it valid; the wallet fills it with
+the mint its own quote promised, so a depositor refuses rather than accepts a
+price somebody else set. Genesis pools are exempt from the locked floor: their
+deposit is committed by the genesis hash rather than by a transaction, and the
+floor only bounds what a *later* depositor can be charged, which the exact charge
+above already does.
 
 ### 10.7 Swap execution: one clearing price per pool per block
 
@@ -1246,7 +1271,17 @@ order a builder lists transactions in can change what it receives. Two swaps of
 the same size in one block pay the same price. A node applies the auction in
 `chain/tx.py: plan_swaps` and `chain/dex.py: clear_pool`; the block validator
 computes it before applying any transaction, so every node derives the same
-fills.
+fills. The **builder** computes it too, and that is not a formality: it prices the
+body it is about to seal by applying that body with `apply_block_body`, exactly as
+a validator will, because the pool it selects from prices a swap at the marginal
+price against its running projection rather than at the clearing price. A
+transaction the pool admits can therefore be one the block refuses -- typically a
+transaction spending the proceeds of a swap in the same block, which the clearing
+price pays less for. When that happens the builder drops the named transaction
+from its pool and selects again, so the chain still advances; the dropped
+transaction is refused rather than mined at a worse price, and its sender must
+re-sign. A pending swap in the pool, and any balance derived from one, is
+provisional until a block settles it.
 
 `deadline_height` is the last height that may include the order. It must lie in
 `[height, height + MAX_SWAP_DEADLINE_BLOCKS]` (`1,000` blocks) at validation, so
@@ -1885,9 +1920,14 @@ and how fast it accepts writes. Five limits are therefore local, published on
   syncing a long chain must be able to page without spending a budget.
 - Mempool bounds: bytes of pending transactions, bytes of pending proofs, and a
   per-sender count. A pool under pressure drops another sender's cheapest queue
-  (by fee per canonical byte) to make room; it never splits a sender's nonce
-  chain. A transaction below this node's own fee-per-byte floor is refused even
-  when it clears the consensus minimum.
+  -- the queue whose lowest fee is lowest, newest arrival first on a tie, txid
+  after that -- to make room; it never splits a sender's nonce chain. The ranking
+  is what a builder reads first, not a fee market: every ordinary transaction
+  pays `min_fee`, so per-byte ranking would evict exactly the largest
+  transactions first. Eviction is decided before the newcomer is admitted and
+  committed only if it passes, so a refused transaction cannot empty the queue it
+  displaced. A transaction below this node's own fee-per-byte floor is refused
+  even when it clears the consensus minimum.
 - Proof replays run two at a time, and so do gossip applications (a gossiped
   proof is a replay too); the two limits are separate, so a flood of envelopes
   cannot starve `/v1/proofs` and vice versa. Everything else keeps answering

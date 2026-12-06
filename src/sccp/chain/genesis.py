@@ -561,7 +561,16 @@ def _credit_genesis(state: State, address: str, asset: str, amount: int) -> None
 
 
 def _apply_genesis_pool(state: State, entry: GenesisPool) -> None:
-    """Apply one genesis pool, mirroring ``_apply_create_pool``."""
+    """Apply one genesis pool, mirroring ``_apply_create_pool``.
+
+    One deliberate difference: a genesis pool does *not* lock
+    ``dex.MINIMUM_LIQUIDITY``. Its deposit is committed by the genesis hash, so
+    re-pricing it would change every network's identity for a rule that only
+    bounds what a *later* depositor can be charged -- and charging is what
+    ``_apply_add_liquidity`` now prices exactly, for pools seeded here too. A
+    genesis pool's creator owns every share it mints, which the ``Pool`` invariant
+    (shares at most the total) allows.
+    """
     if not validate_address(entry.creator, state.params):
         raise GenesisError(f"pool creator {entry.creator!r} is not a valid address")
     asset_a = _parse_asset(entry.asset_a, "pool asset_a")

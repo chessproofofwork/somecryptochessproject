@@ -33,6 +33,21 @@ NATIVE_ASSET: Final = ""
 
 BPS_DENOMINATOR: Final = 10_000
 
+MINIMUM_LIQUIDITY: Final = 1_000
+"""Shares a new pool locks for its whole life and no one can ever redeem.
+
+A pool's very first deposit sets the price of every share after it, so the
+creator of a pool is the one party who can choose that price. Uniswap V2's
+answer is to make the choice cost something: the first ``MINIMUM_LIQUIDITY``
+shares belong to nobody, so a depositor who lands one share still holds a claim
+on a pool whose share count is at least this large, and a creator cannot buy the
+pool back down to a price of "one share is worth everything".
+
+:func:`sccp.chain.tx._apply_remove_liquidity` iterates ``pool.shares``, so the
+locked remainder is unreachable by construction: no address owns it, no
+redemption names it, and ``pool.total_shares`` keeps it in the denominator.
+"""
+
 
 def normalize_pair(
     asset_x: str, amount_x: int, asset_y: str, amount_y: int
@@ -54,10 +69,31 @@ def pool_id(asset_x: str, asset_y: str) -> str:
 
 
 def initial_shares(amount_a: int, amount_b: int) -> int:
-    """``isqrt(amount_a * amount_b)`` for a pool's first deposit."""
+    """``isqrt(amount_a * amount_b)`` for a pool's first deposit.
+
+    This is the pool's whole ``total_shares``. :data:`MINIMUM_LIQUIDITY` of it is
+    locked, so a pool this prices at or below the floor is not creatable at all
+    (:func:`locks_minimum_liquidity`); the creator is credited the rest
+    (:func:`creator_shares`).
+    """
     if amount_a <= 0 or amount_b <= 0:
         return 0
     return isqrt(amount_a * amount_b)
+
+
+def locks_minimum_liquidity(amount_a: int, amount_b: int) -> bool:
+    """Whether a first deposit mints a share *and* funds the locked floor.
+
+    A pool whose ``initial_shares`` is exactly the floor has nothing left to
+    credit its creator, and a pool below it would be born with less locked
+    liquidity than the constant promises, so both are refused.
+    """
+    return initial_shares(amount_a, amount_b) > MINIMUM_LIQUIDITY
+
+
+def creator_shares(amount_a: int, amount_b: int) -> int:
+    """The shares a pool's creator is credited: the initial mint less the floor."""
+    return max(0, initial_shares(amount_a, amount_b) - MINIMUM_LIQUIDITY)
 
 
 def added_shares(
@@ -70,9 +106,11 @@ def added_shares(
     """Shares for a deposit, bounded by the scarcer side of the pair.
 
     A deposit that is not exactly proportional credits the minimum of the two
-    implied share counts. The excess stays in the pool: the chain cannot refund it
-    without a second transfer, and silently crediting it would let a depositor
-    mint shares out of an imbalanced pair. The wallet pre-fills the exact ratio.
+    implied share counts. The amounts that mint corresponds to are
+    :func:`deposit_amounts`, and those are the only ones the pool takes: a
+    lopsided deposit keeps its change instead of donating it, so a depositor
+    cannot be made to pay for shares that were never minted to them. The wallet
+    pre-fills the exact ratio, which is what makes ``min_shares`` meaningful.
     """
     if amount_a <= 0 or amount_b <= 0 or total_shares <= 0:
         return 0
@@ -81,6 +119,29 @@ def added_shares(
     by_a = amount_a * total_shares // reserve_a
     by_b = amount_b * total_shares // reserve_b
     return min(by_a, by_b)
+
+
+def deposit_amounts(
+    reserve_a: int,
+    reserve_b: int,
+    total_shares: int,
+    shares: int,
+) -> tuple[int, int]:
+    """The two amounts minting ``shares`` costs, rounded up.
+
+    The counterpart of :func:`added_shares` and of :func:`removed_amounts`: a
+    share is a claim on ``reserve / total_shares`` of each side, so the deposit
+    that mints it pays that fraction rounded up. The result never exceeds the
+    amounts a mint was computed from, because ``shares`` is bounded by each
+    implied share count and rounding cannot cross the integer it was derived
+    from.
+    """
+    if shares <= 0 or total_shares <= 0:
+        return 0, 0
+    return (
+        (shares * reserve_a + total_shares - 1) // total_shares,
+        (shares * reserve_b + total_shares - 1) // total_shares,
+    )
 
 
 def removed_amounts(
@@ -286,12 +347,16 @@ def clear_pool(
 
 __all__ = [
     "BPS_DENOMINATOR",
+    "MINIMUM_LIQUIDITY",
     "NATIVE_ASSET",
     "PoolAuction",
     "SwapFill",
     "added_shares",
     "clear_pool",
+    "creator_shares",
+    "deposit_amounts",
     "initial_shares",
+    "locks_minimum_liquidity",
     "normalize_pair",
     "pool_id",
     "proportional_amount",

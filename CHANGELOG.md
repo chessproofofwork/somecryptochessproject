@@ -5,6 +5,96 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
+## [0.64.0] - 2026-12-05
+
+The pool's arithmetic, its ranking and the order of two calls. The four code
+findings in `docs/audits/BUG_REPORT_12_5_26.md` share one shape -- a boundary one
+component checks and another relies on -- and two of them are the same mistake seen
+from opposite ends: a value taken, or a queue dropped, before the check that was
+supposed to decide. A new pool now locks its first `MINIMUM_LIQUIDITY` shares so
+its creator cannot set the price of everyone else's deposit, the builder prices a
+body before sealing it instead of trusting the pool's marginal price, eviction
+became a decision committed after the newcomer is validated, and the ranking
+became the fee a builder reads rather than a per-byte proxy that evicted the
+largest transactions first.
+
+### Fixed
+
+- **H-01: a pool's first deposit can no longer set the price of the next one.**
+  `chain/dex.py` gains `MINIMUM_LIQUIDITY = 1_000`, `locks_minimum_liquidity`,
+  `creator_shares` and `deposit_amounts`. `chain/tx.py` refuses a `create_pool`
+  whose `initial_shares` is at or below the floor, credits the creator
+  `initial_shares(...) - MINIMUM_LIQUIDITY` and leaves the remainder in
+  `total_shares` owned by nobody, so a later depositor's one-share mintage is a
+  claim on a pool that holds at least the floor. `_apply_add_liquidity` now debits
+  only `deposit_amounts(...)` -- what the minted shares are worth -- instead of
+  both amounts, so a lopsided deposit keeps its change rather than donating it.
+  `add_liquidity` gains an optional `min_shares` (the depositor's own bound, the
+  shape `min_amount_out` has for a swap; `sccp dex add-liquidity --min-shares`,
+  and the wallet fills it with the mint its quote promised). The `Pool` invariant
+  is now "attributed shares at most `total_shares`", which the locked remainder
+  requires.
+- **H-02: a body the pool selects and the block refuses no longer halts mining.**
+  `BlockValidationError` carries the `txid` of the body transaction that failed,
+  and `block.py: apply_block_body` threads it through. `BlockBuilder.build` now
+  runs the real `apply_block_body` on a scratch state before sealing
+  (`_priced_body`); when the chain names a transaction, the builder drops it from
+  the pool and selects again, bounded by `pending_transaction_count + 1`, and
+  raises `ChainError` only when the bound is reached. A swap's proceeds in the
+  pool are therefore provisional, which is what they always were, but a miner no
+  longer rebuilds the same invalid body on every poll.
+- **M-03: eviction is committed after validation, not before it.** `_evict_for`
+  became the pure `_evictable`, which returns the victim txids and mutates
+  nothing; `add_transaction` validates the newcomer against a projection rebuilt
+  without those victims and drops them only once it passes. A transaction refused
+  for its signature, its balance or its size leaves `transactions`,
+  `transaction_bytes` and the projection exactly as it found them, and the "mempool
+  is full" error now reports the pool as it stands instead of one it just emptied.
+- **I-05: the eviction ranking is the fee a builder reads.** The per-byte proxy
+  became `(queue's lowest fee, then newest arrival, then txid)`. With flat fees the
+  old ranking degenerated to `1 / size` and evicted the largest pending
+  transactions first -- pool creations, registrations, multi-asset transfers --
+  which are exactly what a builder wants to include.
+
+### Notes
+
+- **H-01 changes what transactions the chain accepts.** `MINIMUM_LIQUIDITY` is a
+  module constant, not a `NetworkParams` field, so `rules_hash` and every genesis
+  hash are unchanged: a 0.63.1 node and a 0.64.0 node agree on genesis and on every
+  historical block, and disagree only about a `create_pool` below the floor, an
+  `add_liquidity` below its `min_shares`, and what a deposit is charged. Nodes have
+  to be upgraded together before one creates a pool or deposits; a mixed network
+  would split on the first such transaction. Moving the floor into `NetworkParams`
+  is what would make that visible at `rules_hash` -- and is the change that
+  invalidates every genesis hash -- so it is left for the activation-height
+  mechanism rather than smuggled into a bug-fix release.
+- **Genesis pools are exempt from the floor.** Their deposit is committed by the
+  genesis hash, so re-pricing it would change every network's identity for a rule
+  that only bounds what a *later* depositor is charged -- and `_apply_add_liquidity`
+  prices those exactly, for genesis-seeded pools too. `_apply_genesis_pool` only
+  refuses a pool that mints nothing, and credits its creator every share it mints.
+- **`add_liquidity`'s payload gained an optional `min_shares`.** An omitted key
+  means zero, so every payload written before this release stays valid; the wallet
+  now always sends it, which changes those transactions' txids, not their meaning.
+- **L-04, the specification.** `PROTOCOL.md` no longer promises what the code does
+  not deliver: 10.1 says what admission adds to the checklist and that the pool is a
+  ranking heuristic rather than a price, 10.6 records the locked floor, the exact
+  charge and `min_shares` (and why genesis pools are exempt), 10.7 says the builder
+  computes the auction as well as the validator, and 14 records the eviction ranking
+  and its atomicity.
+- **The tests.** `tests/unit/test_dex.py` grows the first-depositor ladder (the
+  attacker's net gain, the victim's shares, a proportional deposit at a skewed
+  price, a deposit that would mint zero) and `test_wallet_dex.py` follows the
+  locked floor through the builder. `tests/unit/test_chain_mempool.py` pins the
+  ranking, the queue's cheapest transaction standing for all of it, the newest-first
+  tie-break, and an admission refused for signature, balance or size leaving the
+  pool byte-for-byte unchanged. `tests/unit/test_block_builder.py::
+  test_a_body_the_chain_refuses_is_priced_before_it_is_sealed` builds a block over a
+  swap and the transaction spending its proceeds and asserts the second is dropped
+  and the chain still advances.
+
+
+
 ## [0.63.1] - 2026-12-05
 
 The mid-epoch-slash guard. A checkpoint's roster is a snapshot taken when the

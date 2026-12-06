@@ -563,6 +563,16 @@ def dex_add_liquidity(
     pool_id: Annotated[str, typer.Option("--pool", help="Pool id to add to.")],
     amount_a: Annotated[int, typer.Option("--amount-a", help="Pool asset_a, in whole coins.")],
     amount_b: Annotated[int, typer.Option("--amount-b", help="Pool asset_b, in whole coins.")],
+    min_shares: Annotated[
+        int | None,
+        typer.Option(
+            "--min-shares",
+            help=(
+                "Refuse the deposit unless it mints at least this many shares. "
+                "Defaults to the shares the pool's current ratio promises."
+            ),
+        ),
+    ] = None,
     fee: Annotated[int | None, typer.Option("--fee", help="Fee in base units.")] = None,
     node: Annotated[
         str | None, typer.Option("--node", help="Node that receives the transaction.")
@@ -579,6 +589,7 @@ def dex_add_liquidity(
                 pool_id=pool_id,
                 amount_a=coins_to_units(amount_a),
                 amount_b=coins_to_units(amount_b),
+                min_shares=min_shares,
                 fee=fee,
             )
         )
