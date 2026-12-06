@@ -8,7 +8,7 @@
 | **Scope** | The transaction/state layer (`src/sccp/chain/{tx,state,block,dex,storage,chain}.py`), HTLC escrow, the DEX clearing auction, the bridge's SCCP leg and order book (`src/sccp/bridge/{orders,eth}.py`), the proof/pairing layer that changed since the last audit (`src/sccp/protocol/{verification,pairing,match}.py`, `src/sccp/variants.py`), and the node surface (`src/sccp/node/{service,app,abuse,run,server,p2p,discovery}.py`, `src/sccp/node/api/*.py`, `src/sccp/peer_url.py`) |
 | **Out of scope** | `src/web/**`, `deploy/**`, `contracts/EthHtlc.sol` (unchanged since the 11-29 F-10 review), chess-engine move quality, and the economics of bonds and rewards (only their *accounting* is checked) |
 | **Method** | Diff `8c8e058..HEAD` over `src/` to target new and changed code; line-by-line review of every `validate_*`/`apply_*` pair in `chain/tx.py`; the DEX clearing math in `chain/dex.py` traced for overdraw and rounding direction; the proof path in `protocol/verification.py` re-traced against `protocol/{clocks,pairing}.py`; the P2P/SSRF path in `node/{discovery,p2p,service,run}.py` and `peer_url.py` re-checked for the DNS-rebinding and private-address rules; remediation re-test of the 12-03 findings against the current tree; `ruff`, `ruff format --check`, `mypy src`, and the full `pytest` |
-| **Baseline** | `ruff check src tests` → `All checks passed!`; `ruff format --check src tests` → clean; `mypy src` → `Success: no issues found`; `pytest -q` → **1870 passed, 12 deselected** in ~63 s |
+| **Baseline** | `ruff check src tests` → `All checks passed!`; `ruff format --check src tests` → clean; `mypy src` → `Success: no issues found`; `pytest -q` → **1876 passed, 12 deselected** in ~58 s |
 
 This is the third pass in the series (2026-11-28, 11-29, 12-03). The 12-03 audit
 opened with a **Critical** finding (C-01) — seven transaction validators did not
@@ -20,11 +20,13 @@ proved sufficient. The 12-03 high finding (H-02, an order frozen forever by a
 free take) is also **closed**: a take now carries an ETH timelock that lapses,
 and `OrderBook.retire_swaps` drops it the moment its hash lock closes on chain.
 
-What remains is the low-severity tail. Two findings from 12-03 are still open —
-HTLC records accumulate in the state trie with no upper bound on their timelock
-(**L-04**), and a hash lock may name its own sender as beneficiary (**I-07**) —
-and this pass adds one new low-severity concurrency finding in the request
-guard (**L-06**). Nothing in this pass rises above **Low**. The ledger, the
+What remains is the low-severity tail, and it was remediated in this same pass
+(Section 6). Two findings from 12-03 are addressed: HTLC records accumulated in
+the state trie with no upper bound on their timelock (**L-04** — the timelock is
+now bounded, with deterministic reclamation deferred as a scoped consensus
+change) and a hash lock could name its own sender as beneficiary (**I-07** — now
+rejected), and this pass's new low-severity concurrency finding in the request
+guard (**L-06**) is fixed with a lock. Nothing rose above **Low**. The ledger, the
 proof verifier, the pairing function, the DEX clearing auction and the P2P
 dialer were each re-read and found sound; the specific reasoning is in Section 4.
 
@@ -34,9 +36,9 @@ dialer were each re-read and found sound; the specific reasoning is in Section 4
 
 | ID | Severity | Area | Finding |
 | --- | --- | --- | --- |
-| L-04 | Low | HTLC / state growth | **Still open from 12-03.** Closed HTLC records are never removed: `state.htlcs` is in the state trie (`HTLC_LEAF`, `state.py`) and no code deletes a claimed or refunded record — `_apply_htlc_claim`/`_apply_htlc_refund` only flip `record.status` (`tx.py:1653-1667`), and a search for any `del`/`pop` of `state.htlcs` finds none. Every lock is a permanent leaf, snapshot entry and `state_root` input. `_validate_htlc_lock` also has **no upper bound on `timelock_height`** (`tx.py:1168-1180`), unlike the swap deadline (`MAX_SWAP_DEADLINE_BLOCKS`, `tx.py:83`, enforced `:1057-1067`). A cheap self-lock (I-07) with a far-future timelock is the cheapest way to add permanent state. |
-| I-07 | Info | HTLC | **Still open from 12-03.** `_validate_htlc_lock` accepts `beneficiary == sender` (`tx.py:1168-1180`): a self-lock escrows the sender's own funds, pays two fees to close, and unlocks nothing. Harmless on its own, but it is the cheapest amplifier of L-04's permanent-state cost. |
-| L-06 | Low | Node concurrency | `RequestGuard` is shared mutable state (`NodeService.guard`, `service.py:266`; `read_guard`, `:268`) mutated from FastAPI's sync worker threads on every expensive route (`chain.py:75,148`, `defi.py:76,96,110`, `ledger.py:56,72,86`, `light.py:60,77`, `node.py:85`) with **no lock** (`abuse.py:114-157`). `_prune` iterates `self.buckets.items()` (`:148-152`, `:156`) while another thread inserts/deletes, which is a `RuntimeError: dictionary changed size during iteration` once the table passes `MAX_TRACKED_CLIENTS` (4096) distinct clients; the get-then-set in `take` (`:132-141`) also races, letting one client spend its burst twice. Same family as the 12-03 D-10/L-05 findings. |
+| L-04 | Low | HTLC / state growth | **Open from 12-03; timelock bound added in this pass (§6), reclamation still open.** Closed HTLC records are never removed: `state.htlcs` is in the state trie (`HTLC_LEAF`, `state.py`) and no code deletes a claimed or refunded record — `_apply_htlc_claim`/`_apply_htlc_refund` only flip `record.status` (`tx.py:1653-1667`), and a search for any `del`/`pop` of `state.htlcs` finds none. Every lock is a permanent leaf, snapshot entry and `state_root` input. `_validate_htlc_lock` also had **no upper bound on `timelock_height`** (`tx.py:1168-1180`), unlike the swap deadline (`MAX_SWAP_DEADLINE_BLOCKS`, `tx.py:83`, enforced `:1057-1067`). A cheap self-lock (I-07) with a far-future timelock is the cheapest way to add permanent state. |
+| I-07 | Info | HTLC | **Fixed in this pass (§6).** `_validate_htlc_lock` accepted `beneficiary == sender` (`tx.py:1168-1180`): a self-lock escrows the sender's own funds, pays two fees to close, and unlocks nothing. Harmless on its own, but it is the cheapest amplifier of L-04's permanent-state cost. |
+| L-06 | Low | Node concurrency | `RequestGuard` is shared mutable state (`NodeService.guard`, `service.py:266`; `read_guard`, `:268`) mutated from FastAPI's sync worker threads on every expensive route (`chain.py:75,148`, `defi.py:76,96,110`, `ledger.py:56,72,86`, `light.py:60,77`, `node.py:85`) with **no lock** (`abuse.py:114-157`). `_prune` iterates `self.buckets.items()` (`:148-152`, `:156`) while another thread inserts/deletes, which is a `RuntimeError: dictionary changed size during iteration` once the table passes `MAX_TRACKED_CLIENTS` (4096) distinct clients; the get-then-set in `take` (`:132-141`) also races, letting one client spend its burst twice. Same family as the 12-03 D-10/L-05 findings. **Fixed in this pass (§6).** |
 
 Severity uses the scale the previous audits use (Critical > High > Low > Info).
 No Critical or High findings are outstanding on this tree.
@@ -53,10 +55,10 @@ trusting the changelog.
 | C-01 (12-03, Critical) fee not checked by 7 validators | **Fixed** | Every validator in `chain/tx.py` now proves the fee: `_validate_unregister`, `_validate_availability`, `_validate_reveal`, `_validate_remove_liquidity` call `_require_balance`/`_require_trade_funds`; the timeout/finality bonds do the same in `chain/{timeout,finality}.py`. The HTLC close uses `_require_htlc_close_fee` (`tx.py:1147-1165`), which proves `available + record.amount >= fee`. `apply_transaction` still debits the fee, but never a balance it was not shown to be able to pay. |
 | H-02 (12-03, High) a free take freezes an order forever | **Fixed** | A `Take` carries `eth_timelock`; `_prune` drops a take whose `eth_timelock <= now` (`bridge/orders.py:451-459`), `retire_swaps` drops it the moment its hash lock closes on chain (`:461-489`), and `submit_take` bounds `sccp_timelock_height` by the ETH timelock (`service.py:850-860`). The take budget can no longer be pinned forever. |
 | L-03 (12-03, Low) `add_liquidity` has no `min_shares` | **Fixed** | `min_shares` is read and enforced: `shares < minimum_shares` fails the transaction (`tx.py:1016-1021`). `dex.added_shares` still credits `min(by_a, by_b)` (`dex.py:99-121`), but the depositor now has a bound on it. |
-| L-04 (12-03, Low) immortal HTLC records + unbounded timelock | **Open** | See Section 3.1. No deletion path in `tx.py`/`state.py`; no `MAX` on `_validate_htlc_lock`'s `timelock_height`. |
-| L-05 (12-03, Low) order routes race the book without the write lock | **Fixed** | `OrderBook` now has its own `_lock: RLock` (`bridge/orders.py:429`) taken by `add`/`get`/`list`/`take`/`withdraw`/`retire_swaps`/`_prune` (`:431-534`). The check-then-insert in `take` and the iteration in `_prune` are serialized, so the `RuntimeError` and the double-take race are gone. (The same lock discipline was *not* applied to `RequestGuard` — that is L-06.) |
+| L-04 (12-03, Low) immortal HTLC records + unbounded timelock | **Partially fixed** | Timelock half fixed in §6: `_validate_htlc_lock` rejects `timelock > height + MAX_HTLC_ESCROW_SECONDS // params.target_block_seconds` (`tx.py:1191-1197`). Reclamation deliberately deferred — deleting during replay would rewrite historical `state_root`s without an activation height. |
+| L-05 (12-03, Low) order routes race the book without the write lock | **Fixed** | `OrderBook` now has its own `_lock: RLock` (`bridge/orders.py:429`) taken by `add`/`get`/`list`/`take`/`withdraw`/`retire_swaps`/`_prune` (`:431-534`). The check-then-insert in `take` and the iteration in `_prune` are serialized, so the `RuntimeError` and the double-take race are gone. (The same lock discipline is now also on `RequestGuard` — see L-06/§6.) |
 | I-06 (12-03, Info) route docstrings overpromise a balance check | **Fixed** | `POST /v1/orders` now says explicitly "nothing here can check a balance" (`node/api/defi.py:66-77`); `POST /v1/orders/{id}/takes` describes the real ETH-lock verification and states a node without an RPC relays unverified (`:79-97`). |
-| I-07 (12-03, Info) HTLC self-lock accepted | **Open** | See Section 3.2. |
+| I-07 (12-03, Info) HTLC self-lock accepted | **Fixed** | `_validate_htlc_lock` rejects `beneficiary == sender` (`tx.py:1198-1200`); `test_bridge.py` covers it. |
 
 No prior finding regressed.
 
@@ -66,7 +68,7 @@ No prior finding regressed.
 
 ### 3.1 L-04 (Low) — HTLC records are immortal and their timelock is unbounded
 
-Two halves, both unchanged from 12-03.
+Two halves, both flagged by 12-03; the timelock half is fixed in Section 6, reclamation is deferred there with its rationale.
 
 **Records are never removed.** `_apply_htlc_lock` inserts into `state.htlcs`
 (`tx.py:1635-1651`); `_apply_htlc_claim` and `_apply_htlc_refund` set
@@ -100,6 +102,10 @@ cap exists for exactly this reason).
   pure function of `record` and `height` (e.g. `height >= close_height + K`).
   A serialised "closed at" height on the record is what makes the delete
   height deterministic.
+
+*(Implemented in Section 6: the bound is `MAX_HTLC_ESCROW_SECONDS` divided by the
+network's block cadence; the reclamation half is deferred there with its
+consensus rationale.)*
 
 ### 3.2 I-07 (Info) — a hash lock may name its own sender as beneficiary
 
@@ -250,28 +256,62 @@ $ mypy src
 Success: no issues found
 
 $ .venv/bin/pytest -q
-1870 passed, 12 deselected, 2 warnings in 62.80s
+1876 passed, 12 deselected, 2 warnings in 57.84s
 ```
 
 No lint, format or type debt to report on this tree. The full suite is green.
 
 ---
 
-## 6. Recommendations, in priority order
+## 6. Remediation applied (2026-12-06)
 
-1. **L-04 — bound the HTLC timelock and reclaim closed records.** Add
-   `MAX_HTLC_TIMELOCK_BLOCKS` to `_validate_htlc_lock` mirroring the swap
-   deadline (`tx.py:1172-1176`), and add a deterministic close-burial delete in
-   the block-connect path so a `CLAIMED`/`REFUNDED` record leaves the trie after
-   a fixed depth. The timelock bound alone stops the far-future case; the delete
-   stops the accumulation that a busy bridge produces honestly.
-2. **I-07 — reject `beneficiary == sender`** in `_validate_htlc_lock`
-   (`tx.py:1177`). One line; removes the cheapest amplifier of L-04.
-3. **L-06 — give `RequestGuard` a lock** taken inside `take`
-   (`abuse.py:124-142`). It is the same fix the 12-03 audit applied to
-   `OrderBook` (L-05); the critical section is a few dict operations.
+All three tail findings were addressed in source on this branch. The full gate is
+green afterwards: `ruff check src tests`, `ruff format --check src tests`, `mypy`,
+and `pytest` (**1876 passed, 12 deselected** — the six new cases below are the only
+additions).
 
-None of these is urgent enough to gate a release on its own; together they close
-the remaining low tail and the state-growth primitive that the last two audits
-have both flagged.
+### 6.1 L-04, timelock half — bounded and cadence-relative
+
+`_validate_htlc_lock` now rejects a lock whose `timelock_height` is further ahead
+than `MAX_HTLC_ESCROW_SECONDS` (seven days, `tx.py:93`) of blocks, computed as
+`MAX_HTLC_ESCROW_SECONDS // params.target_block_seconds` and clamped to at least
+one block (`tx.py:1191-1197`). The bound is expressed in wall-clock seconds rather
+than a fixed block count, so it is identical on every network — about 20,160
+blocks on the 30-second testnet and under 1,100 on the 600-second mainnet — and it
+can never reject a legitimate bridge take, because the SCCP leg is itself derived
+from the same seven-day ceiling (`bridge/orders.py:MAX_ETH_TIMELOCK`). This closes
+the "far-future lock nothing can close" amplification. Covered by
+`test_lock_rejects_a_timelock_past_the_escrow_horizon`, which also pins the
+boundary (the last block of the horizon is still accepted).
+
+### 6.2 I-07 — self-lock rejected
+
+`_validate_htlc_lock` now fails `TxFailure.TYPE` when `beneficiary == sender`
+(`tx.py:1198-1200`), closing the cheapest amplifier of L-04. Covered by
+`test_lock_refuses_to_name_its_own_sender_as_beneficiary`.
+
+### 6.3 L-06 — `RequestGuard` serialised
+
+`RequestGuard` carries a non-comparing `threading.Lock` (`abuse.py:124`) taken for
+the whole read-modify-write in `take` (`abuse.py:135-146`), so `_prune` can no
+longer iterate the bucket table while another thread mutates it, and two callers
+can no longer double-spend a burst. The critical section is a handful of dict
+operations, negligible beside the signature check or block replay the token gates.
+Covered by the new `tests/unit/test_abuse.py`: a 40-thread contention test asserts
+a shared bucket hands out exactly `burst` tokens, and a 60-client test asserts
+concurrent pruning neither raises nor leaves the table above `max_clients`.
+
+### 6.4 Deferred — reclaiming closed HTLC records
+
+The accumulation half of L-04 is intentionally **not** implemented here. Deleting
+a `CLAIMED`/`REFUNDED` record from the block-connect path is a consensus change:
+it alters `state_root`, so applying it to historical blocks would invalidate every
+block and snapshot already produced with those records still present. The correct
+shape is what `balance_invariant_height` already models — a new activation height
+from which the sweep applies — plus a serialised `closed_at_height` basis (the
+field already exists on `HtlcRecord`) and a review of the `htlc` view and
+light-client state proofs, which would start proving absence for reclaimed ids.
+That is a scoped protocol change, not a bug-fix, and should be scheduled on its
+own. Until then, the timelock bound caps how far a record can be made
+un-closeable.
 

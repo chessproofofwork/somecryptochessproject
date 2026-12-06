@@ -16,6 +16,7 @@ from sccp.bridge.config import (
 )
 from sccp.chain.state import HtlcRecord, HtlcStatus, State, TokenRecord
 from sccp.chain.tx import (
+    MAX_HTLC_ESCROW_SECONDS,
     TxFailure,
     apply_transaction,
     htlc_id,
@@ -245,6 +246,32 @@ def test_lock_rejects_a_stale_timelock_and_an_unfunded_amount(
         _reason(state, _lock(alice.keypair, bob.address, amount=10_000 * COINS), height=10)
         is TxFailure.BALANCE
     )
+
+
+def test_lock_rejects_a_timelock_past_the_escrow_horizon(
+    protocol_accounts: Mapping[str, Any],
+) -> None:
+    """A lock may not reach further ahead than the protocol's seven-day horizon (L-04)."""
+    bob = protocol_accounts["bob"]
+    alice = protocol_accounts["alice"]
+    horizon = 10 + MAX_HTLC_ESCROW_SECONDS // DEVNET.target_block_seconds
+
+    accepted = _state(protocol_accounts)
+    _apply(accepted, _lock(alice.keypair, bob.address, timelock=horizon), height=10)
+
+    state = _state(protocol_accounts)
+    far = _lock(alice.keypair, bob.address, timelock=horizon + 1)
+    assert _reason(state, far, height=10) is TxFailure.WINDOW
+
+
+def test_lock_refuses_to_name_its_own_sender_as_beneficiary(
+    protocol_accounts: Mapping[str, Any],
+) -> None:
+    """A hash lock whose beneficiary is its own sender escrows nothing useful (I-07)."""
+    state = _state(protocol_accounts)
+    alice = protocol_accounts["alice"]
+    self_lock = _lock(alice.keypair, alice.address)
+    assert _reason(state, self_lock, height=10) is TxFailure.TYPE
 
 
 def test_htlcs_are_committed_and_survive_a_snapshot(

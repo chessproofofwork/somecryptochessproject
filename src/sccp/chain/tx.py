@@ -90,6 +90,20 @@ order cannot sit in a mempool indefinitely and be replayed at a price its signer
 never saw.
 """
 
+MAX_HTLC_ESCROW_SECONDS: int = 7 * 24 * 60 * 60
+"""How long, in wall-clock seconds, an HTLC ``timelock_height`` may reach ahead.
+
+An HTLC is an escrow with an expiry, and the protocol only needs it long enough
+for an atomic swap: the bridge caps its ETH leg at seven days, and the SCCP leg
+is derived from that at the network's block cadence, so seven days of blocks is
+the longest lock any honest participant asks for. Dividing by
+``params.target_block_seconds`` keeps the bound identical on every network --
+about 20,160 blocks on the 30-second testnet and under 1,100 on the 600-second
+mainnet -- while refusing a lock set years in the future that nothing could ever
+close. Keep this at least as large as ``sccp.bridge.orders.MAX_ETH_TIMELOCK`` so
+the bridge can never build a lock the chain rejects.
+"""
+
 TOKEN_NAME_PATTERN = re.compile(r"[a-z0-9][a-z0-9_-]{0,31}\Z")
 """Variant and ruleset names are lowercase slugs; they appear in URLs and CLIs."""
 
@@ -1174,7 +1188,16 @@ def _validate_htlc_lock(params: NetworkParams, state: State, tx: Transaction, he
             TxFailure.WINDOW,
             f"an htlc timelock of {timelock} is not after the current height {height}",
         )
-    _field_address(tx.payload, "beneficiary", params)
+    max_ahead = max(1, MAX_HTLC_ESCROW_SECONDS // params.target_block_seconds)
+    if timelock > height + max_ahead:
+        _fail(
+            TxFailure.WINDOW,
+            f"an htlc timelock of {timelock} is more than {MAX_HTLC_ESCROW_SECONDS} "
+            f"seconds of blocks past height {height} (the latest is {height + max_ahead})",
+        )
+    beneficiary = _field_address(tx.payload, "beneficiary", params)
+    if beneficiary == tx.sender:
+        _fail(TxFailure.TYPE, "an htlc cannot name its own sender as its beneficiary")
     amount = _field_int(tx.payload, "amount", minimum=1)
     asset = _field_trade_asset(tx.payload, "asset", state)
     _require_trade_funds(state, tx.sender, asset, amount, tx.fee, "the htlc lock")
@@ -1868,6 +1891,7 @@ def transaction_fee_total(transactions: tuple[Transaction, ...] | list[Transacti
 __all__ = [
     "ALLOWED",
     "APPLIERS",
+    "MAX_HTLC_ESCROW_SECONDS",
     "MAX_SAFE_TEXT",
     "MAX_SWAP_DEADLINE_BLOCKS",
     "VALIDATORS",
