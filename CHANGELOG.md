@@ -5,6 +5,47 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
+## [0.64.1] - 2026-12-06
+
+The proof the pool could not carry. A `time_forfeit` proof that names a timeout
+claim is also that claim's finalisation, and a claim finalises only in a block
+*after* its dispute deadline -- a window that opens when the claim is opened and
+has nothing to do with the proof's epoch. The pool checked the epoch window and
+nothing else, so it kept offering a proof that every block refused. A refused
+*transaction* is dropped from the body and retried (H-02); a refused proof has
+no fee and no txid to drop, so every builder raised on every poll and the testnet
+stopped at height 174.
+
+### Fixed
+
+- **A `time_forfeit` proof waits for its claim's dispute window before the pool
+  offers it.** `chain/mempool.py` gains `_waiting_for_its_claim`, and
+  `select_proofs` skips a proof whose claim is still open with
+  `height <= deadline_height`. The predicate reads the pool's projection, so a
+  claim opened by a pending transaction is seen as well. Admission is unchanged
+  -- the proof is valid, only early -- and the proof is *deferred, not dropped*:
+  it stays in the pool across re-basing and the first block past the deadline may
+  settle it.
+- **The regression test rebuilds the stall at the pool.**
+  `tests/unit/test_chain_timeout.py::test_a_time_forfeit_proof_waits_for_its_claims_dispute_window`
+  opens a real claim, builds the `time_forfeit` proof that claim finalises,
+  asserts `finalise_claim` refuses it at `deadline_height`, and asserts the pool
+  offers it only from `deadline_height + 1`;
+  `test_a_proof_waiting_for_its_claim_stays_in_the_pool` pins the deferral across
+  `Mempool.reset`.
+
+### Notes
+
+- **No consensus change.** The rule was always in 10.4 and in
+  `block.py: _apply_proof`; what changed is that the pool now models it, so
+  `rules_hash`, genesis hashes and every historical block are unchanged and a
+  0.64.0 node and a 0.64.1 node agree on every block either can produce.
+- **A deferred proof cannot hold the pool forever.** The entry leaves when the
+  epoch's claim window closes (`reset` drops it with the other stale proofs) or
+  when a block past the deadline settles it.
+- **The specification.** `PROTOCOL.md` 10 says what the pool does with such a
+  proof, and why it defers one instead of hiding it.
+
 ## [0.64.0] - 2026-12-05
 
 The pool's arithmetic, its ranking and the order of two calls. The four code

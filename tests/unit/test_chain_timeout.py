@@ -8,7 +8,8 @@ from typing import Any
 import pytest
 
 from sccp.chain import timeout
-from sccp.chain.state import State, WitnessRecord
+from sccp.chain.mempool import Mempool
+from sccp.chain.state import State, WitnessRecord, epoch_end_height
 from sccp.chain.tx import apply_transaction, sign_transaction, txid, validate_transaction
 from sccp.config import DEVNET, NetworkParams
 from sccp.errors import TimeoutClaimError
@@ -368,6 +369,77 @@ def test_finalising_releases_the_bond_after_the_window(open_claim: tuple[State, 
     again = timeout.finalise_claim(state, claim_id, record.deadline_height + 2)
     assert again.finalised_height == record.deadline_height + 1
     assert state.account(record.claimant).balance == before + record.bond
+
+
+def test_a_time_forfeit_proof_waits_for_its_claims_dispute_window(
+    open_claim: tuple[State, Any, str],
+) -> None:
+    """The pool offers a proof only when a block could also finalise its claim.
+
+    A ``time_forfeit`` proof that names a claim *is* that claim's finalisation:
+    the block applies the proof, runs :func:`sccp.chain.timeout.finalise_claim`
+    and refuses the whole body while the claim is still inside its dispute
+    window. That window opens when the claim is made and has nothing to do with
+    the proof's own epoch, so a pool that checks only the epoch keeps offering a
+    proof no block can carry -- and a proof has no fee and no txid, so a builder
+    cannot drop it the way it drops a refused transaction (audit H-02). Every
+    miner then failed on every poll and the chain stopped: the 2026-12-06
+    testnet halt at height 174.
+    """
+    state, match, claim_id = open_claim
+    record = state.timeout_claims[claim_id]
+    proof = match.proof.model_copy(
+        update={
+            "termination": "time_forfeit",
+            "timeout_claim_id": claim_id,
+            "clock_evidence": record.clock_evidence,
+        }
+    )
+    assert proof.winner == record.claimant
+    # The proof is inside its epoch window either side of the claim's deadline,
+    # so only the claim's own window can hold it back.
+    ended = epoch_end_height(proof.epoch, state.params)
+    assert ended < record.deadline_height
+    assert record.deadline_height + 1 <= ended + state.params.claim_window
+    pool = Mempool(params=state.params, tip_state=state, proofs={proof.proof_id: proof})
+
+    with pytest.raises(TimeoutClaimError, match="can only finalise after height"):
+        timeout.finalise_claim(state.copy(), claim_id, record.deadline_height)
+    assert pool.select_proofs(proof.winner, 1, height=record.deadline_height) == []
+    assert pool.select_proofs(proof.winner, 1, height=record.deadline_height + 1) == [proof]
+
+
+def test_a_proof_waiting_for_its_claim_stays_in_the_pool(
+    open_claim: tuple[State, Any, str],
+) -> None:
+    """Waiting is not dropping: the proof the pool declined to offer is kept."""
+    state, match, claim_id = open_claim
+    record = state.timeout_claims[claim_id]
+    proof = match.proof.model_copy(
+        update={
+            "termination": "time_forfeit",
+            "timeout_claim_id": claim_id,
+            "clock_evidence": record.clock_evidence,
+        }
+    )
+    pool = Mempool(params=state.params, tip_state=state, proofs={proof.proof_id: proof})
+
+    pool.reset(state)
+    assert pool.has_proof(proof.proof_id)
+    assert pool.select_proofs(proof.winner, 1, height=record.deadline_height + 1) == [proof]
+
+
+def test_a_forfeit_proof_with_no_claim_to_finalise_is_not_offered(
+    open_claim: tuple[State, Any, str],
+) -> None:
+    """No block can finalise a claim the state does not hold, so none is offered."""
+    state, match, _claim_id = open_claim
+    proof = match.proof.model_copy(
+        update={"termination": "time_forfeit", "timeout_claim_id": "00" * 32}
+    )
+    pool = Mempool(params=state.params, tip_state=state, proofs={proof.proof_id: proof})
+    ended = epoch_end_height(proof.epoch, state.params)
+    assert pool.select_proofs(proof.winner, 1, height=ended + 1) == []
 
 
 def test_finalising_an_unknown_claim_fails(signed_match: Any, timeout_state: State) -> None:
