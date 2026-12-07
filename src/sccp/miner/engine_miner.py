@@ -21,6 +21,7 @@ Safety rules the code enforces, not just documents:
 
 from __future__ import annotations
 
+import logging
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -84,6 +85,9 @@ from sccp.protocol.transcript import (
 )
 from sccp.serialization import Domain
 from sccp.wallet.service import WalletService
+
+logger = logging.getLogger(__name__)
+"""The miner's log: a refusal is the answer to "why is this seat not playing"."""
 
 RETRY_ATTEMPTS = 3
 """How often a relay or node call is retried on a transport error."""
@@ -848,8 +852,17 @@ class EngineMiner:
         return None
 
     def _refuse(self, reason: str) -> None:
+        """Record why the miner declined to act, logging the first of each reason.
+
+        The miner polls once a second, so a reason that keeps repeating would
+        fill the log; the first of each distinct reason is still the answer to
+        "why is this seat not playing". That line is what this loop was missing:
+        a refused availability submission froze the testnet while every miner
+        looked healthy, because a refusal was recorded and never surfaced.
+        """
         if reason not in self.refusals:
             self.refusals.append(reason)
+            logger.warning("miner refused: %s", reason)
 
     def _attest_finality(self) -> None:
         """Sign and submit the node's pending epoch-boundary checkpoint.

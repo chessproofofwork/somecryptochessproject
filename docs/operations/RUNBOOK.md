@@ -72,6 +72,22 @@ not running (or its keys cannot pay the fee) the old failure returns: `/v1/statu
 reports `witnesses: 0`, and the relay opens no rounds until the seats are renewed
 by hand (`sccp miner renew`, `sccp witness register`).
 
+A lease is only half a seat. A miner can be *registered* and still unplayable:
+`update_registration` moves the lease but never touches the bond, so a slash --
+or a renewal that topped up less than the whole floor -- leaves `bonded` below
+`min_bond`, and the chain refuses that seat's `commit_availability` with
+`bonded < min_bond`. The roster comes up empty and every round settles a draw
+even though `/v1/status` shows the seat as registered. The keeper closes this
+too: it reads each miner's `bonded` and, when it is short of `min_bond`, sends
+the same `update_registration` with a `bond` top-up (`balance -= top_up;
+bonded += top_up` on chain). When only the bond is short it drops `extend_epochs`
+so a healthy lease is not re-armed -- and re-fee'd -- every round until the bond
+catches up. Confirm a topped-up seat with
+`curl -s http://127.0.0.1:8645/v1/accounts/ADDRESS | jq '.bonded'`: it must be
+`>= 1000000000`. The miner also logs `miner refused: ...` once per distinct
+reason, and its preflight refuses an under-bonded seat with the shortfall before
+it ever submits availability, so a silent 400 is now a reasoned log line.
+
 `deploy/check_testnet_stack.py` automates the first two checks. The deploy
 workflow runs it inside the node container, then runs it a second time inside the
 `traffic` container with `--fleet-only`, which waits for
