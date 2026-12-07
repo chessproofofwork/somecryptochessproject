@@ -40,11 +40,10 @@ from sccp.bridge.orders import (
     take_id,
     verify_take,
 )
-from sccp.chain.block import block_hash, body_merkle_path, body_root, checkpoint_hash
+from sccp.chain.block import block_hash, body_merkle_path, body_root
 from sccp.chain.chain import Chain, StoredBlock
 from sccp.chain.finality import (
     FinalityCheckpoint,
-    checkpoint_height_for_tip,
     eligible_weights,
     verify_attestations,
 )
@@ -83,6 +82,7 @@ from sccp.light.proofs import (
 from sccp.node.abuse import MAX_REQUEST_BYTES, RequestGuard, default_read_guard
 from sccp.node.drand import DrandFeed
 from sccp.node.faucet import Faucet
+from sccp.node.finality import CheckpointWalker
 from sccp.node.models import (
     AccountView,
     BlockBodyList,
@@ -309,6 +309,13 @@ class NodeService:
     """Cached derived ratings, keyed by the tip hash they were replayed at."""
     _minted_subsidy_cache: tuple[str, int] | None = field(default=None, repr=False, compare=False)
     """Cached fee-excluded native issuance, keyed by the tip hash it was summed at."""
+    checkpoints: CheckpointWalker = field(init=False, repr=False, compare=False)
+    """The walk behind :meth:`latest_finality_checkpoint`, and its memo.
+
+    It is the one read here that replays the chain rather than projecting it, so
+    the walk and the caches that keep it off the hot path live in
+    :class:`sccp.node.finality.CheckpointWalker` instead of in this class.
+    """
     _finality_attestations: dict[tuple[int, str], dict[str, FinalityAttestation]] = field(
         default_factory=dict, repr=False, compare=False
     )
@@ -329,6 +336,7 @@ class NodeService:
             )
         if self.storage is not None:
             self.storage.bind_network(self.params)
+        self.checkpoints = CheckpointWalker(chain=self.chain, params=self.params)
         if self.bridge is None:
             self.bridge = bridge_environment(self.params)
         if self.faucet is None and self.params.network_id in ("testnet", "devnet"):
@@ -519,26 +527,12 @@ class NodeService:
     def latest_finality_checkpoint(self) -> FinalityCheckpoint | None:
         """The newest epoch-boundary checkpoint this node still needs attestations for.
 
-        The checkpoint must be on the adopted branch, be newer than the state's
-        finalised height, and have an eligible bonded roster. A boundary with no
-        roster cannot reach a quorum, so the search walks back one epoch at a
-        time until it finds one.
+        It must be on the adopted branch, be newer than the state's finalised
+        height, and have an eligible bonded roster. Finding it means replaying
+        boundaries, so the walk and the caches that keep its answer -- see
+        :class:`sccp.node.finality.CheckpointWalker` -- are kept out of this class.
         """
-        height = checkpoint_height_for_tip(self.chain.height, self.params)
-        while height is not None and height > self.chain.state.finalized_height:
-            stored = self.chain.block_at_height(height)
-            if stored is not None:
-                checkpoint = FinalityCheckpoint(
-                    height=height,
-                    block_hash=checkpoint_hash(stored.header),
-                    state=self.chain.state_of(stored),
-                )
-                if eligible_weights(checkpoint.state, height):
-                    return checkpoint
-            height -= self.params.epoch_length
-            if height < 0:
-                break
-        return None
+        return self.checkpoints.latest()
 
     def _finality_attestations_for(
         self, checkpoint: FinalityCheckpoint

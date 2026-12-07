@@ -11,6 +11,8 @@ import pytest
 from sccp.chain.mempool import Mempool
 from sccp.config import DEVNET
 from sccp.errors import ChainError
+from sccp.miner.block_builder import BlockBuilder
+from sccp.node.finality import CheckpointWalker
 from sccp.node.miner import NodeMiner
 from sccp.node.service import NodeService
 
@@ -233,3 +235,38 @@ def test_the_miner_does_not_hold_the_write_lock_while_building(
     assert built and built[0] is not None
     assert service.height == 1
     service.close()
+
+
+def test_a_poll_that_builds_nothing_does_not_walk_finality_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The checkpoint is a property of the tip, so a poll that adds nothing is free.
+
+    The miner asks for the finality set every poll, and finding it walks epoch
+    boundaries back to the newest one with a roster, replaying each one's state.
+    Nothing in that answer depends on the poll: only a new block (or a reorg)
+    moves it. On 2026-12-06 the node walked the whole way to genesis on every ask
+    -- 5.4s of CPU a second on a node with no traffic at all -- which starved the
+    event loop until the health check restarted it. A poll that builds nothing
+    must not pay for the walk again.
+    """
+    walks: list[str] = []
+    walk = CheckpointWalker._walk
+
+    def counting_walk(self: CheckpointWalker) -> Any:
+        walks.append(self.chain.tip_hash)
+        return walk(self)
+
+    monkeypatch.setattr(CheckpointWalker, "_walk", counting_walk)
+    # Every candidate declines, which is exactly a poll that adds nothing.
+    monkeypatch.setattr(BlockBuilder, "build", lambda self, **kwargs: None)
+    service = NodeService.open(DEVNET)
+    miner = NodeMiner(service, _address())
+    try:
+        assert miner.mine_once() is None
+        assert len(walks) == 1
+        assert miner.mine_once() is None
+        assert miner.mine_once() is None
+        assert len(walks) == 1, "a poll with no new block walked the boundaries again"
+    finally:
+        service.close()
