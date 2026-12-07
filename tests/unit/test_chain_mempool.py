@@ -216,6 +216,36 @@ def test_selection_orders_senders_by_fee_and_keeps_nonce_order(
     assert pool.select_transactions(height=chain.height + 1, limit=1) == chosen[:1]
 
 
+def test_equal_fee_senders_rotate_with_height(live_chain: Any, protocol_accounts: Any) -> None:
+    chain = live_chain.chain
+    alice = protocol_accounts["alice"]
+    bob = protocol_accounts["bob"]
+    pool = _pool(chain)
+    pool.add_transaction(
+        WalletService(chain.params, chain.state).build_transfer(
+            alice.keypair, bob.address, COINS, fee=1_000
+        )
+    )
+    pool.add_transaction(
+        WalletService(chain.params, pool.projection).build_transfer(
+            bob.keypair, alice.address, COINS, fee=1_000
+        )
+    )
+    # Both senders pay the same fee, so only the tie-break orders them. The
+    # tie-break rotates with the height, so consecutive proofless blocks (which
+    # carry one transaction each) must alternate rather than starve the higher
+    # address forever -- the live-testnet witness-renewal deadlock.
+    first_senders = {
+        pool.select_transactions(height=chain.height + offset, limit=1)[0].sender
+        for offset in range(1, 9)
+    }
+    assert first_senders == {alice.address, bob.address}
+    # Rotation is still a pure function of the pool and the height.
+    assert pool.select_transactions(height=chain.height + 5) == pool.select_transactions(
+        height=chain.height + 5
+    )
+
+
 def test_selection_respects_the_size_cap(devnet_chain: Any, protocol_accounts: Any) -> None:
     chain = devnet_chain
     pool = _pool(chain)
