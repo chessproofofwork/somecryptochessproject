@@ -132,6 +132,24 @@ jobs:
           ssh testnet "cd '$DEPLOY_DIR' && docker compose logs --tail=120 --no-color autoheal relay"
           ssh testnet "cd '$DEPLOY_DIR' && docker compose logs --tail=60 --no-color drip traffic miner-1 miner-2 witness-2 witness-3"
 
+      - name: Incident threads
+        # The access log says what was asked for, never where a thread was when it
+        # stopped answering. The node is one process: if it is spinning while
+        # every route hangs, exactly one thread is at 100% and the rest are
+        # parked on a futex, which is a lock held across a loop rather than a
+        # slow route. Per-thread state and CPU (host namespace, so `ps -L` sees
+        # the container's own threads) is what tells the two apart.
+        continue-on-error: true
+        run: |
+          ssh testnet "id=\$(docker ps -aq --filter name=sccp-testnet-node-1); \
+            pid=\$(docker inspect \$id --format '{{.State.Pid}}'); echo pid=\$pid; \
+            docker exec \$id cat /proc/1/status 2>/dev/null | grep -E 'Threads|VmRSS|State'; \
+            sudo -n ps -L -o tid=,stat=,pcpu=,wchan:24=,comm= -p \$pid --sort=-pcpu 2>/dev/null \
+              | head -25 || echo '(no permission for ps -L)'"
+          ssh testnet "pid=\$(docker inspect \$(docker ps -aq --filter name=sccp-testnet-node-1) --format '{{.State.Pid}}'); \
+            sudo -n cat /proc/\$pid/task/*/comm 2>/dev/null | sort | uniq -c | sort -rn | head -15"
+          ssh testnet "docker top \$(docker ps -q --filter name=sccp-testnet-node-1) 2>&1 | head -8"
+
       - name: Live sample
         continue-on-error: true
         run: |
