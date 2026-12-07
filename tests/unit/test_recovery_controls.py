@@ -12,6 +12,7 @@ Covers the coordinated recovery change in ``docs/design/BOOTSTRAP.md``:
 from __future__ import annotations
 
 import pytest
+from pydantic import ValidationError
 
 from sccp.chain.block import minted_subsidy
 from sccp.chain.chain import Chain
@@ -205,3 +206,105 @@ def test_a_block_routes_a_slice_of_its_fees_to_the_reserve() -> None:
     )
     assert block.coinbase is not None
     assert block.coinbase.payload["amount"] == subsidy + transfer.fee - reserve_share
+
+
+# --- C3: fee burn ------------------------------------------------------------
+
+
+def test_a_block_burns_a_slice_of_its_fees() -> None:
+    """A second fee slice is destroyed: off the miner, out of supply, into ``burned``.
+
+    The burn runs alongside the onboarding reserve, so at 10% + 10% the miner keeps
+    the remaining 80% of the fees plus the subsidy, the reserve is credited its
+    slice, and the burned slice is credited to no account -- it only raises the
+    ``burned`` counter (the reduced balances already commit it through ``state_root``).
+    """
+    params = _recovery_params(onboarding_rebate_bps=1_000, fee_burn_bps=1_000)
+    miner = hybrid_keypair_from_seed(b"\x02" * 32)
+    sender = hybrid_keypair_from_seed(b"\x03" * 32)
+    miner_address = encode_address(miner.public_key_bytes, params)
+    sender_address = encode_address(sender.public_key_bytes, params)
+    allocations = [
+        GenesisAllocation(miner_address, miner.public_key_hex, 1_000 * COINS),
+        GenesisAllocation(sender_address, sender.public_key_hex, 1_000 * COINS),
+    ]
+    genesis_block, genesis_state = build_genesis(params, timestamp=START, allocations=allocations)
+    chain = Chain(params=params, genesis_block=genesis_block, genesis_state=genesis_state)
+
+    recipient = hybrid_keypair_from_seed(b"\x09" * 32)
+    recipient_address = encode_address(recipient.public_key_bytes, params)
+    transfer = WalletService(params, chain.state).build_transfer(sender, recipient_address, 100)
+    pool = Mempool(params=params, tip_state=chain.state, book=chain.book)
+    pool.add_transaction(transfer)
+
+    burned_before = chain.state.burned
+    block = BlockBuilder(params=params, chain=chain, mempool=pool, keypair=miner).build(
+        timestamp=START + params.target_block_seconds
+    )
+    assert block is not None
+    chain.add_block(block)
+
+    reserve_share = transfer.fee * params.onboarding_rebate_bps // 10_000
+    burn_share = transfer.fee * params.fee_burn_bps // 10_000
+    assert reserve_share > 0
+    assert burn_share > 0
+
+    # The reserve still receives its slice; the burned slice is credited to nobody
+    # and is visible only through the burned counter.
+    assert chain.state.account(onboarding_reserve_address(params)).balance == reserve_share
+    assert chain.state.burned == burned_before + burn_share
+
+    subsidy = minted_subsidy(
+        params, block.header.height, proofs=block.proofs, minted=genesis_state.minted
+    )
+    assert block.coinbase is not None
+    assert (
+        block.coinbase.payload["amount"] == subsidy + transfer.fee - reserve_share - burn_share
+    )
+
+
+def test_fee_burn_respects_its_activation_height() -> None:
+    """A burn height in the future leaves the pre-activation coinbase untouched."""
+    params = _recovery_params(
+        onboarding_rebate_bps=0, fee_burn_bps=1_000, fee_burn_height=HEIGHT + 100
+    )
+    miner = hybrid_keypair_from_seed(b"\x02" * 32)
+    sender = hybrid_keypair_from_seed(b"\x03" * 32)
+    miner_address = encode_address(miner.public_key_bytes, params)
+    sender_address = encode_address(sender.public_key_bytes, params)
+    allocations = [
+        GenesisAllocation(miner_address, miner.public_key_hex, 1_000 * COINS),
+        GenesisAllocation(sender_address, sender.public_key_hex, 1_000 * COINS),
+    ]
+    genesis_block, genesis_state = build_genesis(params, timestamp=START, allocations=allocations)
+    chain = Chain(params=params, genesis_block=genesis_block, genesis_state=genesis_state)
+
+    recipient = hybrid_keypair_from_seed(b"\x09" * 32)
+    recipient_address = encode_address(recipient.public_key_bytes, params)
+    transfer = WalletService(params, chain.state).build_transfer(sender, recipient_address, 100)
+    pool = Mempool(params=params, tip_state=chain.state, book=chain.book)
+    pool.add_transaction(transfer)
+
+    burned_before = chain.state.burned
+    block = BlockBuilder(params=params, chain=chain, mempool=pool, keypair=miner).build(
+        timestamp=START + params.target_block_seconds
+    )
+    assert block is not None
+    chain.add_block(block)
+
+    # Below its activation height the burn is inert: full coinbase, no burn recorded.
+    assert chain.state.burned == burned_before
+    subsidy = minted_subsidy(
+        params, block.header.height, proofs=block.proofs, minted=genesis_state.minted
+    )
+    assert block.coinbase is not None
+    assert block.coinbase.payload["amount"] == subsidy + transfer.fee
+
+
+def test_config_rejects_a_fee_split_above_one_hundred_percent() -> None:
+    """The reserve and burn cannot together take more than the whole fee."""
+    document = DEVNET.model_dump()
+    document.update({"onboarding_rebate_bps": 6_000, "fee_burn_bps": 6_000})
+    document["genesis_hash"] = None
+    with pytest.raises(ValidationError, match="exceed 10000"):
+        NetworkParams.model_validate(document)

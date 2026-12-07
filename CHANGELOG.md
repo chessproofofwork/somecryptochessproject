@@ -29,6 +29,14 @@ mints -- the reserve only recycles fees already paid.
   drained; the address is a well-formed blob no one holds a key for, so it is an
   escrow rather than a wallet. `onboarding_rebate_height` pins activation on a
   live chain.
+- **Fee burn.** `fee_burn_bps` of each block's fees is destroyed rather than paid
+  to the miner: the slice is credited to no account, so it leaves circulating
+  supply and is recorded in `State.burned` (the counter slashing already
+  maintains). It runs alongside the onboarding reserve, so testnet and mainnet
+  route 10% of each block's fees to the reserve and 10% to the burn, leaving the
+  miner the remaining 80% plus the subsidy; like the reserve it never mints.
+  `fee_burn_height` pins activation on a live chain, and
+  `onboarding_rebate_bps + fee_burn_bps` may not exceed 10000.
 - **`BlockHeader.proofs_settled`.** The header carries the proofs a block
   settled, validated against `len(block.proofs)`, so a light client replays the
   proof-aware retarget from headers alone.
@@ -42,9 +50,9 @@ mints -- the reserve only recycles fees already paid.
   `reveal` is valid in any epoch before its target rather than exactly `E-1`, so
   a stall cannot void a commitment.
 - Testnet and mainnet enable `availability_grace_epochs=2`,
-  `proof_starvation_retarget=True` and `onboarding_rebate_bps=1000`; devnet
-  leaves them off so existing fixtures stay stable. The rules hash and every
-  network's genesis pin move.
+  `proof_starvation_retarget=True`, `onboarding_rebate_bps=1000` and
+  `fee_burn_bps=1000`; devnet leaves them off so existing fixtures stay stable.
+  The rules hash and every network's genesis pin move.
 
 ### Tests
 

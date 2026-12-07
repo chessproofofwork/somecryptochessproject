@@ -535,6 +535,24 @@ class NetworkParams(BaseModel):
     pins this to its coordinated-upgrade height so its history replays exactly as
     it was validated (the same pattern as ``balance_invariant_height``).
     """
+    fee_burn_bps: int = Field(default=0, ge=0, le=10_000)
+    """Slice of each block's fees destroyed (burned) instead of paid to the miner.
+
+    Like :attr:`onboarding_rebate_bps` this only moves fees the block already
+    collected -- it never mints -- but the slice is credited to no account, so it
+    leaves circulating supply and is recorded in ``State.burned`` for display. It
+    runs alongside the onboarding reserve, so a network can route, say, 10% of the
+    fees to each and leave the miner the remaining 80% plus the subsidy. ``0``
+    disables the mechanism and leaves block accounting byte-identical to a network
+    without it.
+    """
+    fee_burn_height: int | None = Field(default=None, ge=1)
+    """First height at which :attr:`fee_burn_bps` is active.
+
+    ``None`` means every block, which is what a fresh launch gets. A running chain
+    pins this to its coordinated-upgrade height so its history replays exactly as
+    it was validated (the same pattern as ``onboarding_rebate_height``).
+    """
     dex_fee_bps: int = Field(default=30, ge=0, le=1_000)
     """Constant-product swap fee, in basis points, paid to liquidity providers."""
     finality_min_weight: int = Field(default=1, ge=1)
@@ -641,6 +659,17 @@ class NetworkParams(BaseModel):
             return False
         return self.onboarding_rebate_height is None or height >= self.onboarding_rebate_height
 
+    def fee_burn_active(self, height: int) -> bool:
+        """Whether a slice of ``height``'s fees is burned instead of paid to the miner.
+
+        One predicate the coinbase split, the block builder and ``connect_block``
+        all read, so a coordinated upgrade cannot half-apply: a block either burns
+        its slice or it does not, and every node answers the same way.
+        """
+        if self.fee_burn_bps <= 0:
+            return False
+        return self.fee_burn_height is None or height >= self.fee_burn_height
+
     @property
     def rules_hash(self) -> str:
         """Digest of every consensus-relevant field of this parameter set.
@@ -682,6 +711,11 @@ class NetworkParams(BaseModel):
             raise ConfigError("wins_required must satisfy k_min <= k <= k_max")
         if self.min_plies > self.max_plies:
             raise ConfigError("min_plies must not exceed max_plies")
+        if self.onboarding_rebate_bps + self.fee_burn_bps > 10_000:
+            raise ConfigError(
+                "onboarding_rebate_bps + fee_burn_bps must not exceed 10000 "
+                "(the miner must keep at least the rest of its fees)"
+            )
         if self.max_block_bytes <= max(self.max_pgn_bytes, self.max_tx_bytes):
             raise ConfigError("max_block_bytes must exceed the PGN and tx caps")
         if (self.max_supply is None) != (self.halving_interval is None):
@@ -782,6 +816,7 @@ TESTNET: Final = NetworkParams(
     ban_blocks=100,
     min_fee=1_000,
     onboarding_rebate_bps=1_000,
+    fee_burn_bps=1_000,
     lag_grace_ms=250,
     timeout_dispute_window=4,
     witness_time_forfeit_share_bps=1_000,
@@ -807,7 +842,7 @@ TESTNET: Final = NetworkParams(
     max_block_bytes=1_048_576,
     max_pgn_bytes=262_144,
     max_tx_bytes=131_072,
-    genesis_hash="81be9b302777287807ba152d9c3c872070a70507a882a24bbfce3aa210d57b9e",
+    genesis_hash="3f71353d0b84c8ee7b57833230ae31ba298afb6089835ccdba970243138d21fe",
 )
 
 MAINNET: Final = NetworkParams(
@@ -832,6 +867,7 @@ MAINNET: Final = NetworkParams(
     ban_blocks=1_000,
     min_fee=1_000,
     onboarding_rebate_bps=1_000,
+    fee_burn_bps=1_000,
     lag_grace_ms=250,
     timeout_dispute_window=6,
     witness_time_forfeit_share_bps=1_000,
@@ -846,7 +882,7 @@ MAINNET: Final = NetworkParams(
     max_block_bytes=1_048_576,
     max_pgn_bytes=262_144,
     max_tx_bytes=131_072,
-    genesis_hash="e41b42d502ec381d167606fa3a177b7702f9d526f936f81681620f10f04dc627",
+    genesis_hash="aa1581f5d6e9080074dcddf6ca91f35942a076add05cd12821c20cd1466de630",
 )
 
 DEVNET: Final = NetworkParams.model_validate(
@@ -864,6 +900,8 @@ DEVNET: Final = NetworkParams.model_validate(
         "proof_starvation_retarget": False,
         "onboarding_rebate_bps": 0,
         "onboarding_rebate_height": None,
+        "fee_burn_bps": 0,
+        "fee_burn_height": None,
         "wins_required": 1,
         "k_min": 1,
         # Devnet is its own deterministic network; pin the windows so changing
@@ -881,7 +919,7 @@ DEVNET: Final = NetworkParams.model_validate(
         "drand_period_seconds": None,
         "drand_genesis_time": None,
         "genesis_timestamp": 1_700_000_000,
-        "genesis_hash": "d24dcf79973332eb28a2ad8e0aeea728e8c309c5e44c8379a13dfd6ad81a1984",
+        "genesis_hash": "86ee90b1c13ef2141c333055622865de5ec41a4b634e08e2650c0eb55d8519c4",
     }
 )
 """In-process network for tests and CI: mock engines, zero seal difficulty."""

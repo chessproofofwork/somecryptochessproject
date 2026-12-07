@@ -260,6 +260,16 @@ using three consensus controls and one operational playbook. None mints a coin.
   `onboarding_rebate_height` pins the rule to a coordinated-upgrade height on a
   live chain.
 
+- **Fee burn (`fee_burn_bps`).** A second slice of each block's fees is destroyed
+  rather than paid to the miner: it is credited to no account, so it leaves
+  circulating supply and is recorded in `State.burned`, the same counter slashing
+  already maintains (the reduced balances commit it through `state_root`). It runs
+  alongside the onboarding reserve -- testnet and mainnet route 10% of fees to
+  each, leaving the miner the remaining 80% plus the subsidy -- and, like the
+  reserve, it mints nothing. `fee_burn_height` pins the rule to a
+  coordinated-upgrade height on a live chain, and `onboarding_rebate_bps +
+  fee_burn_bps` may not exceed 10000.
+
 The operating procedure -- cold-start dust, the clock keeper, the two-seat proof
 floor -- is [`docs/operations/REBOOTSTRAP.md`](../operations/REBOOTSTRAP.md).
 

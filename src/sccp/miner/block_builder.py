@@ -301,7 +301,12 @@ class BlockBuilder:
             if params.onboarding_rebate_active(height)
             else 0
         )
-        value = subsidy - witness_slice + fees - reserve_share
+        # Mirror ``connect_block``: a slice of the fees is burned (credited to no
+        # account, recorded in ``burned``) rather than paid to the miner.
+        burn_share = (
+            fees * params.fee_burn_bps // 10_000 if params.fee_burn_active(height) else 0
+        )
+        value = subsidy - witness_slice + fees - reserve_share - burn_share
         coinbase = make_coinbase(
             miner,
             value,
@@ -314,6 +319,8 @@ class BlockBuilder:
             work.minted += amount
         if reserve_share:
             work.ensure(onboarding_reserve_address(params)).balance += reserve_share
+        if burn_share:
+            work.burned += burn_share
         for asset, amount in rewards.items():
             work.credit_asset_coinbase(miner, asset, amount, height)
 

@@ -419,14 +419,19 @@ def test_heartbeat_blocks_carry_a_proofless_epoch_across(tmp_path: Path) -> None
             coinbase = block.coinbase
             assert coinbase is not None
             # A heartbeat mints no subsidy; its coinbase is the fee it carried,
-            # less the slice routed to the onboarding reserve.
+            # less the slices routed to the onboarding reserve and burned.
             fee = block.transactions[0].fee
             reserve_share = (
                 fee * params.onboarding_rebate_bps // 10_000
                 if params.onboarding_rebate_active(block.header.height)
                 else 0
             )
-            assert coinbase.payload["amount"] == fee - reserve_share
+            burn_share = (
+                fee * params.fee_burn_bps // 10_000
+                if params.fee_burn_active(block.header.height)
+                else 0
+            )
+            assert coinbase.payload["amount"] == fee - reserve_share - burn_share
 
         assert service.height == 19 + len(blocks)
         # Selection order decides how many epoch-bound transactions slip past

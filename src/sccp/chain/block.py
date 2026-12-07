@@ -1216,7 +1216,14 @@ def connect_block(
         if params.onboarding_rebate_active(header.height)
         else 0
     )
-    expected_value = subsidy - witness_slice + fees - reserve_share
+    # A further slice of the fees may be burned: credited to no account, so it
+    # leaves circulating supply and is recorded in ``burned`` for display. Like
+    # the reserve slice it only moves fees the block already collected -- minting
+    # is unchanged (docs/design/BOOTSTRAP.md).
+    burn_share = (
+        fees * params.fee_burn_bps // 10_000 if params.fee_burn_active(header.height) else 0
+    )
+    expected_value = subsidy - witness_slice + fees - reserve_share - burn_share
     coinbase = block.coinbase
     assert coinbase is not None  # _check_body rejected the alternative
     if coinbase.payload.get("amount") != expected_value:
@@ -1235,6 +1242,8 @@ def connect_block(
 
     if reserve_share:
         work.ensure(onboarding_reserve_address(params)).balance += reserve_share
+    if burn_share:
+        work.burned += burn_share
 
     rewards = minted_variant_rewards(
         params,

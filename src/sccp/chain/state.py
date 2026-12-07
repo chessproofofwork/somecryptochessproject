@@ -938,9 +938,10 @@ class State:
     minted: int = 0
     """Total native subsidy ever created, for the ``max_supply`` clamp."""
     burned: int = 0
-    """Total native ZQWX destroyed by slashes, for display.
+    """Total native ZQWX destroyed by slashes and the ``fee_burn_bps`` fee slice.
 
-    The burn itself is already committed through the reduced balances in
+    Every burn -- a forfeited coinbase on a slash, or the ``fee_burn_bps`` slice of
+    a block's fees -- is already committed through the reduced balances in
     ``state_root``. This counter records what those reductions removed, including
     integer-division dust, and is persisted in snapshots; it is not consensus
     state, so a snapshot written before the counter existed restores it as zero.
