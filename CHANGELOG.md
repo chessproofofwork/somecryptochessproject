@@ -5,6 +5,69 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
+## [0.66.0] - 2026-12-06
+
+The walk the node paid for and never used. `latest_finality_checkpoint` looks back
+from the tip for the newest epoch boundary a bonded roster can attest, and a
+boundary below the resident state window has to be replayed out of the nearest
+snapshot before it can be read. On the hosted testnet -- a boundary every five
+blocks, a snapshot every two hundred -- no boundary has a roster yet, so the walk
+reaches genesis, costs 5.9 seconds of CPU, and returns `None`: the miner asks
+again one second later and pays for it again. The node saturated a core on two
+requests a minute of external traffic, starved its event loop, missed its health
+check, and was restarted into replaying the chain it had just walked. The answer
+is a property of the branch and of nothing else, so it is now remembered.
+
+### Fixed
+
+- **The finality walk runs once per tip, not once per poll.**
+  `src/sccp/node/finality.py` adds `CheckpointWalker`, which keeps its answer
+  keyed by `(tip_hash, finalized_height)`: a new block or a reorg changes the
+  key, nothing else does. `NodeService.latest_finality_checkpoint` delegates to
+  it, and `GET /v1/finality` -- which walks the same boundaries through
+  `finality_view` -- gets the same relief without a route change.
+- **A boundary known to have no roster is never replayed twice.** The walker
+  remembers boundaries it has judged by `(height, block_hash)`; the block hash is
+  what keeps a reorg from inheriting a judgement about the block it replaced.
+  `ROSTERLESS_LIMIT` (4,096) caps the note, which is dropped wholesale and
+  refilled rather than grown into a second index of the ledger: it is a cache, so
+  losing it costs one replay and no correctness.
+- **The cost is measured at the shipped testnet shape** (`epoch_length=5`,
+  `snapshot_interval=200`, `genesis/testnet.json`, 233 blocks): 5.9s of CPU and
+  46 `state_of` replays on the first poll, 0ms and no replays on every repeat
+  poll, one replay for each boundary the tip adds, and 0ms of CPU for a minute of
+  polling at 1 Hz.
+
+### Changed
+
+- **The walk moved out of `NodeService`.** The walk and its two caches are a
+  `CheckpointWalker` in `src/sccp/node/finality.py`, which is the extraction
+  `tests/architecture/test_size_budgets.py` asks for rather than another budget
+  negotiation: `src/sccp/node/service.py` ends six lines shorter than before the
+  fix instead of sixty lines longer, and `NodeService` one method smaller.
+
+### Tests
+
+- `test_a_walk_over_rosterless_boundaries_is_not_repeated_on_every_poll` builds a
+  chain whose boundaries have no roster and asserts the first poll replays
+  `[19, 14, 9, 4]`, the second replays nothing, and five blocks later only `[24]`
+  is replayed -- counting both the `state_of` calls and the entries into the walk.
+- `test_a_new_block_invalidates_the_cached_checkpoint` asserts the cached answer
+  still matches a node that has never walked the chain, after a new block.
+- `test_a_poll_that_builds_nothing_does_not_walk_finality_again` pins the miner's
+  side of it: three polls that build nothing walk once. Each test fails with its
+  cache removed.
+
+### Notes
+
+- **No consensus change.** The checkpoint, the eligibility rule it is judged
+  against and the attestations over it are untouched; only how often the node
+  recomputes them changed. `rules_hash`, the genesis hashes and every historical
+  block are unchanged.
+- **A poll that adds a block still pays one replay.** Judging a boundary that is
+  new to the node is the actual work; the fix removes the repetition, not the
+  reading.
+
 ## [0.65.0] - 2026-12-06
 
 The escrow ledger now forgets. A claimed or refunded hash lock used to be a

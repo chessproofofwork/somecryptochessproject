@@ -14,7 +14,7 @@ from typing import Final
 
 from sccp.errors import ConfigError
 
-__version__: Final = "0.65.0"
+__version__: Final = "0.66.0"
 """Package version (kept in sync with ``pyproject.toml``)."""
 
 PROTOCOL_VERSION: Final = 1
