@@ -14,13 +14,16 @@ different but both fatal to the deployment:
 
 This script keeps both alive from outside the node. It reads the stack's
 keyfiles, asks the node what each address's lease covers, and -- when a lease is
-within ``--lead-epochs`` of running out -- signs and submits the renewal:
+within ``--lead-epochs`` of running out, or a miner's bond has fallen below the
+floor -- signs and submits the renewal:
 
 * a witness gets ``register_witness`` again, which the chain applies as a
   renewal and charges only the fee, because the bond the seat already holds is
   carried rather than locked twice;
 * a miner gets ``update_registration`` with ``extend_epochs``, which moves the
-  lease forward without touching the bond at all.
+  lease forward, and with ``bond`` when the seat has fallen below ``min_bond``,
+  which tops the bond back up to the floor -- a registered but under-bonded seat
+  has its availability refused exactly like a lapsed one.
 
 The testnet's epoch is a few minutes, so a twenty-epoch lease is under an hour:
 without this the stack dies on a schedule, and it did -- on 2026-11-30 the fleet
@@ -145,6 +148,19 @@ def _int_field(account: Mapping[str, object], field: str) -> int:
     return value
 
 
+def miner_bond_shortfall(account: Mapping[str, object], params: NetworkParams) -> int:
+    """How far a miner's bond sits below ``params.min_bond`` (zero when it holds enough).
+
+    A miner can be registered and still under-bonded: ``update_registration``
+    moves the lease without touching the bond, so a slash -- or a renewal capped
+    at a partial top-up -- leaves ``bonded`` short of the floor. The chain refuses
+    such a seat's availability, so it never reaches a roster and the epoch cannot
+    be matched: registered but unplayable. Reading the shortfall here lets the
+    keeper top the bond back up with the same renewal transaction.
+    """
+    return max(0, params.min_bond - _int_field(account, "bonded"))
+
+
 def renewal_payload(
     seat: Seat, account: Mapping[str, object], params: NetworkParams
 ) -> dict[str, object]:
@@ -154,14 +170,20 @@ def renewal_payload(
     the chain carries instead of locking it twice; ``clock_witness_bond`` is the
     floor, so a seat a slash took below it is topped back up to a bond the
     network will count. A miner renewal is ``update_registration``: the lease
-    moves forward and the bond is not touched.
+    moves forward, and a bond below ``min_bond`` is topped back up to the floor,
+    because a registered seat the chain will not let commit availability is no
+    more matchable than a lapsed one.
     """
     if seat.kind == WITNESS:
         carried = account.get("witness_bond")
         if carried is not None and (not isinstance(carried, int) or isinstance(carried, bool)):
             raise KeeperError(f"the account view reported an invalid witness_bond: {carried!r}")
         return {"bond": max(params.clock_witness_bond, carried or 0)}
-    return {"extend_epochs": params.registration_epochs}
+    payload: dict[str, object] = {"extend_epochs": params.registration_epochs}
+    shortfall = miner_bond_shortfall(account, params)
+    if shortfall > 0:
+        payload["bond"] = shortfall
+    return payload
 
 
 def renewal_transaction(
@@ -213,7 +235,9 @@ def renew_seat(
     epoch: int,
     lead_epochs: int,
 ) -> str | None:
-    """Renew ``seat`` if its lease is due; return the txid, else ``None``.
+    """Renew ``seat`` when its lease is due or its miner bond is short; return the txid.
+
+    Returns ``None`` when the seat has nothing to renew.
 
     The nonce is read immediately before signing, so the window in which the
     seat's own process could invalidate it is one request wide. A miner that
@@ -229,14 +253,25 @@ def renew_seat(
         # The operator started the exit on purpose; renewing the seat would undo
         # it. Withdrawing is the rest of that exit and needs no help from here.
         return None
-    if not renewal_due(seat_lease(seat.kind, account), epoch, lead_epochs):
+    lease_due = renewal_due(seat_lease(seat.kind, account), epoch, lead_epochs)
+    # A miner below ``min_bond`` is registered but unplayable: the chain refuses
+    # its availability, so it needs the renewal even when its lease still has
+    # epochs left on it.
+    under_bonded = seat.kind == MINER and miner_bond_shortfall(account, params) > 0
+    if not lease_due and not under_bonded:
         return None
+    payload = renewal_payload(seat, account, params)
+    if seat.kind == MINER and not lease_due:
+        # The lease is healthy and only the bond needs topping up; sending
+        # ``extend_epochs`` too would re-arm it every round until the bond caught
+        # up and spend a fee each time.
+        payload.pop("extend_epochs", None)
     tx = renewal_transaction(
         seat,
         wallet,
         params,
         nonce=_int_field(account, "nonce"),
-        payload=renewal_payload(seat, account, params),
+        payload=payload,
     )
     response = client.post("/v1/tx", json=tx.model_dump(mode="json"))
     if response.status_code >= 300:

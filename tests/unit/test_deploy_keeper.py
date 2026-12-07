@@ -165,16 +165,18 @@ def _account(
     *,
     nonce: int = 0,
     miner_lease: int | None = None,
+    miner_bond: int | None = None,
     witness_until: int | None = None,
     witness_bond: int | None = None,
 ) -> dict[str, object]:
     """One ``GET /v1/accounts`` answer, with the seat fields the keeper reads."""
+    bonded = witness_bond if witness_bond is not None else miner_bond
     return {
         "network": TESTNET.network_id,
         "address": wallet.address,
         "balance": TESTNET.clock_witness_bond * 10,
         "immature": 0,
-        "bonded": witness_bond or 0,
+        "bonded": bonded if bonded is not None else 0,
         "total": TESTNET.clock_witness_bond * 10,
         "nonce": nonce,
         "registered_until_epoch": miner_lease,
@@ -213,7 +215,9 @@ def test_the_keeper_renews_a_due_seat_through_the_node_api(tmp_path: Path) -> No
                 ),
             )
         if path == f"/v1/accounts/{idle_wallet.address}":
-            return httpx.Response(200, json=_account(idle_wallet, miner_lease=200))
+            return httpx.Response(
+                200, json=_account(idle_wallet, miner_lease=200, miner_bond=TESTNET.min_bond)
+            )
         if path == "/v1/tx":
             submitted.append(json.loads(request.content))
             return httpx.Response(200, json={"network": "testnet", "txid": "ab" * 32})
@@ -244,7 +248,9 @@ def test_the_keeper_asks_a_miner_seat_for_an_extension_not_a_registration(
         if path == "/v1/status":
             return httpx.Response(200, json={"height": 95, "mempool": {"transactions": 0}})
         if path == f"/v1/accounts/{wallet.address}":
-            return httpx.Response(200, json=_account(wallet, miner_lease=21))
+            return httpx.Response(
+                200, json=_account(wallet, miner_lease=21, miner_bond=TESTNET.min_bond)
+            )
         if path == "/v1/tx":
             submitted.append(json.loads(request.content))
             return httpx.Response(200, json={"network": "testnet", "txid": "cd" * 32})
@@ -257,6 +263,46 @@ def test_the_keeper_asks_a_miner_seat_for_an_extension_not_a_registration(
     payload = submitted[0]["payload"]
     assert isinstance(payload, dict)
     assert payload["extend_epochs"] == TESTNET.registration_epochs
+    # The bond is healthy, so the extension is the whole transaction.
+    assert "bond" not in payload
+
+
+def test_the_keeper_tops_up_a_miner_bond_that_fell_below_the_floor(
+    tmp_path: Path,
+) -> None:
+    """A registered seat under ``min_bond`` cannot be matched, so it is topped up.
+
+    ``update_registration`` moves the lease but leaves the bond, so a slash (or a
+    renewal capped at a partial top-up) can leave a seat registered and
+    under-bonded: the chain refuses its availability, so it never reaches a
+    roster and the epoch is left unmatched. The keeper restores the bond even
+    while the lease still has epochs on it -- and sends only the top-up, not an
+    extension it does not owe.
+    """
+    seat, wallet = _seat(tmp_path, "miner-1", bytes([8]) * 32)
+    held = TESTNET.min_bond - 300_000
+    submitted: list[dict[str, object]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path == "/v1/status":
+            return httpx.Response(200, json={"height": 100, "mempool": {"transactions": 0}})
+        if path == f"/v1/accounts/{wallet.address}":
+            return httpx.Response(200, json=_account(wallet, miner_lease=200, miner_bond=held))
+        if path == "/v1/tx":
+            submitted.append(json.loads(request.content))
+            return httpx.Response(200, json={"network": "testnet", "txid": "aa" * 32})
+        raise AssertionError(f"unexpected request {request.url}")
+
+    with _client(handler) as client:
+        assert keeper.run(client, (seat,), passphrase=PASSPHRASE, rounds=1, poll_seconds=0) == 1
+
+    assert [tx["type"] for tx in submitted] == ["update_registration"]
+    payload = submitted[0]["payload"]
+    assert isinstance(payload, dict)
+    assert payload["bond"] == TESTNET.min_bond - held
+    # The lease still runs, so the top-up must not also re-arm it.
+    assert "extend_epochs" not in payload
 
 
 def test_the_keeper_reports_a_refused_seat_and_keeps_the_others(

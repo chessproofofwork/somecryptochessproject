@@ -5,6 +5,37 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
+## [0.67.0] - 2026-12-07
+
+The seat that was registered and could not play. A miner's seat is two things -- a
+lease that `update_registration` renews and a bond that `min_bond` floors -- and the
+keeper only ever moved the lease. A bond that a slash carried below the floor (or a
+renewal that topped up less than the whole of it) left the seat *registered* and
+*unplayable*: the chain refused its `commit_availability` with `bonded < min_bond`,
+the epoch roster came up empty, and the relay settled a draw every round while
+`/v1/status` reported the miners alive and the keeper renewed their leases forever.
+Nothing in the log said why, because `_refuse()` recorded the rejection and never
+surfaced it. So the three fixes are: top the bond back up, name the shortfall before
+the chain has to, and never swallow the reason again.
+
+### Fixed
+
+- **The keeper tops a bond that fell below `min_bond` back to the floor.**
+  `deploy/keep_testnet_seats.py` adds `miner_bond_shortfall()`; `renewal_payload()`
+  attaches a `bond` top-up to the miner's `update_registration`, which on chain moves
+  `balance` into `bonded` (`chain/tx.py`). A registered-but-under-bonded seat is
+  renewed even when its lease is healthy, and `extend_epochs` is dropped from a
+  bond-only top-up so a healthy lease is not re-armed -- and re-fee'd -- every round
+  until the bond catches up.
+- **The miner refuses an under-bonded seat with the shortfall, before submitting.**
+  `src/sccp/miner/epoch_pipeline.py` reads the account's `bonded` in the preflight
+  and raises naming both the current bond and `min_bond`, instead of propagating an
+  opaque rejection from the node later.
+- **A refusal is logged the first time its reason appears.**
+  `src/sccp/miner/engine_miner.py` gives the loop a logger and emits
+  `miner refused: <reason>` once per distinct reason, so a frozen seat that looks
+  healthy from the outside leaves a line that says why.
+
 ## [0.66.0] - 2026-12-06
 
 The walk the node paid for and never used. `latest_finality_checkpoint` looks back

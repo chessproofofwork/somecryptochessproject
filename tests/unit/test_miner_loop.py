@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
+
+import pytest
 
 from sccp.chess.engines import ScriptedEngine
 from sccp.chess.openings import book_for
@@ -287,6 +290,30 @@ def test_relay_outage_is_recorded_as_a_refusal(protocol_accounts: Any) -> None:
     tick = miner.run_once()
     assert tick.observed == 0
     assert tick.refusals and "relay unavailable" in tick.refusals[0]
+
+
+def test_a_refusal_is_logged_the_first_time_the_reason_appears(
+    protocol_accounts: Any, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A refusal is logged, not only recorded, so a frozen seat is visible.
+
+    When every availability submission was refused the miner recorded it and kept
+    polling, so the fleet looked healthy while the testnet stopped playing. The
+    first of each distinct refusal is the line an operator needs; repeating it on
+    every poll would bury the one that matters.
+    """
+    alice = protocol_accounts["alice"]
+    relay = _StubRelay(_view(alice.address, "sccpt1peerpeerpeer"), fail="connection refused")
+    miner = _miner(protocol_accounts, relay)
+
+    with caplog.at_level(logging.WARNING, logger="sccp.miner.engine_miner"):
+        miner.run_once()
+        miner.run_once()
+
+    logged = [
+        record.getMessage() for record in caplog.records if record.name == "sccp.miner.engine_miner"
+    ]
+    assert logged.count("miner refused: relay unavailable: connection refused") == 1
 
 
 def test_matches_we_are_not_seated_in_are_ignored(protocol_accounts: Any) -> None:

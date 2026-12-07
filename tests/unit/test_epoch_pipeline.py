@@ -47,6 +47,7 @@ class _StubNode:
     registered_until: int | None = 99
     reject: str | None = None
     balance: int = 10**12
+    bonded: int = TESTNET.min_bond
     network: str = TESTNET.network_id
     mined: bool = False
     submitted: list[Transaction] = field(default_factory=list)
@@ -62,6 +63,7 @@ class _StubNode:
             "network": self.network,
             "address": address,
             "balance": self.balance,
+            "bonded": self.bonded,
             "nonce": self.nonce,
             "registered_until_epoch": self.registered_until,
         }
@@ -273,6 +275,28 @@ def test_a_registration_shorter_than_the_window_is_refused(
     message = str(caught.value)
     assert f"covers epoch {OPEN_EPOCH + 1}" in message
     assert f"not {OPEN_EPOCH + TESTNET.availability_lead}" in message
+
+
+def test_a_registered_but_under_bonded_miner_is_refused(
+    pipeline: EpochPipeline, node: _StubNode
+) -> None:
+    """A seat under ``min_bond`` is registered but unplayable, and says so.
+
+    The chain refuses the availability of a seat whose bond fell below the floor,
+    so the pipeline names the shortfall up front -- that is the line an operator
+    needs when a fleet looks healthy (fresh heartbeat, live lease) yet never
+    reaches a roster and the epoch cannot be matched.
+    """
+    node.bonded = TESTNET.min_bond // 2
+
+    with pytest.raises(EpochPipelineError) as caught:
+        pipeline.step()
+
+    message = str(caught.value)
+    assert f"bond of {TESTNET.min_bond // 2}" in message
+    assert f"minimum {TESTNET.min_bond}" in message
+    assert "update_registration" in message
+    assert node.submitted == []
 
 
 def test_a_node_rejection_is_reported_as_a_pipeline_error(
