@@ -14,6 +14,11 @@ name: diagnose-testnet
 
 on:
   workflow_dispatch:
+    inputs:
+      incident_since:
+        description: "How far back to read (docker --since, e.g. 6h or an ISO timestamp)."
+        required: false
+        default: "6h"
 
 permissions:
   contents: read
@@ -92,6 +97,34 @@ jobs:
         continue-on-error: true
         run: |
           ssh testnet "cd '$DEPLOY_DIR' && docker compose logs --tail=250 --no-color node"
+
+      - name: Incident window
+        # `--tail=250` above covers the last few seconds of a busy node (one
+        # access-log line per request), which is exactly what is missing when the
+        # question is "what happened an hour before it stopped answering". These
+        # read the same logs and the daemon's own event history over
+        # INCIDENT_SINCE, with the access log filtered out so the app's own
+        # lines -- startup, shutdown, the miner's reason for building nothing --
+        # are not drowned by request lines. Set INCIDENT_SINCE to the last known
+        # good timestamp (`gh workflow run diagnose-testnet.yml -f
+        # incident_since=...`) to widen the window; nothing here writes.
+        continue-on-error: true
+        env:
+          SINCE: ${{ inputs.incident_since || '6h' }}
+        run: |
+          ssh testnet "cd '$DEPLOY_DIR' \
+            && docker compose logs --since '$SINCE' --no-color node \
+               | grep -vE '\"(GET|POST|HEAD) /' | tail -200"
+          ssh testnet "cd '$DEPLOY_DIR' \
+            && docker compose logs --since '$SINCE' --no-color node \
+               | grep -E 'Shutting down|Cancel|Waiting for|Error|ERROR|Traceback|miner:' \
+               | tail -120"
+          ssh testnet "id=\$(docker ps -aq --filter name=sccp-testnet-node-1); \
+            docker inspect \$id --format '{{json .State}}'; \
+            docker inspect \$id --format '{{range .State.Health.Log}}{{.Start}} exit={{.ExitCode}}{{println}}{{end}}'"
+          ssh testnet "id=\$(docker ps -aq --filter name=sccp-testnet-node-1); \
+            docker events --since '$SINCE' --until \$(date -u +%FT%TZ) \
+              --filter container=\$id --format '{{.Time}} {{.Status}}' | tail -80"
 
       - name: Autoheal, relay and fleet logs
         continue-on-error: true
