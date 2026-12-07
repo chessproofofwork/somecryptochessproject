@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -15,14 +16,23 @@ from sccp.chain.finality import (
     threshold_reached,
     verify_attestations,
 )
+from sccp.chain.genesis import faucet_keypair
 from sccp.chain.mempool import Mempool
 from sccp.chain.state import epoch_end_height, epoch_of
 from sccp.chain.tx import apply_transaction, sign_transaction, validate_transaction
+from sccp.chess.openings import OpeningBook
+from sccp.config import NetworkParams
+from sccp.crypto.address import encode_address
+from sccp.crypto.pq import hybrid_keypair_from_seed
 from sccp.errors import FinalityError
 from sccp.miner.block_builder import BlockBuilder
+from sccp.node.finality import CheckpointWalker
 from sccp.node.service import NodeService
 from sccp.protocol.models import FinalitySet, Transaction, TxType
 from sccp.wallet.service import WalletService
+from support import load_test_genesis
+
+GENESIS_DIR = Path(__file__).resolve().parents[2] / "genesis"
 
 COINS = 100_000_000
 
@@ -436,3 +446,120 @@ def test_finality_state_survives_a_snapshot_round_trip(
 def test_one_third_is_not_a_quorum_and_two_thirds_is() -> None:
     assert threshold_reached(1, 3) is False
     assert threshold_reached(2, 3) is True
+
+
+def test_a_walk_over_rosterless_boundaries_is_not_repeated_on_every_poll(
+    protocol_params: NetworkParams,
+    protocol_book: OpeningBook,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The walk replays each old boundary, so it must not run once per poll.
+
+    When no boundary has an eligible roster, ``latest_finality_checkpoint``
+    walks every one of them back to genesis, and a boundary below the resident
+    state window is replayed from the nearest snapshot: 46 replays and 5.4
+    seconds of CPU at height 233 on the testnet, whose epochs are 5 blocks and
+    whose first snapshot after genesis is at 200. The miner asks once a second,
+    so the node spent more CPU than a core had, with no traffic at all -- the
+    event loop starved, the health check timed out and the supervisor restarted
+    a node that was only ever walking the same boundaries again.
+
+    The answer is a property of the branch, so it is kept until the tip moves,
+    and a boundary already judged to have no roster is not replayed at all. Both
+    are asserted here by counting the replays themselves.
+    """
+    params = NetworkParams.model_validate({**protocol_params.model_dump(), "epoch_length": 5})
+    genesis_block, genesis_state = load_test_genesis(GENESIS_DIR / "devnet.json", params)
+    chain = Chain(
+        params=params,
+        genesis_block=genesis_block,
+        genesis_state=genesis_state,
+        book=protocol_book,
+    )
+    faucet = faucet_keypair("devnet")
+    miner = hybrid_keypair_from_seed(bytes([0x2A]) * 32)
+    miner_address = encode_address(miner.public_key_bytes, params)
+    clock = chain.state.timestamps[-1]
+    for _ in range(19):
+        # The bootstrap window: these blocks owe no proof, and none of them
+        # registers a witness, so no boundary has a roster to attest it.
+        clock += params.target_block_seconds
+        _mine(chain, miner, timestamp=clock)
+    assert chain.state.finalized_height == 0
+
+    replayed: list[int] = []
+    walk_one_boundary = Chain.state_of
+    walked: list[str] = []
+    walk = CheckpointWalker._walk
+
+    def counting(self: Chain, stored: Any, *args: Any, **kwargs: Any) -> Any:
+        replayed.append(stored.height)
+        return walk_one_boundary(self, stored, *args, **kwargs)
+
+    def counting_walk(self: CheckpointWalker) -> Any:
+        walked.append(self.chain.tip_hash)
+        return walk(self)
+
+    monkeypatch.setattr(Chain, "state_of", counting)
+    monkeypatch.setattr(CheckpointWalker, "_walk", counting_walk)
+    service = NodeService(
+        params=params,
+        chain=chain,
+        mempool=Mempool(params=params, tip_state=chain.state, book=chain.book),
+    )
+
+    assert service.latest_finality_checkpoint() is None
+    assert replayed == [19, 14, 9, 4], "the walk did not judge every boundary back to genesis"
+    assert len(walked) == 1
+
+    replayed.clear()
+    assert service.latest_finality_checkpoint() is None
+    assert replayed == [], "the second poll replayed the boundaries the first one judged"
+    assert len(walked) == 1, "the second poll walked a branch the first one had already walked"
+
+    for _ in range(5):
+        # Heartbeat blocks past the bootstrap window carry one transaction each.
+        clock += params.target_block_seconds
+        _mine(chain, miner, timestamp=clock, transaction=_transfer(chain, faucet, miner_address))
+    assert chain.height == 24
+
+    replayed.clear()
+    assert service.latest_finality_checkpoint() is None
+    assert replayed == [24], "only the boundary this node had not judged is replayed"
+    assert len(walked) == 2, "a new block must be walked exactly once"
+
+
+def test_a_new_block_invalidates_the_cached_checkpoint(
+    live_chain: Any, protocol_accounts: Any
+) -> None:
+    """A cache for the tip must not survive the tip.
+
+    ``latest_finality_checkpoint`` memoises its walk on the branch, so the block
+    that arrives while the answer is cached has to make the node look again: a
+    node attesting a checkpoint from the branch it used to be on is signing a
+    block that is no longer the tip's. The reference is a node on the same chain
+    that has never walked it.
+    """
+    chain = live_chain.chain
+    service = NodeService(
+        params=chain.params,
+        chain=chain,
+        mempool=Mempool(params=chain.params, tip_state=chain.state, book=chain.book),
+    )
+    first = service.latest_finality_checkpoint()
+    assert first is not None and first.height == 3
+    assert service.latest_finality_checkpoint() == first
+
+    _mine(
+        chain,
+        live_chain.accounts["carol"].keypair,
+        transaction=_transfer(
+            chain, live_chain.accounts["alice"].keypair, live_chain.accounts["bob"].address
+        ),
+    )
+    unwalked = NodeService(
+        params=chain.params,
+        chain=chain,
+        mempool=Mempool(params=chain.params, tip_state=chain.state, book=chain.book),
+    )
+    assert service.latest_finality_checkpoint() == unwalked.latest_finality_checkpoint()
