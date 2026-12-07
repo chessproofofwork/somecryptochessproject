@@ -136,6 +136,7 @@ def next_difficulty(
     height: int,
     timestamps: Sequence[int],
     last_k_change_height: int | None = None,
+    proof_counts: Sequence[int] | None = None,
 ) -> Difficulty:
     """The difficulty a block at ``height`` must declare.
 
@@ -150,6 +151,12 @@ def next_difficulty(
     difficulty forward would be a *different* schedule, not a weaker check of
     the same one. That silent carry-over is exactly what froze mainnet's
     difficulty when the retained window (11) was shorter than its interval (40).
+
+    ``proof_counts`` is the matching tail of how many proofs each recent block
+    settled. When a network enables ``proof_starvation_retarget`` a window that
+    carried fewer proofs than one block owes is treated as starvation and ``k``
+    is lowered toward ``k_min`` even though the block spacing looked on target
+    (see :func:`_proof_starved`).
 
     ``k`` moves at most once per epoch (``height % epoch_length == 0``) and never
     within ``epoch_length`` blocks of the previous ``k`` change, which is the
@@ -176,7 +183,14 @@ def next_difficulty(
     wins_required = current.wins_required
     moved_k = False
 
-    if actual * SLOW_DENOMINATOR > expected * SLOW_NUMERATOR:
+    # Proof starvation outranks the spacing test: a chain kept alive by
+    # proofless heartbeat blocks at the target cadence looks "on schedule" and
+    # would otherwise never move k, stranding a roster too small to fill a
+    # proof block. Lowering on starvation is a schedule timing change only; it
+    # mints nothing and never credits unearned work.
+    if _proof_starved(params, current, proof_counts) or (
+        actual * SLOW_DENOMINATOR > expected * SLOW_NUMERATOR
+    ):
         seal_bits = max(MIN_SEAL_BITS, seal_bits - 1)
         if _k_change_allowed(params, height, last_k_change_height):
             wins_required = max(params.k_min, wins_required - 1)
@@ -192,6 +206,27 @@ def next_difficulty(
     if seal_bits == current.seal_bits and not moved_k:
         return current
     return Difficulty(wins_required=wins_required, seal_bits=seal_bits)
+
+
+def _proof_starved(
+    params: NetworkParams,
+    current: Difficulty,
+    proof_counts: Sequence[int] | None,
+) -> bool:
+    """Whether the retarget window settled fewer proofs than one block owes.
+
+    A full interval of healthy blocks carries ``retarget_interval * k`` proofs,
+    so anything short of a single block's worth (``k``) across the whole window
+    means the roster cannot currently fill a proof block. Only consulted when the
+    network opts in via ``proof_starvation_retarget`` and the caller supplies a
+    full window of counts; a partial window (a young chain) never triggers it.
+    """
+    if not params.proof_starvation_retarget or proof_counts is None:
+        return False
+    window = list(proof_counts)[-params.retarget_interval :]
+    if len(window) < params.retarget_interval:
+        return False
+    return sum(window) < current.wins_required
 
 
 def _k_change_allowed(

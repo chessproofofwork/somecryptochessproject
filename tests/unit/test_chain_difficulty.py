@@ -137,6 +137,81 @@ def test_slow_intervals_lower_both_levers() -> None:
     assert lowered.wins_required == 2
 
 
+def test_proof_starvation_lowers_k_even_at_target_cadence() -> None:
+    """A proofless window at the target spacing still moves k down (recovery).
+
+    Blocks paced at ``target_block_seconds`` are neither slow nor fast, so the
+    spacing test alone leaves difficulty untouched. Without the starvation signal
+    a two- or three-seat roster that cannot fill a proof block would never lower
+    ``k`` and could never settle a proof again (docs/design/BOOTSTRAP.md).
+    """
+    params = _params(wins_required=3, k_max=10, k_min=1, proof_starvation_retarget=True)
+    parent = Difficulty(wins_required=3, seal_bits=4)
+    neutral = _window(params, 0, params.target_block_seconds)
+    starved = next_difficulty(
+        params,
+        parent,
+        height=params.retarget_interval,
+        timestamps=neutral,
+        proof_counts=[0] * params.retarget_interval,
+    )
+    assert starved.wins_required == 2
+    assert starved.seal_bits == 3
+
+    # A window that actually settled proofs is left exactly as the schedule had it.
+    healthy = next_difficulty(
+        params,
+        parent,
+        height=params.retarget_interval,
+        timestamps=neutral,
+        proof_counts=[params.wins_required] * params.retarget_interval,
+    )
+    assert healthy == parent
+
+
+def test_proof_starvation_is_ignored_when_the_network_disables_it() -> None:
+    params = _params(proof_starvation_retarget=False)
+    parent = Difficulty(wins_required=3, seal_bits=4)
+    neutral = _window(params, 0, params.target_block_seconds)
+    unchanged = next_difficulty(
+        params,
+        parent,
+        height=params.retarget_interval,
+        timestamps=neutral,
+        proof_counts=[0] * params.retarget_interval,
+    )
+    assert unchanged == parent
+
+
+def test_proof_starvation_needs_a_full_window_of_counts() -> None:
+    params = _params(wins_required=3, proof_starvation_retarget=True)
+    parent = Difficulty(wins_required=3, seal_bits=4)
+    neutral = _window(params, 0, params.target_block_seconds)
+    # A young chain whose counts are not yet a full interval never triggers it.
+    unchanged = next_difficulty(
+        params,
+        parent,
+        height=params.retarget_interval,
+        timestamps=neutral,
+        proof_counts=[0, 0],
+    )
+    assert unchanged == parent
+
+
+def test_proof_starvation_floors_at_k_min() -> None:
+    params = _params(wins_required=1, k_min=1, proof_starvation_retarget=True)
+    parent = Difficulty(wins_required=1, seal_bits=0)
+    neutral = _window(params, 0, params.target_block_seconds)
+    floored = next_difficulty(
+        params,
+        parent,
+        height=params.retarget_interval,
+        timestamps=neutral,
+        proof_counts=[0] * params.retarget_interval,
+    )
+    assert floored.wins_required == params.k_min == 1
+
+
 def test_fast_intervals_raise_both_levers() -> None:
     params = _params()
     parent = Difficulty(wins_required=3, seal_bits=4)

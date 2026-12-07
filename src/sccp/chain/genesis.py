@@ -697,6 +697,7 @@ def build_genesis(
         params=params,
         height=0,
         timestamps=[timestamp],
+        proof_counts=[0],
         tokens={record.name: record for record in token_entries},
     )
     native_total = sum(entry.amount for entry in entries if not entry.asset)
@@ -758,6 +759,7 @@ def build_genesis(
         wins_required=difficulty.wins_required,
         seal_bits=difficulty.seal_bits,
         seal_nonce=0,
+        proofs_settled=0,
         miner=genesis_miner,
         rules_hash=params.rules_hash,
     )

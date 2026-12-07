@@ -34,6 +34,7 @@ volumes has destroyed the fixed identities, not just data; see
 | --- | --- |
 | the site or the API does not answer at all | [`PRIMARY_DOWN.md`](PRIMARY_DOWN.md) |
 | the API answers but no proof settles (height may creep on heartbeat blocks) | [`CHAIN_STALLED.md`](CHAIN_STALLED.md) |
+| every miner is offline and the roster must be rebuilt from zero (no premine) | [`REBOOTSTRAP.md`](REBOOTSTRAP.md) |
 | a container is gone, a volume is empty, the node refuses to open its database | [`DATA_LOSS.md`](DATA_LOSS.md) |
 | certificate expired, TLS handshake fails, `curl` exit 35, ACME errors | [`TLS_AND_DNS.md`](TLS_AND_DNS.md) |
 | a deploy went red, or went green and changed nothing | [`DEPLOY_FAILURES.md`](DEPLOY_FAILURES.md) |

@@ -307,6 +307,11 @@
             "pattern": "^[0-9a-f]{64}$",
             "type": "string"
           },
+          "proofs_settled": {
+            "default": 0,
+            "minimum": 0.0,
+            "type": "integer"
+          },
           "roster_root": {
             "pattern": "^[0-9a-f]{64}$",
             "type": "string"

@@ -926,6 +926,15 @@ class State:
     must be able to read a full interval of samples, so a shorter list is a
     network that cannot retarget at all (PROTOCOL.md sections 12-13).
     """
+    proof_counts: list[int] = field(default_factory=list)
+    """The proofs each recent block settled, parallel to :attr:`timestamps`.
+
+    The proof-aware retarget reads this to tell a proof-starved roster (heartbeat
+    blocks only) from a chain that is genuinely on schedule
+    (:func:`sccp.chain.difficulty.next_difficulty`). It is derived from the chain
+    and rebuilt on replay, so it is persisted in snapshots but is not a leaf of
+    ``state_root``.
+    """
     minted: int = 0
     """Total native subsidy ever created, for the ``max_supply`` clamp."""
     burned: int = 0
@@ -1638,6 +1647,7 @@ class State:
             "difficulty": self.difficulty.as_dict() if self.difficulty else None,
             "last_k_change_height": self.last_k_change_height,
             "timestamps": list(self.timestamps),
+            "proof_counts": list(self.proof_counts),
             "minted": self.minted,
             "burned": self.burned,
             **(
@@ -1787,6 +1797,9 @@ class State:
         timestamps_raw = document.get("timestamps") or []
         if not isinstance(timestamps_raw, list):
             raise StateError("snapshot timestamps must be a list")
+        proof_counts_raw = document.get("proof_counts") or []
+        if not isinstance(proof_counts_raw, list):
+            raise StateError("snapshot proof_counts must be a list")
         return cls(
             params=params,
             height=_as_int(document.get("height"), "height"),
@@ -1810,6 +1823,7 @@ class State:
                 else _as_int(document.get("last_k_change_height"), "last_k_change_height")
             ),
             timestamps=[_as_int(value, "timestamp") for value in timestamps_raw],
+            proof_counts=[_as_int(value, "proofs_settled") for value in proof_counts_raw],
             minted=_as_int(document.get("minted"), "minted"),
             burned=_as_int(document.get("burned", 0), "burned"),
             minted_assets=_asset_totals(document.get("minted_assets")),
@@ -1846,6 +1860,7 @@ class State:
             witnesses=dict(self.witnesses),
             timeout_claims=_copy.deepcopy(self.timeout_claims),
             timestamps=list(self.timestamps),
+            proof_counts=list(self.proof_counts),
             minted_assets=dict(self.minted_assets),
             pools=_copy.deepcopy(self.pools),
             htlcs=_copy.deepcopy(self.htlcs),

@@ -57,6 +57,7 @@ from sccp.config import (
 from sccp.crypto.address import encode_address, validate_address
 from sccp.crypto.pq import (
     HYBRID_PUBLIC_KEY_SIZE,
+    HYBRID_SCHEME_ID,
     HybridKeypair,
     hybrid_sign,
     hybrid_verify,
@@ -233,6 +234,58 @@ def make_coinbase(
 def coinbase_id(miner: str, amount: int, network: str) -> str:
     """The txid of a native-only coinbase."""
     return txid(make_coinbase(miner, amount, network))
+
+
+ONBOARDING_TX_TYPES: frozenset[TxType] = frozenset(
+    {TxType.REGISTER, TxType.AVAILABILITY, TxType.REVEAL}
+)
+"""Transactions a zero-balance newcomer must pay to join the miner pipeline.
+
+These are the three transactions a miner submits to become matchable
+(``register`` -> ``availability`` -> ``reveal``). They are the only types the
+onboarding reserve may pay a fee for; every other type still has to cover its own
+fee from the sender's balance (docs/design/BOOTSTRAP.md).
+"""
+
+
+def onboarding_reserve_address(params: NetworkParams) -> str:
+    """The protocol-owned account that pays new miners' onboarding fees.
+
+    The address is a well-formed hybrid public-key blob that no one holds a
+    private key for (its tail is a hash of a public seed, exactly as
+    ``genesis.zero_address`` is unspendable), so the balance is an escrow no
+    participant can drain -- only the protocol rules spend it. It is an ordinary
+    account leaf, so its balance is committed by ``state_root`` and survives a
+    restart through the normal snapshot.
+    """
+    seed_material = f"sccp/{params.network_id}/onboarding-reserve/v1".encode()
+    blob = bytearray()
+    counter = 0
+    while len(blob) < HYBRID_PUBLIC_KEY_SIZE - 1:
+        blob += hashlib.sha256(seed_material + counter.to_bytes(4, "big")).digest()
+        counter += 1
+    public_key_blob = bytes([HYBRID_SCHEME_ID]) + bytes(blob[: HYBRID_PUBLIC_KEY_SIZE - 1])
+    return encode_address(public_key_blob, params)
+
+
+def _onboarding_sponsored(
+    state: State, params: NetworkParams, tx: Transaction, height: int
+) -> bool:
+    """Whether the onboarding reserve, not the sender, pays ``tx``'s fee.
+
+    True only for an onboarding transaction on an active-rebate network whose
+    sender cannot cover the fee but whose reserve can. A funded account is never
+    sponsored, so the reserve cannot be drained by someone who could simply pay,
+    and it only ever spends fees that other participants already paid into it --
+    it mints nothing (docs/design/BOOTSTRAP.md).
+    """
+    if tx.type not in ONBOARDING_TX_TYPES:
+        return False
+    if tx.fee <= 0 or not params.onboarding_rebate_active(height):
+        return False
+    if state.account(tx.sender).balance >= tx.fee:
+        return False
+    return state.account(onboarding_reserve_address(params)).balance >= tx.fee
 
 
 def resolve_public_key(state: State, tx: Transaction) -> str:
@@ -836,11 +889,12 @@ def _validate_availability(
     commitment_hex = _field_digest(tx.payload, "commitment")
     current = epoch_of(height, params)
     expected = current + params.availability_lead
-    if epoch != expected:
+    latest = expected + params.availability_grace_epochs
+    if epoch < expected or epoch > latest:
         _fail(
             TxFailure.WINDOW,
-            f"availability for epoch {epoch} belongs in epoch "
-            f"{epoch - params.availability_lead}; this block is in epoch {current}",
+            f"availability for epoch {epoch} must target an epoch in "
+            f"[{expected}, {latest}]; this block is in epoch {current}",
         )
     if max_games > params.rounds_per_epoch:
         _fail(
@@ -860,10 +914,10 @@ def _validate_reveal(params: NetworkParams, state: State, tx: Transaction, heigh
     epoch = _field_int(tx.payload, "epoch")
     nonce = _field_digest(tx.payload, "nonce")
     current = epoch_of(height, params)
-    if epoch != current + 1:
+    if epoch <= current:
         _fail(
             TxFailure.WINDOW,
-            f"reveal for epoch {epoch} is only valid in epoch {epoch - 1}; "
+            f"reveal for epoch {epoch} must be mined before that epoch begins; "
             f"this block is in epoch {current}",
         )
     committed = state.availability.get(epoch, {}).get(tx.sender)
@@ -1640,7 +1694,11 @@ def validate_transaction(
     # refund is exempt because its fee comes out of the escrow it releases --
     # ``_validate_htlc_claim``/``_validate_htlc_refund`` already apply the
     # proceeds-plus-balance rule.
-    if params.balance_invariant_active(height) and tx.type not in CLOSES_HTLC:
+    if (
+        params.balance_invariant_active(height)
+        and tx.type not in CLOSES_HTLC
+        and not _onboarding_sponsored(state, params, tx, height)
+    ):
         _require_balance(state, tx.sender, tx.fee, "the fee")
 
     actual_size = tx_size(tx) if size is None else size
@@ -1684,11 +1742,25 @@ def apply_transaction(
         # on one side only -- the ledger must fail loudly instead of writing a
         # negative balance that no snapshot can load (audit C-01).
         if state.params.balance_invariant_active(height) and account.balance < tx.fee:
-            raise StateError(
-                f"{tx.sender} cannot cover the {tx.fee}-unit fee with a balance of "
-                f"{account.balance}; the transaction should not have been applied"
-            )
-        account.balance -= tx.fee
+            if _onboarding_sponsored(state, state.params, tx, height):
+                # A zero-balance newcomer's onboarding fee is paid by the
+                # protocol-owned reserve out of fees other participants already
+                # paid; the debit lands on the reserve, never on a negative
+                # balance (docs/design/BOOTSTRAP.md).
+                reserve = state.ensure(onboarding_reserve_address(state.params))
+                if reserve.balance < tx.fee:
+                    raise StateError(
+                        f"the onboarding reserve cannot cover {tx.sender}'s "
+                        f"{tx.fee}-unit fee; the transaction should not have been applied"
+                    )
+                reserve.balance -= tx.fee
+            else:
+                raise StateError(
+                    f"{tx.sender} cannot cover the {tx.fee}-unit fee with a balance of "
+                    f"{account.balance}; the transaction should not have been applied"
+                )
+        else:
+            account.balance -= tx.fee
 
     account.nonce += 1
     if account.public_key is None:
