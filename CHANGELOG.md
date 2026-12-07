@@ -5,6 +5,55 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
+## [0.69.0] - 2026-12-08
+
+Recovery controls so a chain whose miners all leave can be re-bootstrapped with
+no premine and no faucet. Three levers work together: difficulty now notices a
+starved proof supply, the onboarding windows widen so a newcomer can still commit
+and reveal across a stall, and a slice of fees funds a protocol-owned reserve
+that pays a newcomer's first registration and availability fees. None of it
+mints -- the reserve only recycles fees already paid.
+
+### Added
+
+- **Proof-aware retarget.** `next_difficulty` takes the window's settled proof
+  counts and, when a full window settled fewer proofs than a single block owes,
+  walks `wins_required` down toward `k_min` even at target cadence. A
+  heartbeat-paced chain -- one that stays "on schedule" precisely because nobody
+  is proving -- now loosens instead of freezing. Gated by
+  `proof_starvation_retarget` (on for testnet and mainnet, off for devnet).
+- **Onboarding reserve.** `onboarding_rebate_bps` of each block's fees is routed
+  to a deterministic, protocol-owned account at `onboarding_reserve_address()`,
+  which pays a zero-balance account's first `register`/`availability`/`reveal`
+  fees. A funded account always pays its own fee, so the reserve cannot be
+  drained; the address is a well-formed blob no one holds a key for, so it is an
+  escrow rather than a wallet. `onboarding_rebate_height` pins activation on a
+  live chain.
+- **`BlockHeader.proofs_settled`.** The header carries the proofs a block
+  settled, validated against `len(block.proofs)`, so a light client replays the
+  proof-aware retarget from headers alone.
+- `State.proof_counts` (snapshot-persisted, not a `state_root` leaf) and
+  `docs/operations/REBOOTSTRAP.md`.
+
+### Changed
+
+- **Wider onboarding windows.** `availability` may target
+  `[current+lead, current+lead+grace]` (`availability_grace_epochs`), and
+  `reveal` is valid in any epoch before its target rather than exactly `E-1`, so
+  a stall cannot void a commitment.
+- Testnet and mainnet enable `availability_grace_epochs=2`,
+  `proof_starvation_retarget=True` and `onboarding_rebate_bps=1000`; devnet
+  leaves them off so existing fixtures stay stable. The rules hash and every
+  network's genesis pin move.
+
+### Tests
+
+- `test_recovery_controls.py` covers the relaxed windows and the reserve (a real
+  block's coinbase/state split, and that a funded account still pays its own
+  fee); `test_chain_difficulty.py` gains the proof-starvation cases;
+  `test_deploy_bootstrap.py` and `test_light.py` follow the new coinbase and the
+  header field; the OpenAPI fixture and the genesis files are regenerated.
+
 ## [0.68.0] - 2026-12-07
 
 The chain with nothing to premine and nothing to bond. Two structural deletions
