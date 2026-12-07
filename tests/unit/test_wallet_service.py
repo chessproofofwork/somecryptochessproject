@@ -363,7 +363,6 @@ def _account_view(address: str, *, spendable: int = 50 * COINS, nonce: int = 4) 
         "address": address,
         "balance": spendable,
         "immature": 0,
-        "bonded": 0,
         "total": spendable,
         "nonce": nonce,
     }

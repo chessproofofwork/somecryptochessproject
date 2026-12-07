@@ -11,7 +11,7 @@ Modules:
 - :mod:`sccp.chain.difficulty` -- ``k`` and ``seal_bits`` retargeting.
 - :mod:`sccp.chain.dex` -- constant-product pool arithmetic and pool ids.
 - :mod:`sccp.chain.storage` -- SQLite persistence, WAL mode and snapshots.
-- :mod:`sccp.chain.timeout` -- bonded timeout claims, disputes and finalisation.
+- :mod:`sccp.chain.timeout` -- timeout claims, disputes and finalisation.
 - :mod:`sccp.chain.finality` -- checkpoint attestations, 2/3 weight and the
   equivocation slash.
 

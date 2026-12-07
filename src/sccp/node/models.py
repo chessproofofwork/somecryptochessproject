@@ -70,7 +70,7 @@ class NodeStatus(ProtocolModel):
     """Active clock witnesses in the current epoch.
 
     A relay counts this against ``clock_witness_quorum`` before it pairs: a
-    match played below the quorum can produce a flag that no bonded claim can
+    match played below the quorum can produce a flag that no timeout claim can
     settle. Nodes that predate the field report nothing, which a reader must
     treat as *unknown* rather than zero.
     """

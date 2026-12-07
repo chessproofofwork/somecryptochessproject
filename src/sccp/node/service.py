@@ -528,7 +528,7 @@ class NodeService:
         """The newest epoch-boundary checkpoint this node still needs attestations for.
 
         It must be on the adopted branch, be newer than the state's finalised
-        height, and have an eligible bonded roster. Finding it means replaying
+        height, and have an eligible finality roster. Finding it means replaying
         boundaries, so the walk and the caches that keep its answer -- see
         :class:`sccp.node.finality.CheckpointWalker` -- are kept out of this class.
         """

@@ -252,7 +252,7 @@ class StorageError(LedgerError):
 
 
 class TimeoutClaimError(LedgerError):
-    """A bonded timeout claim or dispute is invalid in the current state."""
+    """A timeout claim or dispute is invalid in the current state."""
 
 
 class FinalityError(LedgerError):

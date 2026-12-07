@@ -8,7 +8,7 @@ already closed by the time it reacts. This module submits those two
 transactions every epoch, from the miner's own tick loop, so the roster stays
 populated without an operator running the wallet by hand.
 
-The same object carries a winner's bonded ``timeout_claim``. A claim needs a
+The same object carries a winner's ``timeout_claim``. A claim needs a
 nonce and the same node, and it must not collide with an availability or reveal
 that is already pending, so both kinds of transaction share one nonce sequence.
 A submitted claim is remembered by match id and re-checked against
@@ -72,7 +72,7 @@ class PipelineAction:
 
 @dataclass(frozen=True, slots=True)
 class TimeoutClaimAction:
-    """One bonded timeout claim the pipeline submitted for a flagged match."""
+    """One timeout claim the pipeline submitted for a flagged match."""
 
     match_id: str
     nonce: int
@@ -195,7 +195,7 @@ class EpochPipeline:
         return tuple(submitted)
 
     def submit_timeout_claim(self, claim: TimeoutClaim) -> TimeoutClaimAction:
-        """Submit (or re-check) a winner's bonded ``timeout_claim``.
+        """Submit (or re-check) a winner's ``timeout_claim``.
 
         A claim already submitted for this match is returned unchanged while the
         node reports it in the mempool, and marked ``included`` once it is in a

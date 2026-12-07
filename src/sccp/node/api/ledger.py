@@ -25,7 +25,7 @@ def register(app: FastAPI, service: NodeService, proof_limiter: anyio.CapacityLi
 
     @app.get("/v1/accounts/{address}", response_model=AccountView, tags=["ledger"])
     def account(address: str) -> AccountView:
-        """Return one account's spendable, immature and bonded balances.
+        """Return one account's spendable and immature balances.
 
         The response includes the next ledger nonce, assets, the registered
         public key and the miner's registration and bond status. A malformed or

@@ -510,7 +510,7 @@ class FinalitySet(ProtocolModel):
     """The checkpoint attestations one block carries.
 
     A set may be below the 2/3 threshold: that is how signatures accumulate
-    across blocks. Once the eligible bonded weight reaches the threshold, the
+    across blocks. Once the eligible finality weight reaches the threshold, the
     checkpoint is final and no later block may reorg it.
     """
 

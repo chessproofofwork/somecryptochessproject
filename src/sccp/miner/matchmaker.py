@@ -513,7 +513,7 @@ class Matchmaker:
         """Relay policy: refuse to pair when the epoch has too few clock witnesses.
 
         ``clock_witness_quorum`` is the number of witness signatures a flag
-        receipt needs before the chain will open a bonded claim. Pairing below it
+        receipt needs before the chain will open a timeout claim. Pairing below it
         produces games whose flags cannot be settled, so the default is to stop
         opening rounds until coverage returns. ``False`` is the devnet escape
         hatch (``--allow-unwitnessed-rounds``).
@@ -845,7 +845,7 @@ class Matchmaker:
 
         Returns ``False`` when no clock has run out. The flag receipt is signed
         by the relay's witness key, so the opponent can settle the game on chain
-        with a bonded ``timeout_claim`` even though the flagged seat never
+        with a ``timeout_claim`` even though the flagged seat never
         answered (PROTOCOL.md sections 8.4 and 10.4).
         """
         clock = session.clock

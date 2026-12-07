@@ -30,7 +30,7 @@ class CheckpointWalker:
     """Walks epoch boundaries back from the tip to the newest one with a roster.
 
     The checkpoint a node needs attestations for is the newest boundary above its
-    state's finalised height that a bonded roster can actually attest. A boundary
+    state's finalised height that a finality roster can actually attest. A boundary
     with no roster cannot reach a quorum, so the walk goes back one epoch at a
     time until it finds one -- and, on a young chain, all the way to genesis.
 

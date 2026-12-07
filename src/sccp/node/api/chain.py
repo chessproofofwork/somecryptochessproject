@@ -124,7 +124,7 @@ def register(app: FastAPI, service: NodeService) -> None:
         """Return the finalised checkpoint and the attestation set being collected.
 
         ``finalized_height`` is advanced only by a block whose header carries
-        2/3 of the eligible bonded weight. ``checkpoint`` is the newest boundary
+        2/3 of the eligible finality weight. ``checkpoint`` is the newest boundary
         still short of that quorum; its ``attestations`` are signatures this node
         has verified and will put in the next block it builds.
         """

@@ -401,7 +401,7 @@ def witness_forfeit_payouts(
     / 10000`` (docs/design/NO_BOND.md §6). The miner's coinbase is reduced by
     exactly the returned total, so total issuance is unchanged, and the split is a
     deterministic function of the block's proofs and the state they leave -- the
-    same reason ``apply_stall_slash`` was deterministic. Witnesses are read from
+    same reason the old stall slash was deterministic. Witnesses are read from
     the finalised claim's ``clock_evidence.final.witnesses``; a proof that names no
     claim (or a block with no time-forfeit) pays nobody.
     """

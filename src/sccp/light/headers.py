@@ -136,7 +136,7 @@ class HeaderChain:
     def attested_height(self) -> int:
         """The newest checkpoint this client checked against its own chain.
 
-        A full node's ``finalized_height`` also weighs bonded signatures; a
+        A full node's ``finalized_height`` also weighs finality signatures; a
         light client cannot, so this says only what it verified: a header it
         holds carried attestations naming a checkpoint that *is* the header this
         client independently verified at that height. A set naming a different
@@ -259,7 +259,7 @@ class HeaderChain:
     def _check_finality(self, header: BlockHeader) -> int:
         """Check a carried finality set against this client's own headers.
 
-        The signatures are not weighed here: that needs the bonded roster, which
+        The signatures are not weighed here: that needs the finality roster, which
         is ledger state. What *is* checked is the part a client can check by
         itself -- that the checkpoint a set names is the header this client
         verified at that height -- so a node cannot use "finality" to assert a

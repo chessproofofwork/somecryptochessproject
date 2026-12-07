@@ -11,7 +11,7 @@ the signature is produced, and a block cannot commit to signatures over itself.
 The attestations then ride in a later block header, where they are covered by
 that block's normal hash.
 
-The quorum is bonded weight, not a count: a checkpoint is final when
+The quorum is finality weight, not a count: a checkpoint is final when
 
     3 * attested_weight >= 2 * total_weight
 
@@ -22,7 +22,7 @@ branch whose block at that height is a different checkpoint.
 
 The slash is separate from score slashing: one entity signing two different
 block hashes for the same checkpoint height is a contradiction no honest seat
-can produce, so its whole bonded balance is burned and the seat is de-registered.
+can produce, so its unvested coinbase is burned and the seat is de-registered.
 """
 
 from __future__ import annotations
@@ -39,7 +39,7 @@ from sccp.serialization import Domain, domain_hex
 
 FINALITY_NUMERATOR = 2
 FINALITY_DENOMINATOR = 3
-"""The 2/3 bonded-weight threshold in :func:`threshold_reached`."""
+"""The 2/3 finality-weight threshold in :func:`threshold_reached`."""
 
 EQUIVOCATION_KEYS = frozenset({"first", "second", "public_key"})
 """Exactly the payload keys a ``slash_equivocation`` transaction may carry."""
@@ -130,7 +130,7 @@ def eligible_weights(state: State, height: int) -> dict[str, int]:
     capital it once locked, so buying finality means buying *wins* -- the same
     skill-and-compute cost honest mining pays. ``finality_min_weight`` keeps a
     checkpoint with a fresh, zero-win miner able to attest on a tiny roster; it is
-    **not** the old ``min_bond == 0 -> 1`` seat-count fallback, which let a fleet
+    **not** the old zero-bond seat-count fallback, which let a fleet
     of free identities buy a 2/3 quorum (the Sybil hole this replaces).
     """
     epoch, roster = _checkpoint_roster(state, height)
@@ -179,7 +179,7 @@ def verify_attestations(
     _, roster = _checkpoint_roster(checkpoint.state, finality.height)
     weights = eligible_weights(checkpoint.state, finality.height)
     if not weights:
-        raise FinalityError("the checkpoint has no eligible bonded roster")
+        raise FinalityError("the checkpoint has no eligible finality roster")
     payload = checkpoint_payload(network, finality.height, finality.block_hash)
     seen: set[str] = set()
     attested = 0
