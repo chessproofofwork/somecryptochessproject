@@ -1,5 +1,13 @@
 # Economics: bonds, rewards and what they are supposed to price
 
+> **Bond-free (current).** The chain no longer requires a capital bond:
+> `min_bond`, `clock_witness_bond` and `min_timeout_bond` are zero on every
+> shipped network (docs/design/NO_BOND.md). Read "bond" below as the *historical*
+> mechanism; the current identity cost is availability plus settled wins, and
+> equivocation burns unvested rewards and resets the weight a seat earned by
+> playing. The analysis of what a bond *would* price is kept because it is the
+> argument for why removing it costs little security.
+
 > Status: **analysis, not a mainnet commitment.** The parameters below are the
 > ones in `src/sccp/config.py` today. The testnet has not yet run continuously
 > for the 30 days the implementation plan asks for, so the measurements this

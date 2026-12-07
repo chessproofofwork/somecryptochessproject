@@ -1,5 +1,11 @@
 # The chain is not producing proofs
 
+> **Bond-free (current).** The witness-renewal deadlock this playbook was written
+> for cannot recur: a clock witness needs no bond and does not expire, and clock
+> witnessing is folded into the miner set (docs/design/NO_BOND.md). A
+> `witnesses: 0` reading now means no miner has committed availability for the
+> epoch, which the availability/reveal path — not a renewal transaction — fixes.
+
 | | |
 | --- | --- |
 | Severity | SEV1 if it cannot recover on its own; SEV2 if a restart or a game settles it |

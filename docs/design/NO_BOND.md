@@ -1,13 +1,16 @@
 # Moving to a bond-free chain: identity by participation, finality by play
 
-> Status: **proposal / design review — not yet normative.** This page records a
-> decision to remove every bond (`min_bond`, `clock_witness_bond`,
-> `min_timeout_bond`) from both testnet and the mainnet launch genesis, why the
-> renewal-by-transaction model is a liveness trap, and what replaces each job a
-> bond does today. It is the companion to [`BONDS.md`](BONDS.md), which describes
-> the *current* bonded chain; once this lands, `BONDS.md` is rewritten to match.
-> Wire formats are in [`PROTOCOL.md`](PROTOCOL.md) and the rollout rules are in
-> [`UPGRADE.md`](UPGRADE.md).
+> Status: **landed — this is the shipped rule set.** Implemented across the tree
+> (docs/design/NO_BOND.md §9 phases 1-6 plus the clock-witness fold). `rules_hash`
+> changed, so devnet and testnet reset to the new genesis and mainnet adopts it at
+> genesis before launch. This page records the decision to remove every bond
+> (`min_bond`, `clock_witness_bond`, `min_timeout_bond`) from both testnet and the
+> mainnet launch genesis, why the renewal-by-transaction model was a liveness trap,
+> and what replaces each job a bond did. It is the companion to
+> [`BONDS.md`](BONDS.md), which now describes the *historical* bonded chain; the
+> current chain is bond-free. Wire formats are in [`PROTOCOL.md`](PROTOCOL.md) and
+> the rollout rules are in [`UPGRADE.md`](UPGRADE.md).
+
 
 The change is a new rule set, so it changes `rules_hash` and therefore the
 genesis hash: devnet and testnet reset, and mainnet adopts it **at genesis**
@@ -302,6 +305,36 @@ long-range reorg, stall rows), `WHITEPAPER.md` (identity economics),
 `BOOTSTRAP.md` (no premine), `IMPLEMENTATION_PLAN.md` (launch gates),
 `docs/operations/RUNBOOK.md` and `CHAIN_STALLED.md` (renewal is gone), and this
 page becomes the record of the decision.
+
+## Landing notes (shipped)
+
+What actually landed, and the choices among the open decisions above:
+
+* **Witness duty model (open decision 1): folded into the miner set.** Shipped
+  the target, not just the stopgap: `State.active_witnesses(epoch)` is the
+  registered witnesses unioned with the epoch's roster, so any available miner can
+  clock-witness and there is no separate role. A dedicated `register_witness`
+  key still works and needs no bond.
+* **Weight function (open decision 2): `max(1, wins)`.** `eligible_weights` reads
+  `miner_stats.wins` (`finality_min_weight`, default 1), removing the
+  `min_bond == 0 -> 1` seat-count fallback.
+* **Time-forfeit share (open decision 3): 10% (`witness_time_forfeit_share_bps =
+  1000`), paid only to the settling witnesses.** No standing cut is routed to
+  `active_witnesses` yet; that remains a possible follow-up if 24/7 witness
+  uptime needs a steadier income.
+* **Bonds:** `min_bond`, `clock_witness_bond` and `min_timeout_bond` are `0` on
+  devnet, testnet and mainnet. The fields and the `withdraw_bond` /
+  `unregister*` machinery are retained as inert, wire-compatible vestiges rather
+  than deleted, so existing wallets and the status/account views keep working; a
+  later cleanup can remove them. `stall_slash_amount` remains defined but is `0`
+  on every network and the block no longer calls it.
+* **Premine (deferred):** the bond-free rule set was landed *without* removing
+  the mainnet bootstrap premine. The premine is a distribution choice, not a
+  bond: it allocates liquid coins to operators and requires no lock. Removing it
+  is tracked separately so it does not entangle the consensus change; the
+  genesis documents and their pins are regenerated for the new rule set either
+  way.
+
 
 
 

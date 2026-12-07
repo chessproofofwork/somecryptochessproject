@@ -1,5 +1,13 @@
 # Testnet operations runbook
 
+> **Bond-free (current).** The chain is bond-free and a seat no longer has a
+> lease: `min_bond`, `clock_witness_bond` and `min_timeout_bond` are zero on every
+> shipped network and nothing must be *renewed* (docs/design/NO_BOND.md). Any
+> guidance below about renewing leases, topping up a bond below a floor, or a
+> witness seat lapsing is **historical**: the keeper now only needs to keep
+> availability and reveals flowing, and clock-witness duty is folded into the
+> miner set, so `witnesses: 0` can no longer deadlock pairing on its own.
+
 This is the short, operational companion to the design docs. It covers the
 stack in `docker-compose.yml`: one node, one relay, the deterministic bootstrap,
 the relay's own witness key plus two independent witness services, four fixed

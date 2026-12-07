@@ -988,19 +988,19 @@ the one scheme, not a second way to spend.
 | Type | Payload keys | Effect |
 | --- | --- | --- |
 | `transfer` | `to`, `amount`, `public_key`\* | moves `amount` from `from` to `to`; `to != from`, `amount >= 1` |
-| `register` | `public_key`, `engine`, `bond`, `variant`? | locks `bond >= min_bond`, stores key/engine and the chosen variant (`standard` when omitted), sets `registered_until_epoch = epoch + registration_epochs`; refused while banned, and a miner already registered for a different variant must unregister first |
+| `register` | `public_key`, `engine`, `bond`, `variant`? | stores key/engine and the chosen variant (`standard` when omitted); `bond` is accepted but not required (`min_bond` is 0, docs/design/NO_BOND.md). Registration is a **standing identity**, not a lease: `registered_until_epoch` is kept for display only and does not gate matching, so nothing must be renewed; a miner already registered for a different variant must unregister first, and a banned key is refused |
 | `register_token` | `ticket`, `display_name`, `symbol`, `ruleset`, `start_fen`?, `openings`?, `subsidy`, `initial_supply`?, `decimals`?, `halving_interval`?, `max_supply`?, `min_plies`?, `opening_book`?, `time_control_initial_ms`?, `time_control_increment_ms`?, `time_control_delay_ms`?, `time_control_first_moves`?, `time_control_periods`?, `public_key`* | adds an immutable variant token; `ticket` must be 16 lowercase hex characters (or a four-digit short form) and unused, and is the token's unique registration serial, deriving the internal `variant = "token-<ticket>"`; `display_name` is the user-chosen name and `symbol` is the printable ticker, both are display metadata and need not be unique; `ruleset` must name a shipped ruleset, `subsidy >= 1`, and the derived `H("sccp/v1/asset", {kind: "registered-token", ticket, decimals, ruleset})` must be unused; an optional `start_fen` pins a legal canonical start position for every game and overrides a beacon-selected ruleset start such as Chess960; `openings` are canonicalised to SAN for that ruleset from `start_fen` (1–40 plies per line); an omitted `opening_book` is `token-<ticket>` when the token declares openings, `none` when it pins a start without lines, and otherwise the network's `book_version`; credits `initial_supply` base units to the sender and counts them as minted; `max_supply` is whole coins and is set together with `halving_interval`; clock values are whole seconds expressed in milliseconds and use an increment or a delay, not both, with `time_control_periods` giving FIDE-style later periods. Legacy name-based payloads (`variant` with `symbol` and `display_name`) remain accepted for pre-ticket chains. |
-| `register_witness` | `public_key`, `bond` | locks `bond >= clock_witness_bond` and registers a clock witness for `registration_epochs`; from an address that already holds a seat it is a *renewal*: `until_epoch` moves to `epoch + registration_epochs`, the bond the seat already holds is carried rather than locked again, and `bond` may only rise; refused while banned |
+| `register_witness` | `public_key`, `bond` | registers a **standing** clock witness; `bond` is accepted but not required (`clock_witness_bond` is 0). `until_epoch` is kept for display only: witnessing does not expire, and because clock duty is folded into the miner set (8.5) any roster miner may witness without a separate record; a banned key is refused |
 | `unregister_witness` | `public_key`* | ends a clock-witness seat and starts `unbond_delay` at `height + unbond_delay`; the seat stops counting at the next epoch boundary and the record stays (so `slash_evidence` still lands) until `withdraw_bond` takes the bond; refused for a registered miner, which releases its own bond through `unregister` |
 | `update_registration` | `engine`, `extend_epochs`, `bond`, `public_key`\* | must change at least one of those; optionally tops up the bond |
 | `unregister` | `public_key`\* | clears registration and starts `unbond_delay` at `height + unbond_delay` |
 | `withdraw_bond` | `public_key`\* | only after the unbonding height, and only the unlocked bond, moves back to spendable |
-| `availability` | `epoch`, `max_games`, `commitment`, `public_key`\* | commits for `epoch = current + availability_lead`; `1 <= max_games <= rounds_per_epoch`; the committer must be registered through `epoch`, hold `min_bond`, and may not change a commitment |
+| `availability` | `epoch`, `max_games`, `commitment`, `public_key`\* | commits for `epoch = current + availability_lead`; `1 <= max_games <= rounds_per_epoch`; the committer must be a registered identity (no bond: `min_bond` is 0, docs/design/NO_BOND.md) and may not change a commitment |
 | `reveal` | `epoch`, `nonce`, `public_key`\* | only valid in epoch `epoch - 1`, must open that epoch's commitment, may not change |
-| `timeout_claim` | `match_id`, `certificate`, `last_move`, `clock_evidence`, `bond`, `public_key`\* | opens a bonded claim (10.4) |
+| `timeout_claim` | `match_id`, `certificate`, `last_move`, `clock_evidence`, `bond`, `public_key`\* | opens a claim (10.4); `bond` is accepted but not required (`min_timeout_bond` is 0) |
 | `timeout_dispute` | `claim_id`, `move`, `move_signature`, `clock_evidence`, `public_key`\* | the accused answers with a later signed move (10.4) |
-| `slash_evidence` | `evidence`, `proof_id`, `public_key`\* | burns an equivocating clock witness (10.4); `proof_id` is refused here |
-| `slash_equivocation` | `first`, `second`, `public_key`\* | burns the whole bonded balance of a miner that signed two different checkpoint hashes at one height (12.6); both signatures are checked against the accused's registered key |
+| `slash_evidence` | `evidence`, `proof_id`, `public_key`\* | forfeits an equivocating clock witness's unvested rewards and resets its finality weight (10.4); `proof_id` is refused here |
+| `slash_equivocation` | `first`, `second`, `public_key`\* | forfeits the unvested coinbase and resets the finality weight of a miner that signed two different checkpoint hashes at one height (12.6); both signatures are checked against the accused's registered key |
 | `create_pool` | `asset_a`?, `amount_a`, `asset_b`?, `amount_b`, `public_key`\* | creates the ordered pair's first pool; both sides positive and the omitted asset key means native ZQWX; shares are `isqrt(amount_a * amount_b)`, of which `MINIMUM_LIQUIDITY` (1,000) stay locked for the life of the pool and the creator is credited the rest, so a first deposit whose `isqrt` is at or below the floor is refused |
 | `add_liquidity` | `pool_id`, `amount_a`, `amount_b`, `min_shares`?, `public_key`\* | deposits both sides; mints `min(amount_a * shares / reserve_a, amount_b * shares / reserve_b)` shares and charges only what those shares are worth, so a lopsided deposit keeps its change; `min_shares`, when present, refuses a mint below it |
 | `remove_liquidity` | `pool_id`, `shares`, `public_key`\* | burns the sender's shares and pays both reserves pro rata; a full redemption deletes the pool |
@@ -1075,55 +1075,48 @@ its own asset, with `minted_assets[asset]` (which includes the registration's
 amounts mature after `coinbase_maturity` blocks
 (`immature` becomes spendable) and a body transaction may not imitate a coinbase.
 
-### 10.4 Bonded timeout settlement
+### 10.4 Timeout settlement
 
 A losing seat can always stall, so a flag must settle without its cooperation.
 The lifecycle (implemented in `src/sccp/chain/timeout.py`) is:
 
-1. `timeout_claim` — from one seat of the match, bonded with
-   `bond >= min_timeout_bond`, carrying the certificate, the claimant's own
-   signed `last_move`, and `clock_evidence` whose `final` flag receipt is for
-   ply `last_move.ply + 1`, names the *other* seat, shows `0` ms for that seat
-   and a positive clock for the claimant, matches the certificate's
+1. `timeout_claim` — from one seat of the match, carrying the certificate, the
+   claimant's own signed `last_move`, and `clock_evidence` whose `final` flag
+   receipt is for ply `last_move.ply + 1`, names the *other* seat, shows `0` ms
+   for that seat and a positive clock for the claimant, matches the certificate's
    `time_control`, and carries at least `clock_witness_quorum` signatures from
-   witnesses registered and unexpired at the certificate's epoch. The bond is
-   debited (never the fee's source) and the record gets
+   seats that may witness the certificate's epoch (registered witnesses or the
+   epoch's roster miners, see 8.5). There is **no bond** (docs/design/NO_BOND.md
+   §6): the claim is gated by its fee and its witness quorum. The record gets
    `deadline_height = height + timeout_dispute_window`. Only one claim per match
    may be open.
 2. `timeout_dispute` — from the **accused** seat only, at or before
    `deadline_height`, carrying a later signed move of its own (`ply >
-   last_move.ply`). It returns the bond to the claimant and makes the claim
-   unfinalisable.
+   last_move.ply`). It cancels the claim and makes it unfinalisable.
 3. Finalisation is not a transaction: when a `WinProof` with
    `termination = "time_forfeit"` and `timeout_claim_id` is accepted, the claim
    must exist, match the proof's certificate, be opened by the proof's winner
-   and be undisputed; the bond then returns to the claimant. A claim may only
-   finalise in a block **after** its deadline.
-4. **The stall slash.** The bond makes a *false* claim expensive; the stall
-   slash makes a *real* stall expensive. When finalisation happens, the accused
-   seat pays `min_bond * 1000 / 10000` — 10% of the protocol's miner bond, 50
-   ZQWX on mainnet — which is taken from its bond first and from its spendable
-   balance after that, so unregistering before the claim lands does not escape
-   the charge. The record remembers the charge (`slashed`), so re-finalising the
-   same claim cannot debit twice, and a proof whose loser is not the claim's
-   `accused` seat is refused. The proceeds split 50/30/20
-   (`STALL_CLAIMANT_BPS`, `STALL_QUORUM_BPS`, `STALL_BURN_BPS`): half to the
-   claimant, 30% in equal parts to the witnesses whose final flag receipt
-   settled the claim, and the last 20% burned — burned by *not* crediting it, so
-   a scan of the ledger sees supply shrink. `State.burned` records the resulting
-   total for `/v1/status` (including the rounding dust below), but it is not part
-   of `state_root`: the reduced balances already commit the burn. Any
-   remainder from dividing the witness share stays uncredited with it, for the
-   same reason: there is no account to hold a fraction of a base unit. A seat
-   with nothing left to take pays what it has, and the claim is still finalised:
-   the slash is a cost, not a precondition.
+   and be undisputed. A claim may only finalise in a block **after** its
+   deadline.
+4. **Witness pay.** Settlement does not punish the staller: the flagged seat
+   loses the game and earns nothing, which is punishment enough, and there is no
+   bond to seize. Instead the block that finalises the claim pays the witnesses
+   whose final flag receipt settled it a slice of that block's **mined subsidy**
+   -- `subsidy * witness_time_forfeit_share_bps / 10000`, 10% by default -- taken
+   out of the miner's coinbase so total issuance is unchanged. The slice is split
+   in equal parts across the distinct witnesses named by the `time_forfeit` proofs
+   the block carries, with the integer-division remainder to the lowest-address
+   witness so the credits sum to exactly the slice.
 
 `slash_evidence` covers clock-witness equivocation only: it carries
 `evidence = {witness, receipts}` with exactly two receipts of the same
 `(match_id, kind, ply)`, different contents and valid signatures from the named
-witness. The witness must be registered with a non-zero bond; the bond is burned
-(and added to `State.burned`), the witness is de-registered and
-`banned_until = height + unbond_delay`.
+witness. The witness may be a dedicated registration or a miner on a roster (clock
+witnessing is folded into the miner set, 8.5); there is **no bond** to require
+(docs/design/NO_BOND.md §5). The equivocator forfeits its unvested coinbase
+earnings (`Account.immature`, also added to `State.burned`), its finality weight
+(`miner_stats.wins`) resets to zero, and it is `banned_until = height +
+unbond_delay`.
 Equivocation about proofs (`proof_id` in the payload) is refused here: the only
 on-chain invalidation there is a rejected proof, which block validation already
 handles (section 9).
@@ -1383,11 +1376,11 @@ nothing in it reads a clock, a random source or the network. It holds one
 | --- | --- |
 | `balance`, `immature` | spendable and maturing native ZQWX base units |
 | `assets`, `immature_assets` | spendable and maturing variant-token balances keyed by asset id |
-| `bonded` | locked bond (registration or witness) |
+| `bonded` | historical locked-bond field; **zero on every shipped network** since the chain is bond-free (docs/design/NO_BOND.md) |
 | `nonce` | next valid transaction nonce |
 | `public_key` | the spend key, once known (10.1) |
 | `variant` | the miner's registered chess variant (`standard` is native) |
-| `registered_until_epoch`, `engine`, `unbonding_height`, `banned_until` | registration and bond lifecycle |
+| `registered_until_epoch`, `engine`, `unbonding_height`, `banned_until` | registration metadata; `registered_until_epoch` no longer expires or gates matching, and `unbonding_height` only tracks the vestigial bond |
 
 alongside the proof and match registries (`game_hash -> proof_id`, match id ->
 epoch/round/seats), per-miner stats (wins, games), per-epoch records (beacon,
@@ -1697,8 +1690,9 @@ Validation: `height` is an epoch end and is strictly below the carrying block;
 `block_hash` names an ancestor of the carrying block's parent; every attestation
 names that same checkpoint and network; signers are distinct and on the
 checkpoint's roster; each signature verifies against the public key registered
-at that checkpoint. Weight is `Account.bonded` for each eligible roster seat; on
-a network with `min_bond = 0` each eligible seat weighs one. A set below
+at that checkpoint. Weight is `max(finality_min_weight, miner_stats.wins)` for
+each eligible roster seat -- settled wins read from consensus state
+(docs/design/NO_BOND.md §4), so buying finality means buying wins, not capital. A set below
 
 ```text
 3 * attested_weight >= 2 * total_weight
@@ -1716,10 +1710,11 @@ threshold set for a *different* checkpoint at an already-final height is invalid
 **Equivocation.** `slash_equivocation` carries two `FinalityAttestation`
 objects in `first` and `second`. They must name one signer and one height with
 different `block_hash` values, and both signatures must verify against that
-signer's registered key. The applier burns the account's whole `bonded` balance,
-increments `burned`, removes any witness record on the same account (its bond
-backed both roles), clears unbonding, de-registers at the current epoch and bans
-the account until `height + unbond_delay`.
+signer's registered key. The applier forfeits the account's unvested coinbase
+earnings (`Account.immature`, added to `burned`), resets its finality weight
+(`miner_stats.wins = 0`), removes any witness record on the account, clears
+unbonding, de-registers at the current epoch and bans the account until
+`height + unbond_delay`. There is no bond to burn (docs/design/NO_BOND.md §5).
 
 **Node routes.** `GET /v1/finality` reports the finalised height, the lag and the
 newest checkpoint still collecting signatures plus its weight.
