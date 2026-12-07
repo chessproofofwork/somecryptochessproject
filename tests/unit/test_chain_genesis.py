@@ -440,18 +440,17 @@ def test_a_genesis_token_cannot_premint_supply() -> None:
         parse_genesis_document(UNPINNED, document)
 
 
-def test_the_committed_mainnet_premine_is_six_basis_points_in_three_tranches() -> None:
-    manifest = json.loads((GENESIS_DIR / "mainnet-premine.json").read_text(encoding="utf-8"))
-    tranches = manifest["tranches"]
-    assert len(tranches) == 3
-    assert {tranche["basis_points"] for tranche in tranches} == {2}
-    assert len({tranche["address"] for tranche in tranches}) == 3
+def test_the_committed_mainnet_genesis_has_no_premine() -> None:
+    document = json.loads((GENESIS_DIR / "mainnet.json").read_text(encoding="utf-8"))
+    assert document.get("allocations", []) == []
 
     _block, state = load_genesis(GENESIS_DIR / "mainnet.json", MAINNET)
-    assert MAINNET.max_money is not None
-    assert state.minted == MAINNET.max_money * 6 // 10_000
-    assert state.minted == 12_600 * COINS
+    assert state.minted == 0
     assert state.minted_assets == {}
+    assert state.accounts == {}
+    # C960 is still registered as an ordinary *mined* token, not an allocation.
+    assert C960_VARIANT in state.tokens
+    assert state.tokens[C960_VARIANT].initial_supply == 0
 
 
 def test_testnet_genesis_seeds_a_pool_and_a_completed_bridge() -> None:
