@@ -255,7 +255,8 @@ def test_address_hrps(network: NetworkParams, hrp: str) -> None:
 def test_amounts_are_integer_base_units() -> None:
     assert UNITS_PER_COIN == 100_000_000
     assert TESTNET.subsidy == 50 * UNITS_PER_COIN
-    assert MAINNET.min_bond == 500 * UNITS_PER_COIN
+    # The chain is bond-free (docs/design/NO_BOND.md): there is no bond field.
+    assert not hasattr(TESTNET, "min_bond")
     assert MAINNET.max_money == 21_000_000 * UNITS_PER_COIN
     assert TESTNET.max_money is None
 
@@ -280,12 +281,13 @@ def test_unknown_network_raises() -> None:
 def test_clock_and_timeout_parameters() -> None:
     assert TESTNET.lag_grace_ms == 250
     assert TESTNET.timeout_dispute_window == 4
-    assert TESTNET.min_timeout_bond == 1 * UNITS_PER_COIN
+    # Bond-free (docs/design/NO_BOND.md): timeout claims and clock witnesses lock
+    # no bond; the witness slice of a time-forfeit block's subsidy is 10%.
     assert TESTNET.clock_witness_quorum == 1
-    assert TESTNET.clock_witness_bond == 1 * UNITS_PER_COIN
+    assert TESTNET.witness_time_forfeit_share_bps == 1_000
     assert MAINNET.clock_witness_quorum == 3
-    assert MAINNET.min_timeout_bond == 10 * UNITS_PER_COIN
-    assert MAINNET.clock_witness_bond == 50 * UNITS_PER_COIN
+    assert TESTNET.ban_blocks == 100
+    assert MAINNET.ban_blocks == 1_000
 
 
 def test_each_variant_declares_its_own_time_control() -> None:
@@ -364,7 +366,6 @@ def test_devnet_is_deterministic() -> None:
     assert DEVNET.epoch_length == 1
     assert DEVNET.retarget_enabled is False
     assert DEVNET.wins_required == 1
-    assert DEVNET.min_bond == 0
     assert DEVNET.genesis_timestamp == 1_700_000_000
 
 
@@ -385,9 +386,8 @@ def test_testnet_windows_are_scaled_to_its_block_time() -> None:
     assert TESTNET.mempool_ttl_blocks * TESTNET.target_block_seconds == 64 * 60
     assert TESTNET.snapshot_interval * TESTNET.target_block_seconds == 100 * 60
     assert TESTNET.coinbase_maturity * TESTNET.target_block_seconds == 20 * 60
-    assert TESTNET.unbond_delay * TESTNET.target_block_seconds == 50 * 60
+    assert TESTNET.ban_blocks * TESTNET.target_block_seconds == 50 * 60
     assert TESTNET.timeout_dispute_window * TESTNET.target_block_seconds == 2 * 60
-    assert TESTNET.registration_epochs == 20  # ten 5-minute epochs
 
 
 def test_drand_is_a_network_switch_not_a_per_beacon_choice() -> None:
@@ -438,7 +438,7 @@ INVALID_OVERRIDES: list[dict[str, Any]] = [
     {"lag_grace_ms": 1_001},
     {"timeout_dispute_window": 0},
     {"clock_witness_quorum": 0},
-    {"min_timeout_bond": -1},
+    {"ban_blocks": -1},
 ]
 
 

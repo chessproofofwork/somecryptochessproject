@@ -93,10 +93,7 @@ class TxType(StrEnum):
     TRANSFER = "transfer"
     REGISTER = "register"
     REGISTER_WITNESS = "register_witness"
-    UNREGISTER_WITNESS = "unregister_witness"
     UPDATE_REGISTRATION = "update_registration"
-    UNREGISTER = "unregister"
-    WITHDRAW_BOND = "withdraw_bond"
     AVAILABILITY = "availability"
     REVEAL = "reveal"
     TIMEOUT_CLAIM = "timeout_claim"
@@ -433,14 +430,18 @@ class ClockEvidence(ProtocolModel):
 
 
 class TimeoutClaim(ProtocolModel):
-    """The payload of a bonded ``timeout_claim`` transaction."""
+    """The payload of a ``timeout_claim`` transaction.
+
+    A claim is gated by its fee and its witness quorum, not by capital
+    (docs/design/NO_BOND.md §6): there is no bond field, so a claim has nothing
+    to lock and nothing to refund when it is disputed or finalised.
+    """
 
     network: str = Field(min_length=1, max_length=32)
     match_id: DigestHex
     certificate: MatchCertificate
     last_move: SignedMove
     clock_evidence: ClockEvidence
-    bond: int = Field(gt=0)
 
 
 class GameResult(ProtocolModel):
@@ -509,7 +510,7 @@ class FinalitySet(ProtocolModel):
     """The checkpoint attestations one block carries.
 
     A set may be below the 2/3 threshold: that is how signatures accumulate
-    across blocks. Once the eligible bonded weight reaches the threshold, the
+    across blocks. Once the eligible finality weight reaches the threshold, the
     checkpoint is final and no later block may reorg it.
     """
 

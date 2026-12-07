@@ -55,7 +55,7 @@ sees well-behaved wallets never exercises them:
   availability commitments and roster roles happen on a chain nobody is
   watching. The host's CPU and memory decide how many may actually run. The two
   seats have fixed jobs: one is deliberately slow, so its clock really runs out
-  and the signed flag plus the bonded timeout claim are exercised; the other runs
+  and the signed flag plus the timeout claim are exercised; the other runs
   GNU Chess, so the roster is not a monoculture of one engine.
 
 The bootstrap funds those seats in block 1 (`deploy/bootstrap_testnet_stack.py

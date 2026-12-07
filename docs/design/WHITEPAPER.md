@@ -2,7 +2,7 @@
 
 ## Chess as proof of work
 
-**Whitepaper for protocol v1 · reference implementation 0.67.0 · December 2026**
+**Whitepaper for protocol v1 · reference implementation 0.68.0 · December 2026**
 
 > **Scope.** This document explains how the current reference implementation
 > works end to end: identity, chess proofs, matchmaking, the ledger, consensus,
@@ -1121,29 +1121,22 @@ flag. The pieces are:
 1. **Flag evidence.** A witness-signed `FlagReceipt` says the flagged seat has
    zero milliseconds and the claimant has positive time, at the ply immediately
    after the claimant's last signed move.
-2. **Bonded claim.** The claimant submits a `timeout_claim` with the
-   certificate, the last move, the receipt bundle and a bond of at least
-   `min_timeout_bond`. The claim opens a dispute window.
+2. **Bond-free claim.** The claimant submits a `timeout_claim` with the
+   certificate, the last move and the receipt bundle. The claim is gated by its
+   fee and its witness quorum, not by capital, and it opens a dispute window.
 3. **Dispute.** The accused may submit `timeout_dispute` with a later valid
-   signed move before the deadline. If it does, the claim is cancelled and the
-   bond is returned.
+   signed move before the deadline. If it does, the claim is cancelled.
 4. **Finalisation.** If no valid dispute arrives, a proof with
-   `time_forfeit` references the claim. The claim's bond is returned when the
-   result is finalised.
-5. **The stall slash.** Finalising also charges the flagged seat 10% of the
-   protocol's miner bond (`STALL_SLASH_BPS`): half to the claimant, 30% in equal
-   parts to the witnesses whose flag receipt settled the claim, and 20% burned
-   by not crediting it — with the integer-division dust of the witness share
-   staying uncredited too, because a fraction smaller than a base unit cannot be
-   paid to anyone. The node reports the running total as `burned` in
-   `/v1/status`; that counter is display accounting, not a new `state_root` leaf.
-   The charge comes out of the seat's bond first and its
-   balance after that, so a seat cannot unregister its way out of a stall, and it
-   is charged once per claim. Bonding a claim prices a *false* accusation; this
-   prices the *real* stall the claim proves.
-6. **Witness slashing.** Two conflicting signed receipts from the same witness are
-   `slash_evidence`. The witness bond is slashed, counted by the same `burned`
-   total, and the witness is removed from the active set.
+   `time_forfeit` references the claim and finalises it.
+5. **Witness pay.** Finalising pays the witnesses whose flag receipt settled the
+   claim a slice of the block's mined subsidy (`witness_time_forfeit_share_bps`,
+   10% by default), taken out of the miner's coinbase so total issuance is
+   unchanged. Stalling is **self-punishing**: the flagged seat loses the game and
+   earns nothing, so there is **no separate slash** and no bond to seize.
+6. **Witness equivocation.** Two conflicting signed receipts from the same witness
+   are `slash_evidence`. The equivocator forfeits its unvested coinbase earnings
+   (`Account.immature`) and its finality weight (`miner_stats.wins`) resets to
+   zero; it is banned for `unbond_delay`. There is no witness bond to burn.
 
 The ledger validators and appliers for claims, disputes and witness slashing are
 implemented, and the engine miner builds and locally verifies a timeout claim.
@@ -1331,16 +1324,13 @@ block chain.
 | Type | Purpose |
 | --- | --- |
 | `transfer` | Move spendable balance; an optional `asset` field names a variant token instead of ZQWX |
-| `register` | Register a miner, lock the registration bond and choose a chess variant |
+| `register` | Register a miner as a standing, bond-free identity and choose a chess variant |
 | `register_token` | Permissionlessly create a variant token and fix its immutable asset, ruleset and issuance |
-| `register_witness` | Register a bonded clock witness |
-| `unregister_witness` | End a clock-witness seat and start unbonding its bond |
-| `update_registration` | Change metadata, extend registration, adjust bond |
-| `unregister` | Begin unbonding |
-| `withdraw_bond` | Withdraw a matured bond |
+| `register_witness` | Register a standing, bond-free clock witness |
+| `update_registration` | Change a miner's declared engine fingerprint |
 | `availability` | Commit to play a future epoch |
 | `reveal` | Reveal the availability nonce |
-| `timeout_claim` | Open a bonded claim that an opponent flagged |
+| `timeout_claim` | Open a claim that an opponent flagged |
 | `timeout_dispute` | Answer a claim with a later signed move |
 | `slash_evidence` | Prove clock-witness equivocation |
 | `slash_equivocation` | Prove a finality signer attested two checkpoint hashes at one height |
@@ -1757,18 +1747,13 @@ root. It is loaded from a pinned document; its hash must equal
 `params.genesis_hash`. A network with no pinned hash still parses the document,
 but production callers are expected to pin it.
 
-The genesis state contains the initial allocations. Mainnet allocates 6 basis
-points of the ZQWX cap — 12,600 ZQWX in three 2-basis-point (4,200 ZQWX)
-tranches — as bootstrap capital and no custom-token supply; the public addresses
-are in `genesis/mainnet-premine.json`. The launch plan is standard-chess mining
-first, each tranche is sized for one initial k=3 roster, and C960 is a
-genesis-registered custom token but remains mined-only. The manifest entries are
-currently template keys; each of three custodians will create a wallet and
-supply only public data before launch, when the addresses, document and pinned
-hash are replaced. The handoff and disbursement/renunciation policy are in
-[`BOOTSTRAP.md`](BOOTSTRAP.md). Testnet and devnet include a faucet allocation
-under a published deterministic key, and testnet also seeds a ZQWX/C960 pool
-and a completed ZQWX bridge HTLC. Mainnet has no faucet. Every later block must
+The genesis state contains the initial allocations. Mainnet allocates nothing:
+there is no premine, so every ZQWX and C960 is a mined subsidy and C960 is a
+genesis-registered custom token but remains mined-only. The former three-tranche
+bootstrap plan in [`BOOTSTRAP.md`](BOOTSTRAP.md) is superseded. Testnet and devnet
+include a faucet allocation under a published deterministic key, and testnet also
+seeds a ZQWX/C960 pool and a completed ZQWX bridge HTLC. Mainnet has no faucet.
+Every later block must
 descend from the genesis block; a document with a different genesis hash is a
 different chain.
 
@@ -2022,14 +2007,13 @@ replace them with their own public wallet data before launch. The custody and
 disbursement plan is in [`BOOTSTRAP.md`](BOOTSTRAP.md). Testnet and devnet rewards
 are valueless.
 
-A stall is the one loss a seat can choose instead of playing on, so it has its
-own price: finalising a `time_forfeit` claim charges the flagged seat 10% of the
-protocol's miner bond (50 ZQWX on mainnet). Half goes to the claimant, 30% is
-split between the witnesses whose flag receipt settled the claim, and 20% is
-burned. A fifth of the charge therefore never reaches an account; the chain
-reports the running total as `burned` in `/v1/status`, so the destroyed value is
-visible without adding a consensus leaf, and the witness share is what pays for
-the flag evidence the claimant needed.
+A stall is the one loss a seat can choose instead of playing on. It is
+**self-punishing** -- the flagged seat loses the game and earns nothing -- so
+there is **no separate slash** and no bond to seize. Settlement instead pays the
+witnesses whose flag receipt settled a `time_forfeit` claim a slice of that
+block's mined subsidy (`witness_time_forfeit_share_bps`, 10% by default), taken
+out of the miner's coinbase so total issuance is unchanged. The witness share is
+what pays for the flag evidence the claimant needed.
 
 Trading adds revenue rather than cost. The DEX's `dex_fee_bps` (30 basis points)
 stays in the pool for its LPs and the protocol takes no cut, so a swap moves
@@ -2341,16 +2325,15 @@ sccp --data-dir ./data faucet send --network testnet \
 
 The faucet is a local command that submits a transfer from the published
 deterministic genesis key. It is not a public service and it does not exist on
-mainnet. Mainnet parameters have no faucet; the 6-bps, three-tranche genesis
-allocation and bootstrap policy are described in
-[`BOOTSTRAP.md`](BOOTSTRAP.md),
-[section 14.8](#148-genesis) and `genesis/mainnet-premine.json`.
+mainnet. Mainnet parameters have no faucet and no genesis allocation: there is no
+premine, and every coin is mined. The genesis shape is described in
+[section 14.8](#148-genesis).
 
 ### 18.5 Register and commit availability
 
 ```bash
 sccp --data-dir ./data miner register --network testnet \
-    --key alice.key --bond 10
+    --key alice.key
 
 sccp --data-dir ./data miner availability --network testnet \
     --key alice.key --max-games 3

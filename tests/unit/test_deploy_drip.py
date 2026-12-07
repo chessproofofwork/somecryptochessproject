@@ -70,7 +70,6 @@ def _account(params: NetworkParams = TESTNET) -> dict[str, object]:
         "address": sender,
         "balance": coins_to_units(1_000),
         "immature": 0,
-        "bonded": 0,
         "total": coins_to_units(1_000),
         "nonce": 0,
     }

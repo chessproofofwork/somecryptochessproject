@@ -1,5 +1,11 @@
 # The chain is not producing proofs
 
+> **Bond-free (current).** The witness-renewal deadlock this playbook was written
+> for cannot recur: a clock witness needs no bond and does not expire, and clock
+> witnessing is folded into the miner set (docs/design/NO_BOND.md). A
+> `witnesses: 0` reading now means no miner has committed availability for the
+> epoch, which the availability/reveal path — not a renewal transaction — fixes.
+
 | | |
 | --- | --- |
 | Severity | SEV1 if it cannot recover on its own; SEV2 if a restart or a game settles it |
@@ -77,14 +83,14 @@ no longer registered: `/v1/status` reports `witnesses: 0`, the four fixed seats
 have dropped out of the epoch roster, and the relay opens no rounds, so no game or
 proof can settle. Height still creeps forward on the drip's one-transaction
 heartbeat blocks, which is why a rising height is not evidence that matches are
-running. The `keeper` service renews those registrations before they lapse, so a
-stack of this age that shows none is a keeper problem first: `docker compose ps
-keeper`, then `docker compose logs keeper`. The chain accepts a renewal from
-outside the stack too: `sccp miner renew --extend-epochs N` extends a miner's
-lease and `sccp witness register --key /stack/keys/witness-N.key` refreshes a
-witness seat, each carrying the bond it already holds. Run those against the
-node's data directory before resetting, and treat `docker compose down -v` plus a
-fresh deploy as the last resort rather than the fix (see
+running. Seats are standing and bond-free (docs/design/NO_BOND.md §3), so they do
+not lapse; if `/v1/status` reports no witnesses the seat is *unregistered* (a reset
+chain or a key that was never posted), which is a keeper problem first:
+`docker compose ps keeper`, then `docker compose logs keeper`. The chain accepts a
+registration from outside the stack too: `sccp miner register --engine ...` and
+`sccp witness register --key /stack/keys/witness-N.key`, each fee-only. Run those
+against the node's data directory before resetting, and treat `docker compose down
+-v` plus a fresh deploy as the last resort rather than the fix (see
 [`RUNBOOK.md`](RUNBOOK.md)).
 
 **2. Games end, but as draws.** Draws produce no proof, by consensus. If the

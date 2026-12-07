@@ -1042,15 +1042,13 @@ def verify_timeout_claim(
     lag_grace_ms: int = DEFAULT_LAG_GRACE_MS,
     expected_time_control: TimeControl | None = None,
 ) -> Color:
-    """Verify a bonded timeout claim and return the winner's seat.
+    """Verify a timeout claim and return the winner's seat.
 
     The claim is the refused-result path: the winner presents its last signed
-    move plus a complete clock bundle. Chain-level checks (bond locking, the
-    dispute window and the claim registry) belong to the transaction layer; this
-    function validates every field the chain would otherwise have to trust.
+    move plus a complete clock bundle. Chain-level checks (the dispute window and
+    the claim registry) belong to the transaction layer; this function validates
+    every field the chain would otherwise have to trust.
     """
-    if claim.bond <= 0:
-        raise ClockError("a timeout claim must lock a positive bond")
     if claim.network != certificate.network:
         raise ClockError("timeout claim and certificate name different networks")
     if claim.match_id != certificate.match_id:

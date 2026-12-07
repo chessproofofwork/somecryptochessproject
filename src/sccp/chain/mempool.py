@@ -8,8 +8,9 @@ nonce is not. The pool keeps one entry per ``(sender, nonce)`` and one entry per
 ``(from, nonce)``" true above the chain as well as on it.
 
 Ordering is deterministic: senders take turns by the fee of their next
-transaction (ties broken by address), and each sender's transactions stay in
-nonce order. Two nodes with the same pool therefore build the same block body.
+transaction, and among senders paying the same fee the order rotates with the
+block height so no sender is starved. Each sender's transactions stay in nonce
+order. Two nodes with the same pool therefore build the same block body.
 """
 
 from __future__ import annotations
@@ -499,7 +500,21 @@ class Mempool:
                     progressed = False
                     continue
                 break
-            ready.sort(key=lambda item: (-item[0], item[1]))
+            # Highest fee first, then a height-rotated tie-break among the
+            # senders whose next transaction pays the same fee. Flat fees are
+            # the norm (every ordinary transaction pays ``min_fee``), so a plain
+            # ``sender`` tie-break let one low address win every proofless
+            # heartbeat block and starve everyone else -- including the witness
+            # renewals a live testnet needs to reach quorum. Rotating the
+            # tie-break by ``height`` gives every pending sender a turn within
+            # ``len(senders)`` blocks while staying a pure function of the pool
+            # and the block height, so two nodes still build the same body.
+            senders = sorted({item[1] for item in ready})
+            rotation = height % len(senders)
+            rank = {
+                sender: (index - rotation) % len(senders) for index, sender in enumerate(senders)
+            }
+            ready.sort(key=lambda item: (-item[0], rank[item[1]]))
             entries = ready[0][2]
             entry = entries[0]
             if used + entry.size > cap:

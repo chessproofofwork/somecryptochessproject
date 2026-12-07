@@ -1,12 +1,17 @@
 # Bonds: what is locked, what is returned, what is forfeited
 
-> Status: sections 1-3 are normative for implemented consensus behaviour and
+> **Superseded by [`NO_BOND.md`](NO_BOND.md).** The chain is now **bond-free**:
+> `min_bond`, `clock_witness_bond` and `min_timeout_bond` are zero on every shipped
+> network and no capital is ever locked. This page is kept as the record of the
+> *historical* bonded design and its slashes; where it and `NO_BOND.md` disagree,
+> `NO_BOND.md` and the code win.
+>
+> Status (historical): sections 1-3 were normative for the bonded chain and
 > descriptive of the code. Finality checkpoints, the header attestation set,
 > finalized-height state and `slash_equivocation` ship in this tree.
 > [`ECONOMICS.md`](ECONOMICS.md) asks what a bond *prices*; this page records
-> what the chain actually does with it, and is the reference for every implemented
-> bond and slash. Wire formats are in [`PROTOCOL.md`](PROTOCOL.md) 10.2, 10.4 and
-> 12.6.
+> what the chain did with it. Wire formats are in [`PROTOCOL.md`](PROTOCOL.md)
+> 10.2, 10.4 and 12.6.
 
 A bond here is **locked capital, not a fee**. Moving coins into a bond does not
 spend them: `Account.balance` falls and `Account.bonded` rises, and

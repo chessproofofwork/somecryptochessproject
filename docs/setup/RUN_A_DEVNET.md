@@ -61,7 +61,7 @@ sccp --version
 ```
 
 ```text
-sccp 0.67.0 (protocol v1)
+sccp 0.68.0 (protocol v1)
 ```
 
 `-e` keeps `src/sccp` in place, so an edit to the checkout is the code you run.
@@ -829,12 +829,12 @@ submits it to `--node`, so the two must be the same chain:
 ```bash
 export SCCP_WALLET_PASSPHRASE='devnet-passphrase'
 
-# 1. announce the miner: the engine fingerprint and the bond. Devnet's minimum
-#    bond is zero, so --bond 0 is enough (testnet wants 10).
+# 1. announce the miner: the engine fingerprint. Registration is standing and
+#    bond-free, so it costs only the fee.
 sccp --network devnet --data-dir .devnet miner register --key miner.key \
-     --engine mock-v1:0123456789abcdef --bond 0 \
+     --engine mock-v1:0123456789abcdef \
      --node http://127.0.0.1:8645
-# registered sccpt1q82apc... with a 0.00000000 bond
+# registered sccpt1q82apc... with engine mock-v1:0123456789abcdef
 # txid: 8230ceb3f3dc...
 
 # 2. commit availability; keep the printed secret.

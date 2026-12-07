@@ -327,7 +327,7 @@ function Table({
   const epochData = epochView.data;
   const tokens = useTokenRegistry().tokens;
   const registeredVariant =
-    accountData !== undefined && accountData.registered_until_epoch !== null
+    accountData !== undefined && accountData.public_key !== null
       ? (accountData.variant ?? "standard")
       : null;
   const variant = registeredVariant ?? selectedVariant ?? tokens[0]?.variant ?? "standard";
@@ -392,9 +392,9 @@ function Table({
       if (params === undefined || accountData === undefined) {
         throw new Error("the node has not answered yet");
       }
-      if (accountData.balance + accountData.bonded < params.min_bond + params.min_fee) {
+      if (accountData.balance < params.min_fee) {
         throw new Error(
-          `a bond of ${params.min_bond} plus a fee of ${params.min_fee} base units is not funded yet`,
+          `a fee of ${params.min_fee} base units is not funded yet`,
         );
       }
       const tx = signTransaction(
@@ -404,7 +404,6 @@ function Table({
           sender: address,
           nonce: accountData.nonce,
           fee: params.min_fee,
-          bond: params.min_bond,
           engine: ENGINE,
           variant,
           publicKeyHex: hybridPublicKeyHex(keypair),
@@ -742,7 +741,7 @@ function Table({
           />
         )}
         <KeyValue label="ZQWX balance">
-          {`${formatAmount(accountData.balance)} spendable · ${formatAmount(accountData.bonded)} bonded`}
+          {`${formatAmount(accountData.balance)} spendable`}
         </KeyValue>
         {tokens
           .filter((token) => !token.native)
@@ -757,9 +756,9 @@ function Table({
           ))}
         <KeyValue label="Nonce">{formatInteger(accountData.nonce)}</KeyValue>
         <KeyValue label="Registration">
-          {accountData.registered_until_epoch === null
+          {accountData.public_key === null
             ? "not registered"
-            : `through epoch ${accountData.registered_until_epoch}`}
+            : "standing (never expires)"}
         </KeyValue>
         <KeyValue label="Engine fingerprint">{accountData.engine ?? ENGINE}</KeyValue>
       </Section>
@@ -768,14 +767,14 @@ function Table({
 
       <Section title="Registration" subtitle="signed transactions, then two epochs of patience">
         <Text variant="bodyMedium" style={styles.muted}>
-          {`Register for ${variantTitle} with a bond, commit availability for epoch ${nextTarget} during this epoch, reveal the nonce in epoch ${nextTarget - 1}. The chain then opens epoch ${nextTarget}'s roster with this address on it, and the relay pairs that roster from the epoch's beacon.`}
+          {`Register for ${variantTitle}, commit availability for epoch ${nextTarget} during this epoch, reveal the nonce in epoch ${nextTarget - 1}. The chain then opens epoch ${nextTarget}'s roster with this address on it, and the relay pairs that roster from the epoch's beacon.`}
         </Text>
         <HelperText type="info" visible>
           {prizeToken === undefined
             ? "This network has no token metadata loaded yet."
             : prizeToken.native
-              ? "Winning standard proofs mint native ZQWX; the bond and every fee are ZQWX too."
-              : `Winning ${variantTitle} proofs mint ${prizeToken.symbol}; the bond and every fee are still paid in ZQWX.`}
+              ? "Winning standard proofs mint native ZQWX; every fee is ZQWX too."
+              : `Winning ${variantTitle} proofs mint ${prizeToken.symbol}; every fee is still paid in ZQWX.`}
         </HelperText>
         <View style={styles.actions}>
           <Button
@@ -793,7 +792,7 @@ function Table({
             disabled={
               busy !== null ||
               pendingTx !== null ||
-              accountData.registered_until_epoch !== null
+              accountData.public_key !== null
             }
           >
             {pendingTx?.label === "register" ? "Register pending" : "Register"}
@@ -1064,7 +1063,7 @@ function Table({
             </KeyValue>
             {match.result.termination === "time_forfeit" && (
               <HelperText type="info" visible>
-                This one ended on the relay&apos;s clock. A flag settles through a bonded timeout
+                This one ended on the relay&apos;s clock. A flag settles through a timeout
                 claim backed by the relay&apos;s witness receipts; a browser seat cannot open that
                 claim, so this page can only record the result.
               </HelperText>
@@ -1151,9 +1150,9 @@ function stageText(stage: Stage | null): string {
     case null:
       return "Reading the chain and the relay…";
     case "fund":
-      return "Fund the seat. A bond and a fee have to be on chain before it can register.";
+      return "Fund the seat. A fee has to be on chain before it can register.";
     case "register":
-      return "Register for the selected variant. The bond, engine fingerprint and variant are what the certificate will commit to.";
+      return "Register for the selected variant. The engine fingerprint and variant are what the certificate will commit to.";
     case "commit":
       return "Commit availability for the epoch two ahead. The reveal comes in the epoch before it opens.";
     case "wait-for-reveal":

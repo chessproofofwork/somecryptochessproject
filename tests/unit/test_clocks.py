@@ -1147,7 +1147,6 @@ def test_timeout_claim_validates_its_fields(signed_match) -> None:
         certificate=certificate,
         last_move=last_move,
         clock_evidence=evidence,
-        bond=1,
     )
     kwargs = {
         "certificate": certificate,
@@ -1157,9 +1156,6 @@ def test_timeout_claim_validates_its_fields(signed_match) -> None:
         "max_plies": signed_match.params.max_plies,
     }
     assert verify_timeout_claim(claim, **kwargs) == "white"
-
-    with pytest.raises(ClockError, match="positive bond"):
-        verify_timeout_claim(claim.model_copy(update={"bond": 0}), **kwargs)
 
     wrong = certificate.model_copy(update={"match_id": "00" * 32})
     with pytest.raises(ClockError, match="does not belong"):

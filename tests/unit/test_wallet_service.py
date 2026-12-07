@@ -31,17 +31,16 @@ def test_the_service_reports_the_network_and_addresses(live_chain: Any) -> None:
         wallet.account("sccpt1qunknown")
 
 
-def test_balances_split_spendable_immature_and_bonded(live_chain: Any) -> None:
+def test_balances_split_spendable_and_immature(live_chain: Any) -> None:
     chain = live_chain.chain
     wallet = WalletService(DEVNET, chain.state, chain=chain)
     alice = live_chain.accounts["alice"].address
     balance = wallet.balance(alice)
     assert isinstance(balance, Balance)
     assert balance.address == alice
-    assert balance.total == balance.spendable + balance.immature + balance.bonded
+    assert balance.total == balance.spendable + balance.immature
     assert balance.spendable == 100 * COINS - 3 * DEVNET.min_fee
     assert balance.immature == 0
-    assert balance.bonded == 0
 
 
 def test_the_minimum_fee_is_enforced(live_chain: Any) -> None:
@@ -101,17 +100,15 @@ def test_a_refused_transfer_names_coins_and_the_local_chain(live_chain: Any) -> 
     assert "--data-dir" in message
 
 
-def test_register_respects_the_minimum_bond(live_chain: Any) -> None:
+def test_register_is_standing_and_costs_only_the_fee(live_chain: Any) -> None:
     chain = live_chain.chain
-    params = DEVNET.model_copy(update={"min_bond": 1_000})
-    wallet = WalletService(params, chain.state)
+    wallet = WalletService(DEVNET, chain.state, chain=chain)
     alice = live_chain.accounts["alice"]
     tx = wallet.build_register(alice.keypair, engine="mock-v1")
-    assert tx.payload["bond"] == 1_000
     assert tx.type is TxType.REGISTER
+    assert "bond" not in tx.payload
     assert "endpoint" not in tx.payload
-    with pytest.raises(WalletServiceError, match="below the minimum"):
-        wallet.build_register(alice.keypair, engine="mock-v1", bond=999)
+    validate_transaction(tx, DEVNET, chain.state, height=chain.height + 1)
 
 
 def test_register_token_builds_a_signed_variant_registration(live_chain: Any) -> None:
@@ -366,7 +363,6 @@ def _account_view(address: str, *, spendable: int = 50 * COINS, nonce: int = 4) 
         "address": address,
         "balance": spendable,
         "immature": 0,
-        "bonded": 0,
         "total": spendable,
         "nonce": nonce,
     }

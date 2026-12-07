@@ -65,7 +65,7 @@ FROM_SEED = b"\x07" * 32
 
 
 def _params():
-    return DEVNET.model_copy(update={"min_bond": 0})
+    return DEVNET
 
 
 def _funded_state(keypair, *, amount: int = 10_000) -> tuple[State, str, str]:

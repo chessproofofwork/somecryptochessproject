@@ -27,6 +27,7 @@ from sccp.chain.block import (
     minted_variant_rewards,
     proofless_allowed,
     required_proofs,
+    witness_forfeit_payouts,
 )
 from sccp.chain.chain import Chain, Reorg
 from sccp.chain.difficulty import (
@@ -286,7 +287,12 @@ class BlockBuilder:
             minted_assets=work.minted_assets,
             variants=work.variant_params(),
         )
-        value = subsidy + fees
+        # The time-forfeit witness slice is taken out of the subsidy and paid to
+        # the settling witnesses; the miner's coinbase is reduced by exactly that
+        # slice, mirroring ``connect_block`` (docs/design/NO_BOND.md §6).
+        payouts = witness_forfeit_payouts(work, params, proofs, subsidy)
+        witness_slice = sum(payouts.values())
+        value = subsidy - witness_slice + fees
         coinbase = make_coinbase(
             miner,
             value,
@@ -294,6 +300,9 @@ class BlockBuilder:
             variant_rewards=rewards,
         )
         work.credit_coinbase(miner, value, height)
+        for address, amount in payouts.items():
+            work.ensure(address).balance += amount
+            work.minted += amount
         for asset, amount in rewards.items():
             work.credit_asset_coinbase(miner, asset, amount, height)
 

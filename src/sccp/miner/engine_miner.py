@@ -2,7 +2,7 @@
 
 ``EngineMiner`` is a library, not a process: it polls a relay through
 :class:`RelayClient`, plays the moves it is assigned, signs them with its own
-verified clock, co-signs results it can reproduce, submits bonded timeout claims
+verified clock, co-signs results it can reproduce, submits timeout claims
 only when its evidence verifies, and announces the resulting win proof to a node.
 The CLI and the devnet drive the same object, which is what makes the whole loop
 testable in-process over ASGI transports.
@@ -186,7 +186,7 @@ class MinerConfig:
     """
 
     submit_timeout_claims: bool = True
-    """Submit a bonded ``timeout_claim`` when this miner wins on time.
+    """Submit a ``timeout_claim`` when this miner wins on time.
 
     On by default. The claim still needs ``node_url`` (the node that receives
     the transaction) and at least one trusted :attr:`witness_keys` entry, because
@@ -784,7 +784,6 @@ class EngineMiner:
         self,
         state: State,
         *,
-        bond: int,
         engine: str | None = None,
     ) -> Transaction:
         """A signed registration transaction for ``state``'s next nonce."""
@@ -792,7 +791,6 @@ class EngineMiner:
         return service.build_register(
             self.config.keypair,
             engine=engine or self.engine.fingerprint,
-            bond=bond,
         )
 
     def plan_availability(
@@ -1360,7 +1358,7 @@ class EngineMiner:
         """Handle a match the relay ended on time.
 
         A flagged game is never co-signed: the losing seat simply stops
-        answering, so the settlement is a bonded ``timeout_claim`` backed by the
+        answering, so the settlement is a ``timeout_claim`` backed by the
         relay's receipts. The winner assembles and locally verifies that claim;
         the loser records the loss and signs nothing.
         """
@@ -1473,7 +1471,7 @@ class EngineMiner:
         witnesses: Sequence[tuple[str, HybridKeypair]] = (),
         bundle: ClockBundle | None = None,
     ) -> TimeoutClaim | None:
-        """Assemble a bonded claim, or refuse when the evidence is incomplete.
+        """Assemble a timeout claim, or refuse when the evidence is incomplete.
 
         ``bundle`` is the relay's clock bundle: when present the claim carries
         the relay's witness-signed receipts and flag receipt verbatim, which is
@@ -1570,7 +1568,6 @@ class EngineMiner:
             certificate=state.certificate,
             last_move=SignedMove.model_validate(last.model_dump(mode="json", exclude={"clock_ms"})),
             clock_evidence=evidence,
-            bond=max(self.config.params.min_timeout_bond, 1),
         )
         public_keys = self.config.witness_key_map
         public_keys.update({address: keypair.public_key_hex for address, keypair in witnesses})

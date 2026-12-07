@@ -5,6 +5,62 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
+## [0.68.0] - 2026-12-07
+
+The chain with nothing to premine and nothing to bond. Two structural deletions
+land together: mainnet genesis mints no coin, and the bond/lease layer is gone
+rather than left inert. The bond machinery was also the root of the testnet
+stall -- a fixed-seat miner registered once and let its lease lapse, the epoch
+roster came up empty, every round settled a draw while `/v1/status` still
+reported the miners alive -- so deleting it is the fix, not a cosmetic
+simplification.
+
+### Removed
+
+- **The mainnet premine.** `genesis/mainnet.json` now mints nothing:
+  `scripts/make_genesis.py` no longer injects funding allocations and
+  `genesis/mainnet-premine.json` is deleted. Testnet and devnet faucet grants
+  stay as test fixtures. The rules hash and every network's genesis pin move.
+- **Bonds and leases.** Config drops `min_bond`, `min_timeout_bond`,
+  `clock_witness_bond` and `registration_epochs`; `Account` drops `bonded`,
+  `unbonding_height` and `registered_until_epoch`; `WitnessRecord` drops `bond`
+  and `until_epoch`; `TimeoutClaimRecord` drops `bond` and `slashed`.
+- **Bond transactions and rules.** `withdraw_bond`, `unregister` and
+  `unregister_witness` are gone, and so are the stall slash, the bond-weighted
+  finality fallback and `TxFailure.BOND`.
+- **Bond CLI and tooling.** `sccp miner renew`, `sccp witness unregister`,
+  `sccp witness withdraw` and every `--bond` flag are removed; the keeper's
+  bond top-up logic is gone with them.
+
+### Changed
+
+- **Registration is standing.** `register` and `register_witness` are fee-only
+  and never expire, so a seat cannot lapse into unplayability. The keeper is now
+  a registration keeper: it re-posts a *missing* `register`/`register_witness`
+  and nothing renews or lapses.
+- **Equivocation punishes without a bond.** A double-signed block still burns the
+  unvested coinbase, resets the seat's weight and bans it for `ban_blocks`
+  (`unbond_delay` renamed); there is no bond to burn, and a stalled roster is no
+  longer slashed.
+- **API and web UI.** `AccountView` drops the bond/lease/expiry fields and gains
+  `clock_witness`; registered state keys on `public_key !== null` across
+  `types.ts`, `playStage`, `tx.buildRegister`, and the `Play`/`AccountView`/
+  `Wallet` views.
+- **Light client.** `src/sccp/light` needed no code change -- it verifies
+  headers and witness proofs and never held a ledger or a bond -- and follows
+  the new genesis pin like the full node.
+- Regenerated genesis (all networks), the OpenAPI fixture and web vectors so the
+  committed artifacts match the bond-free, premine-free tree.
+
+### Tests
+
+- `test_witness.py` rewritten around standing registration; keeper, deploy,
+  wallet, state, pq and CLI suites updated; new
+  `test_the_committed_mainnet_genesis_has_no_premine`.
+- Docs rewritten for the new model: `NO_BOND.md`, `BOOTSTRAP.md`, `PROTOCOL.md`,
+  `WHITEPAPER.md`, `THREAT_MODEL.md`, `IMPLEMENTATION_PLAN.md`, `RUNBOOK.md`,
+  `CHAIN_STALLED.md`, `BIG_PICTURE.md`, the tutorials and `deploy/README.md`.
+
 ## [0.67.0] - 2026-12-07
 
 The seat that was registered and could not play. A miner's seat is two things -- a

@@ -20,10 +20,11 @@ from sccp.chain.block import (
     header_payload,
     merkle_root_of,
     required_proofs,
+    witness_forfeit_payouts,
 )
 from sccp.chain.genesis import load_genesis
 from sccp.chain.mempool import Mempool
-from sccp.chain.state import ZERO_HASH
+from sccp.chain.state import ZERO_HASH, State
 from sccp.config import CHESS960_ASSET_ID, DEVNET, MAINNET, NetworkParams
 from sccp.errors import BlockValidationError
 from sccp.miner.block_builder import BlockBuilder
@@ -644,3 +645,42 @@ def test_the_proof_context_is_built_once_per_epoch_per_block(
     assert seen[0][1] is seen[1][1]
     assert seen[0][2] == seen[1][2]
     assert seen[0][3] == seen[1][3]
+
+
+def test_witness_forfeit_payouts_split_the_subsidy_slice() -> None:
+    """A time-forfeit block pays its witnesses a 10% slice, split exactly.
+
+    The ``witness_time_forfeit_share_bps`` share of the block subsidy (1000 bps on
+    devnet) is divided equally across the distinct witnesses named by the
+    ``time_forfeit`` proofs, and the integer-division remainder goes to the
+    lowest-address witness so the credits sum to exactly the slice. With no
+    time-forfeit proof, nobody is paid (docs/design/NO_BOND.md §6).
+    """
+    from types import SimpleNamespace
+
+    params = DEVNET
+    assert params.witness_time_forfeit_share_bps == 1_000
+    state = State(params=params, height=10, timestamps=[1_700_000_000])
+    addresses = ["sccpt1-witness-a", "sccpt1-witness-b", "sccpt1-witness-c"]
+    final = SimpleNamespace(witnesses=[SimpleNamespace(witness=address) for address in addresses])
+    claim = SimpleNamespace(clock_evidence=SimpleNamespace(final=final))
+    state.timeout_claims["claim"] = claim
+    proof = SimpleNamespace(
+        termination="time_forfeit", timeout_claim_id="claim", clock_evidence=None
+    )
+    subsidy = params.subsidy
+
+    payouts = witness_forfeit_payouts(state, params, [proof], subsidy)
+
+    slice_total = subsidy * params.witness_time_forfeit_share_bps // 10_000
+    assert sum(payouts.values()) == slice_total
+    assert set(payouts) == set(addresses)
+    ordered = sorted(addresses)
+    each = slice_total // len(ordered)
+    assert payouts[ordered[0]] == each + slice_total - each * len(ordered)
+    for address in ordered[1:]:
+        assert payouts[address] == each
+
+    # No time-forfeit proof, or no subsidy, pays nobody.
+    assert witness_forfeit_payouts(state, params, [], subsidy) == {}
+    assert witness_forfeit_payouts(state, params, [proof], 0) == {}

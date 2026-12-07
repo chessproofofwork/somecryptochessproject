@@ -810,13 +810,10 @@ def node_account(
     typer.echo(f"address:      {_document_text(document, 'address')}")
     typer.echo(f"spendable:    {_coins(_document_int(document, 'balance'))}")
     typer.echo(f"immature:     {_coins(_document_int(document, 'immature'))}")
-    typer.echo(f"bonded:       {_coins(_document_int(document, 'bonded'))}")
     typer.echo(f"total:        {_coins(_document_int(document, 'total'))}")
     typer.echo(f"nonce:        {_document_int(document, 'nonce')}")
-    registered = _optional_int(document, "registered_until_epoch")
-    typer.echo(
-        f"registered:   {'until epoch ' + str(registered) if registered is not None else 'no'}"
-    )
+    registered = document.get("public_key")
+    typer.echo(f"registered:   {'yes' if registered else 'no'}")
     typer.echo(f"variant:      {_document_text(document, 'variant')}")
     for key in ("engine", "public_key"):
         value = document.get(key)

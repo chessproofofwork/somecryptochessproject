@@ -83,8 +83,6 @@ def _matchable_state(params: NetworkParams, addresses: Sequence[str]) -> State:
         account = state.ensure(address)
         account.public_key = f"{index:02x}" * 1985
         account.engine = "mock-v1"
-        account.bonded = params.min_bond
-        account.registered_until_epoch = epoch + 10
         state.availability[epoch][address] = Availability(
             network=params.network_id,
             miner=address,

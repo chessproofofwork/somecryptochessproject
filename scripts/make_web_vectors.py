@@ -233,7 +233,6 @@ def build_ledger_vectors() -> dict[str, object]:
         payload={
             "public_key": keypair.public_key_hex,
             "engine": "sccp-web/hand-play-1",
-            "bond": DEVNET.min_bond,
         },
     )
     signed = sign_transaction(keypair, unsigned)

@@ -359,7 +359,6 @@ def test_the_relay_flag_settles_as_a_verifiable_timeout_claim(signed_match: Any)
                 "receipts": bundle["receipts"],
                 "checkpoint": bundle["checkpoint"],
             },
-            "bond": DEVNET.min_timeout_bond,
         }
     )
     witness_key = witness_keypair.public_key_hex
@@ -546,7 +545,6 @@ class _ClaimNode:
             "address": address,
             "balance": self.balance,
             "immature": 0,
-            "bonded": 0,
             "total": self.balance,
             "nonce": self.nonce,
         }
@@ -659,9 +657,7 @@ def test_a_miner_submits_a_flag_claim_and_queues_its_proof(signed_match: Any) ->
         account.balance = 100 * 100_000_000
     chain_state.witnesses[witness_address] = WitnessRecord(
         public_key=witness.public_key_hex,
-        bond=DEVNET.clock_witness_bond,
         registered_at_height=0,
-        until_epoch=1_000,
     )
     validate_transaction(transaction, DEVNET, chain_state, height=node.height)
     apply_transaction(chain_state, transaction, height=node.height)

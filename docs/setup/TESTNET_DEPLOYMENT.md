@@ -137,27 +137,26 @@ service command) or accept that the stack stops at its first boundary. A failure
 here is visible in the bootstrap log as `cannot fetch drand round ... 425 Too
 Early` (the round has not been published yet) or a 404 (the URL is not drand's).
 
-## Match window and registration lifetime
+## Registration and the seat keeper
 
-The bootstrap registers the four fixed miners and the three witnesses once, for
-`registration_epochs` (20 testnet epochs: five blocks each at a 30-second target,
-so roughly 50 minutes). The two role seats are funded by the bootstrap in block 1
-(`--seat-count`) and register themselves when the traffic fleet starts them, from
-their own keys and nonces, so seating them needs no faucet transaction; they
-re-register only when it starts them again. The `keeper` service is what carries
-the fixed four and the three witnesses past their lease: it polls each seat's
-registration, and when one is within `--lead-epochs` (five, by default) of its
-last epoch it signs the renewal -- `update_registration` for a miner,
-`register_witness` for a witness, both carrying the bond the seat already holds
-rather than locking a second one. Without it a deploy has a finite match window:
-after it the bootstrap registrations have lapsed, `/v1/status` reports
-`witnesses: 0`, and the relay opens no rounds. The node API and the drip still
-run, so height keeps advancing on one-transaction heartbeat blocks, but no game
-or proof can settle. Nothing is unrecoverable even then -- the seats are
-renewable by hand (`sccp miner renew --extend-epochs N`,
-`sccp witness register --key /stack/keys/witness-N.key`) -- but with the keeper
-running it no longer comes to that, and `down -v` plus a fresh bootstrap stays
-the supported reset rather than the only way back.
+Seats are standing and bond-free (docs/design/NO_BOND.md §3): a miner is
+matchable once it has a registered key and is not banned, and a clock witness
+counts toward quorum for as long as its record exists. Registration does not
+expire, so there is no match window to extend.
+
+The bootstrap registers the four fixed miners and the three witnesses once. The
+two role seats are funded by the bootstrap in block 1 (`--seat-count`) and
+register themselves when the traffic fleet starts them, from their own keys and
+nonces, so seating them needs no faucet transaction. The `keeper` service keeps a
+fresh or reset chain complete: it polls each fixed seat's account and, when the
+key is not registered (`/v1/accounts/ADDRESS` reports no `public_key`, or
+`clock_witness: false` for a witness), it posts `register` / `register_witness`
+-- fee only, no bond. A banned key is refused and reported. With every seat
+registered, `/v1/status` reports a non-zero witness count and the relay opens
+rounds; if a fixed seat's account cannot pay the fee the keeper logs it and the
+seat is registered by hand (`sccp miner register --key ...`,
+`sccp witness register --key ...`). `down -v` plus a fresh bootstrap stays the
+supported reset.
 
 ## Monthly cost estimate
 

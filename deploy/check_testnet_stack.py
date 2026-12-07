@@ -77,7 +77,7 @@ def check_witness(relay_status: Mapping[str, object], *, required: bool = True) 
     """The relay's witness address, or a failure when the stack should have one.
 
     A relay without ``--witness-key`` publishes unsigned receipts, so a flagged
-    game cannot become a bonded ``timeout_claim``: the timeout half of the
+    game cannot become a ``timeout_claim``: the timeout half of the
     protocol is dead on that deployment. That is worth failing a deploy over.
     """
     witness = relay_status.get("witness")

@@ -49,7 +49,6 @@ def _account_payload(node: NodeService, address: str) -> dict[str, object]:
         "address": address,
         "balance": account.balance,
         "immature": account.immature,
-        "bonded": account.bonded,
         "total": account.total,
         "nonce": account.nonce,
         "assets": dict(account.assets),

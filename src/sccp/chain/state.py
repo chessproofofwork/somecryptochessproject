@@ -92,7 +92,7 @@ def reveal_deadline_tip(epoch: int, params: NetworkParams) -> int:
 
 @dataclass(slots=True)
 class Account:
-    """One account's balances, bond, nonce and registration metadata.
+    """One account's balances, nonce and registration metadata.
 
     ``balance`` is the native ZQWX coin. ``assets`` holds custom token balances
     keyed by their derived asset id; both have a matching ``immature`` counter for
@@ -107,14 +107,8 @@ class Account:
     """Spendable variant-token balances keyed by asset id."""
     immature_assets: dict[str, int] = field(default_factory=dict)
     """Variant-token coinbase value still waiting for maturity."""
-    bonded: int = 0
-    """Bonded balance: owned by the account, unspendable until unbonding."""
-    unbonding_height: int | None = None
-    """Height at which the bond becomes withdrawable, once unbonding has started."""
     nonce: int = 0
     """Next valid transaction nonce."""
-    registered_until_epoch: int | None = None
-    """Last epoch for which the account is a registered miner, if any."""
     engine: str | None = None
     """Engine fingerprint declared at registration."""
     variant: str = "standard"
@@ -129,7 +123,7 @@ class Account:
     """Variant ``(credit_height, amount, asset_id)`` rewards waiting for maturity."""
 
     def __post_init__(self) -> None:
-        for name in ("balance", "immature", "bonded", "nonce"):
+        for name in ("balance", "immature", "nonce"):
             value = getattr(self, name)
             if not isinstance(value, int) or isinstance(value, bool) or value < 0:
                 raise StateError(f"account {name} must be a non-negative integer")
@@ -142,8 +136,8 @@ class Account:
 
     @property
     def total(self) -> int:
-        """Everything the account owns: spendable, immature and bonded."""
-        return self.balance + self.immature + self.bonded
+        """Everything the account owns: spendable plus immature."""
+        return self.balance + self.immature
 
     def clone(self) -> Account:
         """A copy that shares nothing mutable with this account.
@@ -151,7 +145,7 @@ class Account:
         ``State.copy`` needs every account to be independent of the state it
         came from, and this is the hot path: at 50,000 accounts the snapshot
         round-trip costs ~290 ms per connected block and ``deepcopy`` is slower
-        still, while assigning the fourteen fields directly costs ~78 ms. Going
+        still, while assigning the eleven fields directly costs ~78 ms. Going
         through ``__init__`` is what makes the naive version slow, and
         re-validating a value that was already validated buys nothing, so the
         clone is built empty and filled. Every mutable field -- the asset maps
@@ -162,10 +156,7 @@ class Account:
         cloned.immature = self.immature
         cloned.assets = dict(self.assets)
         cloned.immature_assets = dict(self.immature_assets)
-        cloned.bonded = self.bonded
-        cloned.unbonding_height = self.unbonding_height
         cloned.nonce = self.nonce
-        cloned.registered_until_epoch = self.registered_until_epoch
         cloned.engine = self.engine
         cloned.variant = self.variant
         cloned.public_key = self.public_key
@@ -184,10 +175,7 @@ class Account:
         document: dict[str, object] = {
             "balance": self.balance,
             "immature": self.immature,
-            "bonded": self.bonded,
-            "unbonding_height": self.unbonding_height,
             "nonce": self.nonce,
-            "registered_until_epoch": self.registered_until_epoch,
             "engine": self.engine,
             "public_key": self.public_key,
             "banned_until": self.banned_until,
@@ -206,21 +194,13 @@ class Account:
         return document
 
     @classmethod
-    def from_dict(cls, document: Mapping[str, object]) -> Account:  # noqa: C901  complexity 21
+    def from_dict(cls, document: Mapping[str, object]) -> Account:
         """Rebuild an account from :meth:`as_dict` output."""
 
         def _int(key: str, default: int = 0) -> int:
             value = document.get(key, default)
             if not isinstance(value, int) or isinstance(value, bool):
                 raise StateError(f"account field {key!r} must be an integer")
-            return value
-
-        def _optional_int(key: str) -> int | None:
-            value = document.get(key)
-            if value is None:
-                return None
-            if not isinstance(value, int) or isinstance(value, bool):
-                raise StateError(f"account field {key!r} must be an integer or null")
             return value
 
         def _optional_str(key: str) -> str | None:
@@ -281,10 +261,7 @@ class Account:
             immature=_int("immature"),
             assets=_assets("assets"),
             immature_assets=_assets("immature_assets"),
-            bonded=_int("bonded"),
-            unbonding_height=_optional_int("unbonding_height"),
             nonce=_int("nonce"),
-            registered_until_epoch=_optional_int("registered_until_epoch"),
             engine=_optional_str("engine"),
             variant=_optional_str("variant") or "standard",
             public_key=_optional_str("public_key"),
@@ -659,12 +636,10 @@ class MinerStats:
 
 @dataclass(slots=True)
 class WitnessRecord:
-    """A registered clock witness and its slashable bond."""
+    """A registered clock witness: a standing seat with no bond or expiry."""
 
     public_key: str
-    bond: int
     registered_at_height: int
-    until_epoch: int
 
 
 @dataclass(slots=True)
@@ -850,13 +825,12 @@ class EpochRecord:
 
 @dataclass(slots=True)
 class TimeoutClaimRecord:
-    """A bonded timeout claim and its dispute/finalisation lifecycle."""
+    """A timeout claim and its dispute/finalisation lifecycle."""
 
     claim_id: str
     claimant: str
     accused: str
     match_id: str
-    bond: int
     opened_height: int
     deadline_height: int
     certificate: MatchCertificate
@@ -864,12 +838,11 @@ class TimeoutClaimRecord:
     last_move: SignedMove
     disputed_height: int | None = None
     finalised_height: int | None = None
-    slashed: bool = False
 
     @property
     def open(self) -> bool:
-        """Whether the claim is neither disputed, finalised nor slashed."""
-        return self.disputed_height is None and self.finalised_height is None and not self.slashed
+        """Whether the claim is neither disputed nor finalised."""
+        return self.disputed_height is None and self.finalised_height is None
 
     def as_dict(self) -> dict[str, object]:
         """Canonical mapping for snapshots."""
@@ -878,7 +851,6 @@ class TimeoutClaimRecord:
             "claimant": self.claimant,
             "accused": self.accused,
             "match_id": self.match_id,
-            "bond": self.bond,
             "opened_height": self.opened_height,
             "deadline_height": self.deadline_height,
             "certificate": self.certificate.model_dump(mode="json"),
@@ -886,7 +858,6 @@ class TimeoutClaimRecord:
             "last_move": self.last_move.model_dump(mode="json"),
             "disputed_height": self.disputed_height,
             "finalised_height": self.finalised_height,
-            "slashed": self.slashed,
         }
 
     @classmethod
@@ -897,7 +868,6 @@ class TimeoutClaimRecord:
             claimant=str(document["claimant"]),
             accused=str(document["accused"]),
             match_id=str(document["match_id"]),
-            bond=_as_int(document.get("bond"), "bond"),
             opened_height=_as_int(document.get("opened_height"), "opened_height"),
             deadline_height=_as_int(document.get("deadline_height"), "deadline_height"),
             certificate=MatchCertificate.model_validate(document["certificate"]),
@@ -913,7 +883,6 @@ class TimeoutClaimRecord:
                 if document.get("finalised_height") is None
                 else _as_int(document.get("finalised_height"), "finalised_height")
             ),
-            slashed=bool(document.get("slashed", False)),
         )
 
 
@@ -929,7 +898,7 @@ class State:
     height: int = 0
     tip_hash: str = ZERO_HASH
     finalized_height: int = 0
-    """Highest epoch-boundary block with 2/3 bonded-weight attestations."""
+    """Highest epoch-boundary block with 2/3 finality-weight attestations."""
     finalized_hash: str = ZERO_HASH
     """The checkpoint hash that was finalised, excluding its finality set."""
     accounts: dict[str, Account] = field(default_factory=dict)
@@ -1189,31 +1158,45 @@ class State:
         return frozenset(self.proof_ids)
 
     def matchable(self, address: str, epoch: int) -> bool:
-        """Whether ``address`` is a registered, bonded, unbonded, unexpired miner."""
+        """Whether ``address`` may be matched as a miner in ``epoch``.
+
+        A seat is **standing**, not leased (docs/design/NO_BOND.md §3): it is
+        matchable whenever it has a registered key and is not banned. There is no
+        bond to hold and no ``registered_until_epoch`` to renew -- the epoch
+        roster is built from the availability a miner commits
+        ``availability_lead`` epochs ahead, so retirement is implicit in no longer
+        committing availability. No capital is locked, so nothing gates matching
+        on a balance.
+        """
+        del epoch  # standing registration: eligibility no longer depends on epoch
         account = self.accounts.get(address)
         if account is None or account.public_key is None:
             return False
-        if account.registered_until_epoch is None:
-            return False
-        if account.registered_until_epoch < epoch:
-            return False
-        if account.bonded < self.params.min_bond:
-            return False
         return self.height >= account.banned_until
 
-    def active_witnesses(self, epoch: int) -> dict[str, WitnessRecord]:
-        """Witnesses whose registration covers ``epoch`` and that still hold a bond.
+    def active_witnesses(self, epoch: int) -> dict[str, str]:
+        """``address -> public key`` for every seat that may witness ``epoch``.
 
-        This is the set a clock receipt's signature is checked against, and the
-        one the relay counts before it agrees to pair an epoch: below
-        ``clock_witness_quorum`` a flag cannot be settled, so a match played
-        there is a game whose result may never reach the chain.
+        Clock-witness duty is **folded into the miner set** (docs/design/NO_BOND.md
+        §6): a clock receipt is valid when its signer is either a registered clock
+        witness *or* a miner on the epoch's roster. There is no separate role to
+        lease, bond or renew -- any miner that committed availability for the
+        epoch can sign, and a dedicated ``register_witness`` key still works. The
+        roster is the epoch snapshot stored when the epoch opened, so the answer
+        is deterministic and epoch-stable; registered witnesses are standing
+        (no expiry), so a lapsed lease can never empty this set again.
         """
-        return {
-            address: witness
+        keys: dict[str, str] = {
+            address: witness.public_key
             for address, witness in self.witnesses.items()
-            if witness.until_epoch >= epoch and witness.bond > 0
+            if witness.public_key
         }
+        record = self.epochs.get(epoch)
+        if record is not None:
+            for address, member in record.roster.items():
+                if member.public_key:
+                    keys.setdefault(address, member.public_key)
+        return keys
 
     # -- commitments --------------------------------------------------------
 
@@ -1537,9 +1520,9 @@ class State:
     def open_epoch(self, epoch: int, *, beacon: Beacon | None, height: int) -> EpochRecord:
         """Build and store the record for ``epoch`` at its first block.
 
-        The roster is every registered, bonded, unexpired, unbanned miner at
-        ``height`` that revealed a valid nonce for ``epoch``; a miner's quota is
-        the ``max_games`` it committed to, capped by ``rounds_per_epoch``.
+        The roster is every registered, unbanned miner at ``height`` that
+        revealed a valid nonce for ``epoch``; a miner's quota is the
+        ``max_games`` it committed to, capped by ``rounds_per_epoch``.
 
         Epochs before :func:`first_matchable_epoch` are recorded but not
         matchable, because availability is committed two epochs ahead.
@@ -1644,9 +1627,7 @@ class State:
             "witnesses": {
                 address: {
                     "public_key": witness.public_key,
-                    "bond": witness.bond,
                     "registered_at_height": witness.registered_at_height,
-                    "until_epoch": witness.until_epoch,
                 }
                 for address, witness in sorted(self.witnesses.items())
             },
@@ -1770,11 +1751,9 @@ class State:
             item = _as_mapping(entry, "witness")
             witnesses[str(address)] = WitnessRecord(
                 public_key=str(item["public_key"]),
-                bond=_as_int(item.get("bond"), "witness bond"),
                 registered_at_height=_as_int(
                     item.get("registered_at_height"), "registered_at_height"
                 ),
-                until_epoch=_as_int(item.get("until_epoch"), "until_epoch"),
             )
         claims = {
             str(claim_id): TimeoutClaimRecord.from_dict(_as_mapping(entry, "timeout claim"))

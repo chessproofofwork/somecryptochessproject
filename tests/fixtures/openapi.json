@@ -23,9 +23,9 @@
             "minimum": 0.0,
             "type": "integer"
           },
-          "bonded": {
-            "minimum": 0.0,
-            "type": "integer"
+          "clock_witness": {
+            "default": false,
+            "type": "boolean"
           },
           "engine": {
             "anyOf": [
@@ -72,57 +72,13 @@
               }
             ]
           },
-          "registered_until_epoch": {
-            "anyOf": [
-              {
-                "minimum": 0.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "total": {
             "minimum": 0.0,
             "type": "integer"
           },
-          "unbonding_height": {
-            "anyOf": [
-              {
-                "minimum": 0.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "variant": {
             "default": "standard",
             "type": "string"
-          },
-          "witness_bond": {
-            "anyOf": [
-              {
-                "minimum": 0.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "witness_until_epoch": {
-            "anyOf": [
-              {
-                "minimum": 0.0,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ]
           }
         },
         "required": [
@@ -130,7 +86,6 @@
           "address",
           "balance",
           "immature",
-          "bonded",
           "total",
           "nonce"
         ],
@@ -3951,10 +3906,7 @@
           "transfer",
           "register",
           "register_witness",
-          "unregister_witness",
           "update_registration",
-          "unregister",
-          "withdraw_bond",
           "availability",
           "reveal",
           "timeout_claim",

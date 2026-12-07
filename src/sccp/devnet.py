@@ -296,7 +296,6 @@ def _bootstrap_transactions(
                 wallet().build_register(
                     participant.keypair,
                     engine=participant.engine.fingerprint,
-                    bond=params.min_bond,
                 )
             )
     elif action == "availability":

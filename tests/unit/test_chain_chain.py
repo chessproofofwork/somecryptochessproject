@@ -178,10 +178,23 @@ def test_a_heavier_branch_reorganises_the_tip(devnet_chain: Chain, protocol_acco
 
     side = _replay(chain, [])
     adopted: list[Any] = []
-    for offset in (1, 2):
-        block = _mine(side, miner, offset=offset)
-        side.add_block(block)
-        adopted.append(block)
+    # The first side block is at the same height as ``left``. Equal-work ties break
+    # on the *lower* block hash, so choose a timestamp whose hash is higher than the
+    # main block's and therefore loses the tie -- then adopting it is a no-op, as
+    # the test's premise requires. (The bond-free rule set changed every hash in
+    # this branch, so the outcome is now picked rather than assumed.)
+    left_hash = int(block_hash(left.header), 16)
+    offset = 1
+    while True:
+        first = _mine(side, miner, offset=offset)
+        if int(block_hash(first.header), 16) > left_hash:
+            break
+        offset += 1
+    side.add_block(first)
+    adopted.append(first)
+    second = _mine(side, miner, offset=offset + 1)
+    side.add_block(second)
+    adopted.append(second)
     assert chain.add_block(adopted[0]) is None
     reorg = chain.add_block(adopted[1])
     assert isinstance(reorg, Reorg)

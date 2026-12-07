@@ -429,14 +429,9 @@ export function Wallet({
                     </KeyValue>
                   )}
                   {token.native && (
-                    <>
-                      <KeyValue label="Bonded" mono>
-                        {formatAmount(accountView.bonded)}
-                      </KeyValue>
-                      <KeyValue label="Total ZQWX" mono>
-                        {formatAmount(accountView.total)}
-                      </KeyValue>
-                    </>
+                    <KeyValue label="Total ZQWX" mono>
+                      {formatAmount(accountView.total)}
+                    </KeyValue>
                   )}
                 </View>
               );

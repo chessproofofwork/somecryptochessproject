@@ -528,7 +528,7 @@ class NodeService:
         """The newest epoch-boundary checkpoint this node still needs attestations for.
 
         It must be on the adopted branch, be newer than the state's finalised
-        height, and have an eligible bonded roster. Finding it means replaying
+        height, and have an eligible finality roster. Finding it means replaying
         boundaries, so the walk and the caches that keep its answer -- see
         :class:`sccp.node.finality.CheckpointWalker` -- are kept out of this class.
         """
@@ -972,29 +972,24 @@ class NodeService:
         )
 
     def account(self, address: str) -> AccountView:
-        """Balance, bond, nonce and registration for ``address``."""
+        """Balance, nonce and registration for ``address``."""
         if not validate_address(address, self.params):
             raise AddressError(f"{address!r} is not a {self.params.network_id} address")
         account = self.chain.state.account(address)
-        seat = self.chain.state.witnesses.get(address)
         return AccountView(
             network=self.params.network_id,
             address=address,
             balance=account.balance,
             immature=account.immature,
-            bonded=account.bonded,
             total=account.total,
             nonce=account.nonce,
-            registered_until_epoch=account.registered_until_epoch,
-            witness_bond=None if seat is None else seat.bond,
-            witness_until_epoch=None if seat is None else seat.until_epoch,
-            unbonding_height=account.unbonding_height,
             engine=account.engine,
             variant=account.variant,
             assets=dict(sorted(account.assets.items())),
             immature_assets=dict(sorted(account.immature_assets.items())),
             public_key=account.public_key,
             banned_until=account.banned_until,
+            clock_witness=address in self.chain.state.witnesses,
             htlcs=self.htlcs(address).htlcs,
         )
 

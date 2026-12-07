@@ -41,12 +41,10 @@ export function stageOf(
     if (match.result !== null) return "settle";
     return "play";
   }
-  if (account.registered_until_epoch === null) {
-    return account.balance + account.bonded >= params.min_bond + params.min_fee
-      ? "register"
-      : "fund";
+  if (account.public_key === null) {
+    // Registration is standing and bond-free: the only cost is the fee.
+    return account.balance >= params.min_fee ? "register" : "fund";
   }
-  if (account.bonded < params.min_bond) return "fund";
   if (epoch !== undefined && epoch.roster[address] !== undefined) return "wait-for-pairing";
 
   // A committed seat is already on the availability path for `target`. Do not

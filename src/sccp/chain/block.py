@@ -391,6 +391,54 @@ def minted_subsidy(
     return block_subsidy(params, height, minted)
 
 
+def witness_forfeit_payouts(
+    work: State, params: NetworkParams, proofs: Sequence[WinProof], subsidy: int
+) -> dict[str, int]:
+    """Split the time-forfeit witness slice of ``subsidy`` across the witnesses.
+
+    When a block carries at least one ``time_forfeit`` proof, the witnesses that
+    settled the claims it finalises share ``subsidy * witness_time_forfeit_share_bps
+    / 10000`` (docs/design/NO_BOND.md §6). The miner's coinbase is reduced by
+    exactly the returned total, so total issuance is unchanged, and the split is a
+    deterministic function of the block's proofs and the state they leave -- the
+    same reason the old stall slash was deterministic. Witnesses are read from
+    the finalised claim's ``clock_evidence.final.witnesses``; a proof that names no
+    claim (or a block with no time-forfeit) pays nobody.
+    """
+    if subsidy <= 0:
+        return {}
+    forfeits = [
+        proof
+        for proof in proofs
+        if proof.termination == "time_forfeit" and proof.timeout_claim_id is not None
+    ]
+    if not forfeits:
+        return {}
+    slice_total = subsidy * params.witness_time_forfeit_share_bps // 10_000
+    if slice_total <= 0:
+        return {}
+    witnesses: set[str] = set()
+    for proof in forfeits:
+        assert proof.timeout_claim_id is not None
+        claim = work.timeout_claims.get(proof.timeout_claim_id)
+        evidence = claim.clock_evidence if claim is not None else proof.clock_evidence
+        if evidence is None:
+            continue
+        witnesses.update(signature.witness for signature in evidence.final.witnesses)
+    if not witnesses:
+        return {}
+    ordered = sorted(witnesses)
+    each = slice_total // len(ordered)
+    if each <= 0:
+        return {}
+    payouts = {address: each for address in ordered}
+    # The rounding remainder goes to the first (lowest-address) witness so the
+    # credits sum to exactly ``slice_total`` and the miner's coinbase arithmetic
+    # is exact.
+    payouts[ordered[0]] += slice_total - each * len(ordered)
+    return payouts
+
+
 def minted_variant_rewards(
     params: NetworkParams,
     height: int,
@@ -830,11 +878,11 @@ def _apply_proof(
         stats.wins += delta
     if proof.termination == "time_forfeit" and proof.timeout_claim_id is not None:
         try:
-            claim = timeout.finalise_claim(work, proof.timeout_claim_id, header.height)
-            # The bond made a false claim expensive; this makes a real stall
-            # expensive. The seat that lost on time pays 10% of the miner bond,
-            # split claimant / signing witnesses / burn.
-            timeout.apply_stall_slash(work, claim, proof.loser)
+            timeout.finalise_claim(work, proof.timeout_claim_id, header.height)
+            # No stall slash (docs/design/NO_BOND.md §6): the staller loses the
+            # game and earns nothing, which is punishment enough, and settlement
+            # never depended on touching the loser's purse. The witnesses are
+            # paid from this block's subsidy slice in ``connect_block``.
         except TimeoutClaimError as exc:
             _fail(BlockFailure.PROOFS, f"timeout claim cannot finalise: {exc}")
 
@@ -1145,16 +1193,25 @@ def connect_block(
     _check_variant_rewards(work, params, block)
 
     subsidy = minted_subsidy(params, header.height, proofs=block.proofs, minted=parent_state.minted)
-    expected_value = subsidy + fees
+    payouts = witness_forfeit_payouts(work, params, block.proofs, subsidy)
+    witness_slice = sum(payouts.values())
+    expected_value = subsidy - witness_slice + fees
     coinbase = block.coinbase
     assert coinbase is not None  # _check_body rejected the alternative
     if coinbase.payload.get("amount") != expected_value:
         _fail(
             BlockFailure.COINBASE,
             f"coinbase pays {coinbase.payload.get('amount')}, expected {expected_value} "
-            f"(subsidy {subsidy} + fees {fees})",
+            f"(subsidy {subsidy} - witness slice {witness_slice} + fees {fees})",
         )
     work.credit_coinbase(header.miner, expected_value, header.height)
+    # Pay the time-forfeit witnesses their subsidy slice. The miner's coinbase was
+    # reduced by exactly ``witness_slice`` above, so total issuance is unchanged;
+    # the witnesses receive a spendable service fee, not a maturing block reward.
+    for address, amount in payouts.items():
+        work.ensure(address).balance += amount
+        work.minted += amount
+
     rewards = minted_variant_rewards(
         params,
         header.height,
@@ -1226,4 +1283,5 @@ __all__ = [
     "proofless_allowed",
     "required_proofs",
     "verify_body_merkle_path",
+    "witness_forfeit_payouts",
 ]

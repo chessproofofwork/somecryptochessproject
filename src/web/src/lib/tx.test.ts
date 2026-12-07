@@ -80,7 +80,6 @@ describe("ledger transactions", () => {
       sender: wire.from,
       nonce: wire.nonce,
       fee: wire.fee,
-      bond: 0,
       engine: String(wire.payload.engine),
       variant: "chess960",
       publicKeyHex: ledger.public_key_hex,
@@ -165,7 +164,6 @@ describe("ledger transactions", () => {
       sender: wire.from,
       nonce: wire.nonce,
       fee: wire.fee,
-      bond: 0,
       engine: String(wire.payload.engine),
       publicKeyHex: ledger.public_key_hex,
     });

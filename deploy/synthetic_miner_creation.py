@@ -4,7 +4,7 @@ The compose stack runs the four miners ``init_testnet_stack.py`` creates (two
 standard, two Chess960). On top of them this module seats a small, deterministic
 pool of *extra* miners that play the two roles the fixed four do not: a ``slow``
 seat that spends its own clock so a match is really flagged (the evidence a
-bonded ``timeout_claim`` needs), and a ``gnuchess`` seat so the roster is not six
+``timeout_claim`` needs), and a ``gnuchess`` seat so the roster is not six
 copies of one engine.
 
 Everything is derived from published seeds, exactly like the traffic wallets and
@@ -16,13 +16,13 @@ child process that plays the games the relay assigns.
 Two prerequisites are handled here, because a miner that starts without them is
 invisible to the relay:
 
-* the account needs ``min_bond`` plus fees before it can register, paid through a
+* the account needs the registration fee before it can register, paid through a
   caller-supplied ``grant`` callable -- the traffic generator already owns the
   nonce-safe faucet path, so this module does not sign transfers of its own;
-* registration only lasts ``registration_epochs``. When the fleet starts a seat
-  that is unregistered, or whose registration ends before it could play, it
-  re-registers it with another ``register`` (the same transaction the bootstrap
-  uses) before it starts the child; a child that stays up does not renew itself.
+* registration is standing and bond-free (docs/design/NO_BOND.md §3), so a seat
+  that is unregistered is simply registered once with ``register`` (the same
+  transaction the bootstrap uses) before the child starts; it never lapses and
+  needs no renewal.
 
 Seating has a budget: every miner is an engine process next to the node, the
 relay, the four fixed miners, the witnesses and the traffic generator itself.
@@ -53,7 +53,6 @@ from typing import Final, Protocol
 
 import httpx
 
-from sccp.chain.state import epoch_of
 from sccp.chain.tx import sign_transaction, txid
 from sccp.chess.engines import engine_fingerprint
 from sccp.config import TESTNET, NetworkParams, coins_to_units
@@ -86,7 +85,7 @@ KEYFILE_KDF: Final = KdfParams(n=2**14)
 """Cheap scrypt parameters: a container has to open these keyfiles quickly."""
 
 GRANT_COINS: Final = 100
-"""Coins per top-up. Covers nine registrations (``min_bond`` = 10 coins each)."""
+"""Coins per top-up; covers nine registrations and their fees."""
 
 MIN_BALANCE_COINS: Final = 20
 """Top an account up when it holds less than this, so it can always register."""
@@ -143,7 +142,7 @@ SLOW_INDEX: Final = 0
 """The pool member that deliberately loses on time.
 
 Every honest miner finishes a 10+0 game long before a clock runs out, so the
-flag receipt, the bonded ``timeout_claim`` and the witness checkpoint they
+flag receipt, the ``timeout_claim`` and the witness checkpoint they
 depend on are never produced by normal play. This seat waits
 :data:`SLOW_MOVE_DELAY_SECONDS` before searching on every one of its turns: the
 relay charges that wait to its own clock, and after about seventeen of its moves
@@ -423,16 +422,16 @@ def registration_transaction(
     *,
     nonce: int,
     engine: str,
-    bond: int,
     params: NetworkParams = TESTNET,
     fee: int = REGISTRATION_FEE,
 ) -> Transaction:
     """Build and sign the registration a miner submits; the node still validates it.
 
-    ``fee`` defaults to :data:`REGISTRATION_FEE` rather than the network floor:
-    a seat that queued behind every minimum-fee transaction in the pool would
-    wait one block per transaction ahead of it, and the deploy's seat check has a
-    fixed budget.
+    Registration is standing and bond-free (docs/design/NO_BOND.md §3): the
+    payload declares only the engine and the miner's public key. ``fee`` defaults
+    to :data:`REGISTRATION_FEE` rather than the network floor: a seat that queued
+    behind every minimum-fee transaction in the pool would wait one block per
+    transaction ahead of it, and the deploy's seat check has a fixed budget.
     """
     tx = Transaction(
         network=params.network_id,
@@ -443,7 +442,6 @@ def registration_transaction(
         payload={
             "public_key": miner.keypair.public_key_hex,
             "engine": engine,
-            "bond": bond,
         },
     )
     return sign_transaction(miner.keypair, tx)
@@ -482,7 +480,7 @@ def miner_command(
     a flagged match cannot become a timeout claim; ``witness_urls`` let the seat
     ask those witnesses for evidence when the relay has none. The command also
     passes ``--submit-timeout-claims`` explicitly so a win on time becomes a
-    bonded transaction instead of a claim held only in the child's memory.
+    timeout-claim transaction instead of a claim held only in the child's memory.
     """
     command = [
         *sccp_command(),
@@ -490,7 +488,7 @@ def miner_command(
         str(passphrase_file),
         "miner",
         "run",
-        # A flag the seat wins becomes a bonded claim on chain. It trusts the
+        # A flag the seat wins becomes a timeout claim on chain. It trusts the
         # witness keys passed below, so the worker submits the claim instead of
         # leaving it in its own memory.
         "--submit-timeout-claims",
@@ -965,7 +963,7 @@ class ExtraMinerFleet:
 
     def _register(self, miner: ExtraMiner, *, grant: Grant | None, engine: str) -> None:
         """Fund, then register ``miner`` for the epochs it is about to play."""
-        cost = self.params.min_bond + REGISTRATION_FEE
+        cost = REGISTRATION_FEE
         threshold = max(cost, coins_to_units(MIN_BALANCE_COINS))
         view = account_view(self.client, miner.address)
         balance = _integer(view.get("balance"), "balance", miner.address)
@@ -999,7 +997,6 @@ class ExtraMinerFleet:
                 miner,
                 nonce=nonce,
                 engine=engine,
-                bond=self.params.min_bond,
                 params=self.params,
             )
             try:
@@ -1023,17 +1020,14 @@ class ExtraMinerFleet:
             raise ExtraMinerError(f"the registration of {miner.name} never confirmed")
 
     def _needs_registration(self, view: Mapping[str, object]) -> bool:
-        """Whether the account's registration has lapsed or lapses before it plays.
+        """Whether the account still needs a standing registration posted.
 
-        A miner may only commit availability ``availability_lead`` epochs ahead and
-        the relay only matches registered accounts, so a registration that ends at
-        the current epoch is already too short to seat this miner.
+        Registration is standing and bond-free, so the only question is whether
+        the account has a registered public key at all. A miner that already has
+        one is registered for as long as it exists; there is no lease to renew.
         """
-        until = view.get("registered_until_epoch")
-        if not isinstance(until, int) or isinstance(until, bool):
-            return True
-        epoch = epoch_of(tip_height(self.client), self.params)
-        return until < epoch + self.params.availability_lead
+        key = view.get("public_key")
+        return not (isinstance(key, str) and key)
 
 
 if __name__ == "__main__":  # pragma: no cover - the generator is the entry point
