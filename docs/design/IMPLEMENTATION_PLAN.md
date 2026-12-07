@@ -73,7 +73,7 @@ still open.
 | Custom token assets and Chess960 settlement | 0.23.0, 0.25.0, 0.27.0 | `config.py: c960_token`, `chain/tx.py`, `chain/block.py`, `miner --variant token-<ticket>` |
 | Native DEX | 0.24.0 | `chain/dex.py`, `/v1/pools`, `src/web/src/views/dex`, `sccp dex` |
 | ETH↔SCCP HTLC bridge and signed order book | 0.24.0 | `chain/tx.py` (HTLC appliers), `bridge/`, `contracts/EthHtlc.sol`, `src/web/src/views/bridge`, `sccp bridge` |
-| Genesis premine and testnet bootstrap | 0.25.0 | `genesis/`, `docs/setup/TESTNET_DEPLOYMENT.md`; the 6-bps three-tranche template-key handoff, disbursement and faucet policy is in `docs/design/BOOTSTRAP.md` |
+| Genesis and testnet bootstrap (no mainnet premine) | 0.25.0 | `genesis/`, `docs/setup/TESTNET_DEPLOYMENT.md`; mainnet genesis allocates nothing and the bond-free design is in `docs/design/NO_BOND.md` |
 | Hosted app, landing page and split origins | 0.26.0 | `.github/workflows/deploy-explorer.yml`, `docs/setup/EXPLORER_DEPLOYMENT.md` |
 | Automated timeout-claim submission | 0.34.0 | `miner/engine_miner.py` signs the claim, submits it to `--node` by default, retries it through the shared nonce sequence and queues the proof that finalises it (`--no-submit-timeout-claims` keeps the manual path); `tests/unit/test_chain_timeout.py` covers dispute and finalisation |
 | Priority 1 hardening (DEX clearing, engine pins, storage, peers, resilience) | 0.46.0 | `chain/dex.py: clear_pool`, `chain/tx.py: plan_swaps`, `chess/fetch.py: networks`, `chain/storage.py: prune_snapshots`, `node/p2p.py: peer_bucket`, `node/discovery.py`, `miner/engine_miner.py: RelayPool`, `docs/design/ECONOMICS.md` |
@@ -144,7 +144,7 @@ and the measurement a long testnet run provides.
 
 | Work | Why it matters | Done when |
 | --- | --- | --- |
-| **Freeze mainnet parameters** | `wins_required`, bonds, maturity and claim window are provisional, and the premine manifest currently holds template keys. | A reviewed parameter set, final three-custodian premine addresses/public keys, regenerated genesis document and published genesis hash are tagged and reproduced from a clean checkout. |
+| **Freeze mainnet parameters** | `wins_required`, maturity and claim window are provisional. | A reviewed parameter set, regenerated genesis document and published genesis hash are tagged and reproduced from a clean checkout. |
 | **Commission external review** | The protocol and code have not been independently audited. | Consensus, cryptography, wallet handling and the proof/clock lifecycle have an external review; findings are closed or documented. |
 | **Decide the economics** | Reward variance, pooling, draw incentives and bond sizing are unresolved. | A published economic model states the intended miner behaviour, attack costs and why the chosen parameters are acceptable. |
 | **Rehearse operations** | Mainnet operations need runbooks that have been exercised under failure. | Incident, upgrade, key-rotation, backup/restore and genesis-ceremony runbooks are rehearsed and timed. |

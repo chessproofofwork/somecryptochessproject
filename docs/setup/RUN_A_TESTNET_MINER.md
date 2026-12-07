@@ -227,13 +227,11 @@ matchmaker on 127.0.0.1:8646 for testnet epoch 3 (2 matches, round 0, witness sc
   you do not want the prompt. Without a witness key, receipts carry no signatures
   and cannot settle a timeout on chain. A claim only settles against a witness
   that is registered and bonded on chain; the bootstrap registered witness 1, so
-  the stack is ready. A witness you create yourself needs its own seat
-  (PROTOCOL section 10.2): `sccp witness register --key ./my-witness.key` locks
-  the network's `clock_witness_bond`, and running it again before the seat's
-  `registration_epochs` run out renews the seat without a second bond. A witness
-  that stops witnessing releases the bond with `sccp witness unregister` (which
-  starts `unbond_delay`) and `sccp witness withdraw` (which pays it back once the
-  delay has passed).
+  the stack is ready. A witness you create yourself registers a standing,
+  bond-free seat (PROTOCOL section 10.2): `sccp witness register --key
+  ./my-witness.key` costs only the fee, locks no capital and never expires, so
+  there is nothing to renew. Clock duty is also folded into the miner set, so any
+  registered miner may sign receipts.
 
 Leave the relay running.
 
@@ -438,7 +436,7 @@ sccp --network testnet faucet send --node http://127.0.0.1:8645 \
 #    certificate will carry; miner run prints the binary's real fingerprint.
 sccp --data-dir ./data --passphrase-file alice.passphrase miner register \
     --network testnet --key alice.key \
-    --bond 10 --engine stockfish-19 \
+    --engine stockfish-19 \
     --node http://127.0.0.1:8645
 
 # 3. Give the miner one persistent availability secret, then run it. The
@@ -503,14 +501,10 @@ signed receipts for <match-id>
   `127.0.0.1:8647`); `--poll-seconds` sets the relay poll interval.
 - It writes nothing to the chain. The bootstrap already registered this key with
   a 1-coin bond; a witness you create yourself needs its own seat, which is
-  `sccp witness register --key ./stack/keys/witness-1.key`. That seat lasts
-  `registration_epochs` and the bootstrap does not renew it, so run the same
-  command before the window closes -- or let the stack's `keeper` service do it,
-  which is what the deployed stack runs -- because the chain carries the bond the
-  seat already holds and only moves `until_epoch`, which is what keeps the relay's
-  `clock_witness_quorum` satisfied. To stop witnessing and take the bond back,
-  `sccp witness unregister --key ...` starts `unbond_delay` and
-  `sccp witness withdraw --key ...` pays it out once the delay has passed.
+  `sccp witness register --key ./stack/keys/witness-1.key`. That seat is standing
+  and bond-free: it counts toward the relay's `clock_witness_quorum` for as long
+  as it exists, so there is nothing to renew. If a reset chain ever loses it, the
+  stack's `keeper` service re-posts the registration (fee only).
 
 Point the miners at it as a fallback. Each `--witness-url` is tried when the
 relay does not produce a complete bundle, and the matching key must also be
@@ -560,33 +554,23 @@ the minimum bond is 10 coins; on mainnet 500; on devnet 0.
 sccp --data-dir ./data miner register \
     --network testnet \
     --key alice.key \
-    --bond 10 \
     --engine stockfish-19
 ```
 
 ```text
-registered sccpt1... with a 10.00000000 bond
+registered sccpt1... with engine stockfish-19
 txid: 1c9d...
 ```
 
-- `--bond` is in whole coins and must be at least the network minimum.
+- Registration is standing and bond-free (docs/design/NO_BOND.md §3): it locks no
+  capital and never expires, so it costs only the fee and there is nothing to
+  renew.
 - `--engine` is a printable label; use the fingerprint `miner run` prints.
-- The bond moves from `spendable` to `bonded`; it is not spent, but it is locked.
-  `unregister` starts `unbond_delay` and `withdraw_bond` pays the whole bonded
-  balance back once it has elapsed (PROTOCOL section 10.2). `sccp miner` has no
-  commands for either yet, so a miner running from the CLI treats the bond as
-  locked for the life of the deployment; a clock witness has both, as
-  `sccp witness unregister` and `sccp witness withdraw`.
 
-Registration is valid for `registration_epochs` (20 on testnet, 30 on mainnet).
-Extend it before it lapses with `sccp miner renew --extend-epochs N`, which moves
-the lease and keeps the bond where it is; re-running `sccp miner register` still
-works but locks another bond (the earlier bond stays bonded). A running
-`miner run` does not renew itself, so the renewal is a cron entry -- or the
-stack's `keeper` service, which is what the deployed testnet runs -- because a
-lease that runs out takes the seat off the roster and leaves its rounds to
-settle as draws. The transaction must be included in a block before the ledger
-changes; the CLI gets as far as the node's mempool (`PROTOCOL.md` section 10).
+A running `miner run` does not need to re-register itself: a registered seat stays
+matchable as long as it commits availability for the epoch ahead. The registration
+transaction must be included in a block before the ledger changes; the CLI gets as
+far as the node's mempool (`PROTOCOL.md` section 10).
 
 ### 5.2 Commit availability
 

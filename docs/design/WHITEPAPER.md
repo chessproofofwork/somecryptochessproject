@@ -1747,18 +1747,13 @@ root. It is loaded from a pinned document; its hash must equal
 `params.genesis_hash`. A network with no pinned hash still parses the document,
 but production callers are expected to pin it.
 
-The genesis state contains the initial allocations. Mainnet allocates 6 basis
-points of the ZQWX cap — 12,600 ZQWX in three 2-basis-point (4,200 ZQWX)
-tranches — as bootstrap capital and no custom-token supply; the public addresses
-are in `genesis/mainnet-premine.json`. The launch plan is standard-chess mining
-first, each tranche is sized for one initial k=3 roster, and C960 is a
-genesis-registered custom token but remains mined-only. The manifest entries are
-currently template keys; each of three custodians will create a wallet and
-supply only public data before launch, when the addresses, document and pinned
-hash are replaced. The handoff and disbursement/renunciation policy are in
-[`BOOTSTRAP.md`](BOOTSTRAP.md). Testnet and devnet include a faucet allocation
-under a published deterministic key, and testnet also seeds a ZQWX/C960 pool
-and a completed ZQWX bridge HTLC. Mainnet has no faucet. Every later block must
+The genesis state contains the initial allocations. Mainnet allocates nothing:
+there is no premine, so every ZQWX and C960 is a mined subsidy and C960 is a
+genesis-registered custom token but remains mined-only. The former three-tranche
+bootstrap plan in [`BOOTSTRAP.md`](BOOTSTRAP.md) is superseded. Testnet and devnet
+include a faucet allocation under a published deterministic key, and testnet also
+seeds a ZQWX/C960 pool and a completed ZQWX bridge HTLC. Mainnet has no faucet.
+Every later block must
 descend from the genesis block; a document with a different genesis hash is a
 different chain.
 
@@ -2330,16 +2325,15 @@ sccp --data-dir ./data faucet send --network testnet \
 
 The faucet is a local command that submits a transfer from the published
 deterministic genesis key. It is not a public service and it does not exist on
-mainnet. Mainnet parameters have no faucet; the 6-bps, three-tranche genesis
-allocation and bootstrap policy are described in
-[`BOOTSTRAP.md`](BOOTSTRAP.md),
-[section 14.8](#148-genesis) and `genesis/mainnet-premine.json`.
+mainnet. Mainnet parameters have no faucet and no genesis allocation: there is no
+premine, and every coin is mined. The genesis shape is described in
+[section 14.8](#148-genesis).
 
 ### 18.5 Register and commit availability
 
 ```bash
 sccp --data-dir ./data miner register --network testnet \
-    --key alice.key --bond 10
+    --key alice.key
 
 sccp --data-dir ./data miner availability --network testnet \
     --key alice.key --max-games 3

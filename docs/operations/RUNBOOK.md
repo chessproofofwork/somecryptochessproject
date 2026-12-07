@@ -68,33 +68,24 @@ Healthy after a deploy means:
 - when a game is decisive, the node log contains `mined height 20: 1 proof(s) ...`
   (draws produce no proof).
 
-Those criteria describe a fresh deploy. The bootstrap registers the fixed miners
-and all three witnesses once for `registration_epochs` (20 testnet epochs,
-roughly 50 minutes at the configured five-block, 30-second epoch), and the
-`keeper` service is what keeps them alive past it: every 30 seconds it reads each
-fixed seat's lease and renews the ones within `--lead-epochs` of running out
-(`docker compose logs keeper` shows one line per renewal). A role seat has no
-renewal -- it re-registers when the traffic fleet starts it again -- so the two
-`traffic` seats are the part of the roster that still lapses. If the keeper is
-not running (or its keys cannot pay the fee) the old failure returns: `/v1/status`
-reports `witnesses: 0`, and the relay opens no rounds until the seats are renewed
-by hand (`sccp miner renew`, `sccp witness register`).
+Those criteria describe a fresh deploy. Seats are **standing and bond-free**
+(docs/design/NO_BOND.md §3): a miner is matchable once it has a registered key and
+is not banned, and a clock witness counts toward quorum for as long as its record
+exists. Nothing lapses, so there is nothing to renew. The `keeper` service is what
+keeps a fresh or reset chain complete: every 30 seconds it reads each fixed seat's
+account and, when the key is not registered (`/v1/accounts/ADDRESS` reports no
+`public_key`, or `clock_witness: false` for a witness), it posts `register` /
+`register_witness` -- fee only, no bond (`docker compose logs keeper` shows one
+line per registration). The two `traffic` role seats register themselves when the
+fleet starts them.
 
-A lease is only half a seat. A miner can be *registered* and still unplayable:
-`update_registration` moves the lease but never touches the bond, so a slash --
-or a renewal that topped up less than the whole floor -- leaves `bonded` below
-`min_bond`, and the chain refuses that seat's `commit_availability` with
-`bonded < min_bond`. The roster comes up empty and every round settles a draw
-even though `/v1/status` shows the seat as registered. The keeper closes this
-too: it reads each miner's `bonded` and, when it is short of `min_bond`, sends
-the same `update_registration` with a `bond` top-up (`balance -= top_up;
-bonded += top_up` on chain). When only the bond is short it drops `extend_epochs`
-so a healthy lease is not re-armed -- and re-fee'd -- every round until the bond
-catches up. Confirm a topped-up seat with
-`curl -s http://127.0.0.1:8645/v1/accounts/ADDRESS | jq '.bonded'`: it must be
-`>= 1000000000`. The miner also logs `miner refused: ...` once per distinct
-reason, and its preflight refuses an under-bonded seat with the shortfall before
-it ever submits availability, so a silent 400 is now a reasoned log line.
+A slash does not lock a seat out on a schedule: an equivocating signer forfeits
+its unvested coinbase, has its finality weight reset to zero and is excluded for
+`ban_blocks`. A banned key is refused a registration, and the keeper reports the
+refusal instead of retrying it. If a fixed seat's account cannot pay the
+registration fee the keeper logs that too, and `/v1/status` reports
+`witnesses: 0` until the seat is funded and registered (`sccp miner register`,
+`sccp witness register`).
 
 `deploy/check_testnet_stack.py` automates the first two checks. The deploy
 workflow runs it inside the node container, then runs it a second time inside the
@@ -490,23 +481,20 @@ Race and reporting:
   the relay stops instead of producing unplayable games. `curl -fsS
   http://127.0.0.1:8645/v1/status | jq .witnesses` shows the count it is reading.
   Bring a witness back (`docker compose up -d witness-2 witness-3`), and the next
-  poll opens the round by itself while its on-chain registration still covers the
-  epoch. Registration is a lease, not a seat for life: the bootstrap registers
-  each witness once for `registration_epochs` (20 testnet epochs), and the
-  `keeper` service renews it -- but only while that container is running, which
-  is the first thing to check (`docker compose ps keeper`, then `docker compose
-  logs keeper`). Renew a seat by hand before its window closes with
-  `sccp witness register --key ./stack/keys/witness-1.key` (`--bond N` to raise
-  the stake): registering a key that already holds a seat is a *renewal*, so the
-  chain carries the bond the seat holds and only moves `until_epoch` to
-  `epoch + registration_epochs` -- the price is the fee, not a second bond. A
-  chain whose seats have already lapsed is recoverable the same way once its
-  nodes run that rule; run the command rather than a fresh bootstrap. Do not
+  poll opens the round by itself while its on-chain registration still exists.
+  Registration is standing and bond-free (docs/design/NO_BOND.md §3): a witness
+  counts toward quorum for as long as its record exists, so it never lapses and
+  nothing needs renewing. The `keeper` service only re-posts a *missing*
+  registration (a reset chain or a key that was never posted); check it first if
+  `/v1/status` reports `witnesses: 0` (`docker compose ps keeper`, then `docker
+  compose logs keeper`). Register a seat by hand with
+  `sccp witness register --key ./stack/keys/witness-1.key` (fee only, no bond);
+  registering a key that already holds a seat simply refreshes the record. Do not
   re-run the bootstrap against the running node: it posts no blocks. Never "fix"
-  this on testnet or mainnet with `--allow-unwitnessed-rounds`; that flag is for
-  a devnet, which runs no witness service at all. `/v1/accounts/{address}` reports
-  `witness_bond` and `witness_until_epoch` for a key that holds a seat, which is
-  the quickest way to tell a lapsed seat from a stopped process.
+  this on testnet or mainnet with `--allow-unwitnessed-rounds`; that flag is for a
+  devnet, which runs no witness service at all. `/v1/accounts/{address}` reports
+  `clock_witness: true` for a key that holds a seat, which is the quickest way to
+  tell an unregistered seat from a stopped process.
 - **a claim the chain refuses** means quorum was not met or a receipt did not
   verify: read the miner log for `the match was flagged but no witness has a
   complete bundle` (no witness polled the flag) or `evidence does not verify`

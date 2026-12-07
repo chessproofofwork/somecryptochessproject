@@ -342,13 +342,10 @@ loses nothing by picking the beacon it prefers.
   see: it simply loses and earns nothing.
 - **Guaranteed liveness under total relay failure.** Proofs are portable, but
   games need some relay to happen.
-- **A mainnet launch.** Mainnet parameters, the genesis hash and the 6-bps
-  three-tranche premine exist and are pinned in `config.py`, but nothing has been
-  deployed on mainnet. The manifest currently carries template keys; three
-  custodians must replace them with their own public wallet data and a new hash
-  must be published before launch. The handoff and disbursement policy are in
-  [`BOOTSTRAP.md`](BOOTSTRAP.md); separate custody is planned, not yet
-  demonstrated. The go/no-go list (testnet soak, bridge audit, published
+- **A mainnet launch.** Mainnet parameters and the genesis hash exist and are
+  pinned in `config.py`, but nothing has been deployed on mainnet. Mainnet has no
+  premine and no genesis allocation, so there is no custodian to hand off and no
+  grant hash to replace; the go/no-go list (testnet soak, bridge audit, published
   benchmarks) lives in `IMPLEMENTATION_PLAN.md`.
 - **A trustless Ethereum light client.** The bridge observes the Ethereum leg
   through an operator-configured JSON-RPC endpoint and relies on the HTLC

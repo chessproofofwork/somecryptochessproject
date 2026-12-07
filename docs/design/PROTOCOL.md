@@ -1779,19 +1779,12 @@ amount in escrow, `claimed` debits the sender and credits the beneficiary, and
 that opens its hashlock. Genesis pools and HTLCs are limited to height 0 and are
 part of `state_root`.
 
-Mainnet allocates **6 basis points of the ZQWX cap** — 12,600 ZQWX in three
-2-basis-point (4,200 ZQWX) tranches — at genesis as bootstrap capital, and **no
-custom-token supply**: every C960 in existence is mined (or, on testnet only,
-seeded as demo liquidity). Each tranche is sized for one initial standard-chess
-k=3 roster and is not a token allocation; C960 remains mined-only. The public
-addresses, keys and basis points live in `genesis/mainnet-premine.json`; private
-keys are not part of the repository. The committed entries are **template keys**:
-three custodians will replace them with their own public wallet data before the
-genesis freeze, which changes the genesis hash. The handoff and disbursement
-policy are in [`BOOTSTRAP.md`](BOOTSTRAP.md). `scripts/make_genesis.py` refuses to
-generate a document unless the manifest's tranches total exactly six basis
-points, so neither an accidental mint nor a silently dropped tranche can change
-the chain.
+Mainnet allocates **nothing at genesis**: there is no premine (docs/design/NO_BOND.md
+§9). `scripts/make_genesis.py` mints no native or custom-token coins at height 0,
+so every ZQWX and every C960 in existence is a mined subsidy. Testnet and devnet
+carry a public faucet grant and, on testnet, demo DEX/HTLC fixtures as test-only
+examples. The former three-tranche bootstrap capital plan in
+[`BOOTSTRAP.md`](BOOTSTRAP.md) is superseded.
 
 Testnet also seeds a ZQWX/C960 pool with 5 coins per side and one completed
 1-ZQWX HTLC, using published demo keys, so `GET /v1/pools` and `GET /v1/htlcs`

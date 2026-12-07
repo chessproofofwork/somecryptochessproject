@@ -1,5 +1,10 @@
 # Bootstrap, genesis custody and faucet plan
 
+> **Superseded: the premine is removed.** Mainnet genesis now allocates nothing
+> (docs/design/NO_BOND.md §9). `genesis/mainnet-premine.json` no longer exists and
+> `scripts/make_genesis.py` mints no genesis coins, so there is no bootstrap grant
+> and no custodian. The policy below is kept for history only.
+
 > **Status: policy for a mainnet that has not launched.** No mainnet exists and
 > no external audit has closed. Testnet and devnet coins are worthless. The
 > custody and disbursement rules below are operator policy; the protocol does

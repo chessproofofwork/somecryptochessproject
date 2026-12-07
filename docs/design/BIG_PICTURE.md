@@ -135,19 +135,11 @@ genesis-registered custom token, not a `NetworkParams` entry: its record is the
 same `TokenRecord` a `register_token` transaction creates, and its internal
 variant is `token-0960`.
 
-Mainnet genesis pre-allocates 6 basis points of the ZQWX cap (12,600 ZQWX) as
-three 2-basis-point (4,200 ZQWX) bootstrap tranches and no token supply: C960 is
-mined, and only testnet seeds demo liquidity. The launch plan is standard-chess
-mining first; each tranche funds one initial k=3 miner and clock-witness roster
-(2,150 ZQWX) and leaves 2,050 for fees, top-ups and additional miners. The split
-is intended for three people: the operator and two prospective custodians, so no
-one key holds the whole grant. The manifest entries are currently templates; each
-custodian will create a wallet and supply only public data before the addresses,
-genesis document and pinned hash are replaced. C960 mining follows once bootstrap
-blocks produce spendable ZQWX, and C960 operators still need ZQWX for fees and
-timeout bonds. The addresses are public in `genesis/mainnet-premine.json`; the
-handoff, disbursement policy and faucet plan are in
-[`BOOTSTRAP.md`](BOOTSTRAP.md), and the wire format is in
+Mainnet genesis pre-allocates nothing: there is no premine, so every ZQWX and
+C960 is a mined subsidy (docs/design/NO_BOND.md §9). C960 is a genesis-registered
+custom token but remains mined-only, and only testnet seeds demo liquidity. The
+former three-tranche bootstrap plan in [`BOOTSTRAP.md`](BOOTSTRAP.md) is
+superseded. The wire format is in
 [`PROTOCOL.md` §13](PROTOCOL.md#13-genesis-documents).
 
 ### 3.3 The token is the games

@@ -322,18 +322,20 @@ What actually landed, and the choices among the open decisions above:
   1000`), paid only to the settling witnesses.** No standing cut is routed to
   `active_witnesses` yet; that remains a possible follow-up if 24/7 witness
   uptime needs a steadier income.
-* **Bonds:** `min_bond`, `clock_witness_bond` and `min_timeout_bond` are `0` on
-  devnet, testnet and mainnet. The fields and the `withdraw_bond` /
-  `unregister*` machinery are retained as inert, wire-compatible vestiges rather
-  than deleted, so existing wallets and the status/account views keep working; a
-  later cleanup can remove them. `stall_slash_amount` remains defined but is `0`
-  on every network and the block no longer calls it.
-* **Premine (deferred):** the bond-free rule set was landed *without* removing
-  the mainnet bootstrap premine. The premine is a distribution choice, not a
-  bond: it allocates liquid coins to operators and requires no lock. Removing it
-  is tracked separately so it does not entangle the consensus change; the
-  genesis documents and their pins are regenerated for the new rule set either
-  way.
+* **Bonds (removed):** the bond machinery is gone, not merely inert. `min_bond`,
+  `min_timeout_bond`, `clock_witness_bond` and `registration_epochs` no longer
+  exist; `unbond_delay` became `ban_blocks` (the slash consequence only);
+  `withdraw_bond`, `unregister` and `unregister_witness` are no longer
+  transaction types; `Account` carries no
+  `bonded`/`unbonding_height`/`registered_until_epoch`; the witness record has no
+  bond and no expiry; a timeout claim carries no bond; and the stall slash is
+  deleted. Genesis, the OpenAPI fixture and the web vectors were regenerated to
+  match, and the keeper/CLI/web were updated to the bond-free model.
+* **Premine (removed):** mainnet has no genesis allocation. `make_genesis.py`
+  mints nothing at height 0, `genesis/mainnet-premine.json` and its generator
+  path are deleted, and the mainnet genesis pin is regenerated. Every ZQWX and
+  C960 is a mined subsidy; the old three-tranche bootstrap is superseded
+  (`BOOTSTRAP.md`).
 
 
 

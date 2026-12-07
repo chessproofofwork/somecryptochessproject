@@ -143,7 +143,7 @@ out of scope. "Shipped" does not mean audited or mainnet-proven.
 | 3 | The DEX and bridge have no custodian | **Shipped** | Pool rules are consensus code and the ETH leg is an ownerless HTLC ([dex.py](src/sccp/chain/dex.py), [EthHtlc.sol](contracts/EthHtlc.sol), [test_dex.py](tests/unit/test_dex.py), [test_bridge_eth.py](tests/unit/test_bridge_eth.py)) |
 | 3 | Any node validates the chain | **Shipped** | Full nodes replay signatures, pairings, PGNs, claims and state roots ([verification.py](src/sccp/protocol/verification.py), [test_chain_block.py](tests/unit/test_chain_block.py)) |
 | 3 | Venue and operations are decentralized | **Partial** | The public relay, seed publisher, explorer origin and witness keys are still operator-run ([seed list](data/seeds.json)); independent relays, seeds, witnesses and mirrors are planned |
-| 3 | The genesis grant has no custodian | **Partial** | Three 4,200 ZQWX tranches total 6 bps ([mainnet-premine.json](genesis/mainnet-premine.json)); the policy is public ([BOOTSTRAP.md](docs/design/BOOTSTRAP.md)). The committed entries are template keys, not final custody; the planned three custodians will replace them with their own public wallet data before genesis freeze |
+| 3 | The genesis grant has no custodian | **Shipped** | Mainnet has no genesis allocation: there is no premine to hold ([make_genesis.py](scripts/make_genesis.py), [NO_BOND.md](docs/design/NO_BOND.md)). Every coin is a mined subsidy |
 | 4 | Supply is capped and issuance is predictable | **Shipped** | `21,000,000` cap and halving schedule in [config.py](src/sccp/config.py); [test_chain_block.py](tests/unit/test_chain_block.py) |
 | 4 | Keys are post-quantum hybrids with no fallback | **Shipped** | Version-1 addresses require Ed25519 + ML-DSA-65 ([keys.py](src/sccp/crypto/keys.py), [test_pq.py](tests/unit/test_pq.py)) |
 | 4 | Consensus is verifiable from the chain | **Shipped** | Blocks, proofs, transactions, DEX and timeouts replay from the public record ([verification.py](src/sccp/protocol/verification.py), [test_chain_block.py](tests/unit/test_chain_block.py)) |
@@ -367,11 +367,10 @@ procedure and disbursement/renunciation rules are in
 [`docs/design/BOOTSTRAP.md`](docs/design/BOOTSTRAP.md).
 
 C960 is registered at genesis as an ordinary custom token with ticket `0960`
-and no allocation, so C960 remains mined-only and C960 miners still need a small
-ZQWX balance for fees and the 10 ZQWX timeout bond. The addresses and public keys
-are in `genesis/mainnet-premine.json`; `scripts/make_genesis.py` pins the manifest
-total to exactly 6 bps so neither an accidental mint nor a dropped tranche changes
-the chain.
+and no allocation, so C960 remains mined-only. Mainnet has no premine of any
+asset: `scripts/make_genesis.py` mints nothing at height 0, so every ZQWX and
+C960 is a mined subsidy and C960 miners still need a small ZQWX balance for the
+fee.
 
 The ETH bridge is pinned to one Ethereum environment per SCCP network: devnet to
 Anvil (chain id `31337`), testnet to Sepolia (`11155111`) and mainnet to Ethereum
@@ -449,7 +448,7 @@ responsibility rather than a construction phase.
 │   ├── setup_devnet_stack.py     # devnet keys + bootstrap chain + relay config
 │   ├── init_devnet_stack.py      # keyfile half, importable on its own
 │   └── bootstrap_devnet_stack.py # chain half, importable on its own
-├── genesis/{devnet,testnet,mainnet,mainnet-premine}.json
+├── genesis/{devnet,testnet,mainnet}.json
 ├── scripts/
 │   ├── fetch_engine.py           # verified Stockfish download
 │   ├── make_genesis.py
@@ -586,7 +585,7 @@ sccp --data-dir ./data wallet history --network testnet --key alice.key
 
 # Register the wallet as a miner and commit availability for the epoch ahead
 sccp --data-dir ./data miner register --network testnet \
-    --key alice.key --bond 10
+    --key alice.key
 sccp --data-dir ./data miner availability --network testnet \
     --key alice.key --max-games 3
 sccp --data-dir ./data miner reveal --network testnet \
