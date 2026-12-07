@@ -472,6 +472,16 @@ class NetworkParams(BaseModel):
     epoch_length: int = Field(ge=1)
     rounds_per_epoch: int = Field(ge=1)
     availability_lead: int = Field(ge=2)
+    availability_grace_epochs: int = Field(default=0, ge=0)
+    """Extra epochs past ``availability_lead`` an ``availability`` commit may target.
+
+    A fixed ``availability_lead`` makes onboarding depend on the clock landing a
+    commit inside one exact epoch; a stalled or irregular chain that misses that
+    epoch strands the commitment. Allowing the target epoch to reach
+    ``current + availability_lead + grace`` lets a recovering miner commit a
+    little late and still make the roster, without letting a commitment name an
+    arbitrarily distant epoch that would sit in state forever.
+    """
     wins_required: int = Field(ge=1)
     k_min: int = Field(ge=1)
     k_max: int = Field(ge=1)
@@ -482,6 +492,18 @@ class NetworkParams(BaseModel):
     target_block_seconds: int = Field(ge=1)
     retarget_interval: int = Field(ge=1)
     retarget_enabled: bool = True
+    proof_starvation_retarget: bool = False
+    """Lower ``wins_required`` when a retarget window settled no proofs.
+
+    The retarget normally reads only block spacing, so a chain kept alive by
+    proofless heartbeat blocks at ``target_block_seconds`` looks "on schedule"
+    and ``wins_required`` never falls -- a two- or three-seat roster that cannot
+    assemble a full proof block would then be stuck forever. When this is set, a
+    window whose blocks carried fewer proofs than one block owes is treated as a
+    starvation signal and ``wins_required`` drops toward ``k_min`` even though the
+    spacing was on target (docs/design/BOOTSTRAP.md). It only retimes the
+    schedule; it mints nothing.
+    """
 
     # Economics
     subsidy: int = Field(gt=0)
@@ -497,6 +519,22 @@ class NetworkParams(BaseModel):
     unlock, so there is no unbonding delay to name here either.
     """
     min_fee: int = Field(gt=0)
+    onboarding_rebate_bps: int = Field(default=0, ge=0, le=10_000)
+    """Slice of each block's fees routed to the onboarding reserve, in basis points.
+
+    The reserve is a protocol-owned account that pays the fee of a zero-balance
+    account's first ``register``/``availability``/``reveal`` so a newcomer can
+    onboard with no premine: the fee is recycled from fees other participants
+    already paid, never minted (docs/design/BOOTSTRAP.md). ``0`` disables the
+    mechanism and leaves block accounting byte-identical to a network without it.
+    """
+    onboarding_rebate_height: int | None = Field(default=None, ge=1)
+    """First height at which :attr:`onboarding_rebate_bps` is active.
+
+    ``None`` means every block, which is what a fresh launch gets. A running chain
+    pins this to its coordinated-upgrade height so its history replays exactly as
+    it was validated (the same pattern as ``balance_invariant_height``).
+    """
     dex_fee_bps: int = Field(default=30, ge=0, le=1_000)
     """Constant-product swap fee, in basis points, paid to liquidity providers."""
     finality_min_weight: int = Field(default=1, ge=1)
@@ -590,6 +628,18 @@ class NetworkParams(BaseModel):
         rule or it does not, and every node answers the same way.
         """
         return self.balance_invariant_height is None or height >= self.balance_invariant_height
+
+    def onboarding_rebate_active(self, height: int) -> bool:
+        """Whether a slice of ``height``'s fees funds the onboarding reserve.
+
+        One predicate the coinbase split, the block builder and the transaction
+        validator all read, so a coordinated upgrade cannot half-apply: a block
+        either routes the slice to the reserve or it does not, and every node
+        answers the same way.
+        """
+        if self.onboarding_rebate_bps <= 0:
+            return False
+        return self.onboarding_rebate_height is None or height >= self.onboarding_rebate_height
 
     @property
     def rules_hash(self) -> str:
@@ -712,6 +762,7 @@ TESTNET: Final = NetworkParams(
     epoch_length=5,
     rounds_per_epoch=3,
     availability_lead=2,
+    availability_grace_epochs=2,
     wins_required=1,
     k_min=1,
     k_max=5,
@@ -725,10 +776,12 @@ TESTNET: Final = NetworkParams(
     seal_bits=0,
     target_block_seconds=30,
     retarget_interval=10,
+    proof_starvation_retarget=True,
     subsidy=coins_to_units(50),
     coinbase_maturity=40,
     ban_blocks=100,
     min_fee=1_000,
+    onboarding_rebate_bps=1_000,
     lag_grace_ms=250,
     timeout_dispute_window=4,
     witness_time_forfeit_share_bps=1_000,
@@ -754,7 +807,7 @@ TESTNET: Final = NetworkParams(
     max_block_bytes=1_048_576,
     max_pgn_bytes=262_144,
     max_tx_bytes=131_072,
-    genesis_hash="27ea472c53f4a6a6a1d2afd96b1e21edac84b3ba0b91afd62a60a25c2c013491",
+    genesis_hash="81be9b302777287807ba152d9c3c872070a70507a882a24bbfce3aa210d57b9e",
 )
 
 MAINNET: Final = NetworkParams(
@@ -763,6 +816,7 @@ MAINNET: Final = NetworkParams(
     epoch_length=20,
     rounds_per_epoch=5,
     availability_lead=2,
+    availability_grace_epochs=2,
     wins_required=3,
     k_min=1,
     k_max=10,
@@ -770,12 +824,14 @@ MAINNET: Final = NetworkParams(
     seal_bits=16,
     target_block_seconds=600,
     retarget_interval=40,
+    proof_starvation_retarget=True,
     subsidy=coins_to_units(50),
     halving_interval=210_000,
     max_supply=21_000_000,
     coinbase_maturity=100,
     ban_blocks=1_000,
     min_fee=1_000,
+    onboarding_rebate_bps=1_000,
     lag_grace_ms=250,
     timeout_dispute_window=6,
     witness_time_forfeit_share_bps=1_000,
@@ -790,7 +846,7 @@ MAINNET: Final = NetworkParams(
     max_block_bytes=1_048_576,
     max_pgn_bytes=262_144,
     max_tx_bytes=131_072,
-    genesis_hash="3ac080529690ddfca076380ad1d2010263163a7f85fc8ab2394587275fa1b4b5",
+    genesis_hash="e41b42d502ec381d167606fa3a177b7702f9d526f936f81681620f10f04dc627",
 )
 
 DEVNET: Final = NetworkParams.model_validate(
@@ -801,6 +857,13 @@ DEVNET: Final = NetworkParams.model_validate(
         "epoch_length": 1,
         "target_block_seconds": 1,
         "retarget_enabled": False,
+        # The onboarding/recovery machinery is off on devnet so fixtures and
+        # pinned block hashes stay identical to a chain without it; the unit
+        # tests that exercise it build a params copy with the fields enabled.
+        "availability_grace_epochs": 0,
+        "proof_starvation_retarget": False,
+        "onboarding_rebate_bps": 0,
+        "onboarding_rebate_height": None,
         "wins_required": 1,
         "k_min": 1,
         # Devnet is its own deterministic network; pin the windows so changing
@@ -818,7 +881,7 @@ DEVNET: Final = NetworkParams.model_validate(
         "drand_period_seconds": None,
         "drand_genesis_time": None,
         "genesis_timestamp": 1_700_000_000,
-        "genesis_hash": "b6fb710d629aad9dc7568dd72062d9db8244be5a2b1f44efd76627bd2b36a648",
+        "genesis_hash": "d24dcf79973332eb28a2ad8e0aeea728e8c309c5e44c8379a13dfd6ad81a1984",
     }
 )
 """In-process network for tests and CI: mock engines, zero seal difficulty."""

@@ -341,13 +341,23 @@ def test_mainnet_retargets_and_a_light_client_replays_it() -> None:
     chain = HeaderChain(params=params)
     keep = recent_timestamp_window(params)
     timestamps: list[int] = []
+    proof_counts: list[int] = []
     parent_hash = ZERO_HASH
     difficulty = initial_difficulty(params)
     stamp = 1_700_000_000
     for height in range(0, 201):
         if height:
             stamp += 1
-            difficulty = next_difficulty(params, difficulty, height=height, timestamps=timestamps)
+            difficulty = next_difficulty(
+                params,
+                difficulty,
+                height=height,
+                timestamps=timestamps,
+                proof_counts=proof_counts,
+            )
+        # A healthy chain fills every block's proof quota, so the proof-starvation
+        # branch never fires here and only the spacing retarget moves the schedule.
+        settled = difficulty.wins_required
         header = BlockHeader(
             version=HEADER_VERSION,
             network=params.network_id,
@@ -362,12 +372,14 @@ def test_mainnet_retargets_and_a_light_client_replays_it() -> None:
             wins_required=difficulty.wins_required,
             seal_bits=difficulty.seal_bits,
             seal_nonce=0,
+            proofs_settled=settled,
             miner=miner,
         )
         sealed = _sealed(header)
         chain.add(sealed)
         parent_hash = block_hash(sealed)
         timestamps = [*timestamps, stamp][-keep:]
+        proof_counts = [*proof_counts, settled][-keep:]
 
     assert chain.height == 200
     assert chain.tip.seal_bits > initial_difficulty(params).seal_bits, "no retarget happened"

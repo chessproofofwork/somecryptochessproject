@@ -46,6 +46,7 @@ from sccp.chain.state import (
 from sccp.chain.tx import (
     HTLC_CLOSE_RETENTION_BLOCKS,
     apply_transaction,
+    onboarding_reserve_address,
     plan_swaps,
     tx_size,
     txid,
@@ -153,6 +154,7 @@ def header_payload(header: BlockHeader, *, include_finality: bool = True) -> dic
         "wins_required": header.wins_required,
         "seal_bits": header.seal_bits,
         "seal_nonce": header.seal_nonce,
+        "proofs_settled": header.proofs_settled,
         "miner": header.miner,
     }
     if header.drand_signature is not None:
@@ -672,6 +674,7 @@ def _check_difficulty(block: Block, params: NetworkParams, parent_state: State) 
         height=block.header.height,
         timestamps=parent_state.timestamps,
         last_k_change_height=parent_state.last_k_change_height,
+        proof_counts=parent_state.proof_counts,
     )
     header = block.header
     if (header.wins_required, header.seal_bits) != (
@@ -997,6 +1000,12 @@ def _check_body(work: State, params: NetworkParams, block: Block) -> None:
         _fail(BlockFailure.COINBASE, "the coinbase must pay the block miner")
     _coinbase_variant_rewards(block)
     _check_proof_count(params, block)
+    if header.proofs_settled != len(block.proofs):
+        _fail(
+            BlockFailure.PROOFS,
+            f"header declares {header.proofs_settled} settled proofs, "
+            f"the body carries {len(block.proofs)}",
+        )
     try:
         size = block_size(block)
     except SerializationError as exc:
@@ -1189,13 +1198,25 @@ def connect_block(
     work.height = header.height
     work.tip_hash = hash_hex
     work.timestamps = [*work.timestamps, header.timestamp][-recent_timestamp_window(params) :]
+    work.proof_counts = [*work.proof_counts, header.proofs_settled][
+        -recent_timestamp_window(params) :
+    ]
     fees = apply_block_body(work, params, header, block.transactions, block.proofs, book=book)
     _check_variant_rewards(work, params, block)
 
     subsidy = minted_subsidy(params, header.height, proofs=block.proofs, minted=parent_state.minted)
     payouts = witness_forfeit_payouts(work, params, block.proofs, subsidy)
     witness_slice = sum(payouts.values())
-    expected_value = subsidy - witness_slice + fees
+    # A slice of the fees funds the onboarding reserve instead of the miner, so a
+    # zero-balance newcomer's first transactions can be paid from recycled fees
+    # rather than a premine. Minting is unchanged: the slice only moves fees the
+    # block already collected (docs/design/BOOTSTRAP.md).
+    reserve_share = (
+        fees * params.onboarding_rebate_bps // 10_000
+        if params.onboarding_rebate_active(header.height)
+        else 0
+    )
+    expected_value = subsidy - witness_slice + fees - reserve_share
     coinbase = block.coinbase
     assert coinbase is not None  # _check_body rejected the alternative
     if coinbase.payload.get("amount") != expected_value:
@@ -1211,6 +1232,9 @@ def connect_block(
     for address, amount in payouts.items():
         work.ensure(address).balance += amount
         work.minted += amount
+
+    if reserve_share:
+        work.ensure(onboarding_reserve_address(params)).balance += reserve_share
 
     rewards = minted_variant_rewards(
         params,

@@ -111,6 +111,7 @@ class HeaderChain:
     params: NetworkParams
     _headers: list[LightHeader] = field(default_factory=list)
     _timestamps: list[int] = field(default_factory=list)
+    _proof_counts: list[int] = field(default_factory=list)
     _last_k_change_height: int | None = None
     _attested_height: int = 0
 
@@ -246,6 +247,7 @@ class HeaderChain:
             height=header.height,
             timestamps=self._timestamps,
             last_k_change_height=self._last_k_change_height,
+            proof_counts=self._proof_counts,
         )
         declared = (header.wins_required, header.seal_bits)
         if declared != (expected.wins_required, expected.seal_bits):
@@ -310,9 +312,11 @@ class HeaderChain:
         )
         self._headers.append(record)
         self._timestamps.append(header.timestamp)
+        self._proof_counts.append(header.proofs_settled)
         keep = recent_timestamp_window(self.params)
         if len(self._timestamps) > keep:
             del self._timestamps[: len(self._timestamps) - keep]
+            del self._proof_counts[: len(self._proof_counts) - keep]
         if parent_k is not None and header.wins_required != parent_k:
             self._last_k_change_height = header.height
         if attested:

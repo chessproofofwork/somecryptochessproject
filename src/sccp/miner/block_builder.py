@@ -44,7 +44,7 @@ from sccp.chain.state import (
     State,
     first_matchable_epoch,
 )
-from sccp.chain.tx import make_coinbase
+from sccp.chain.tx import make_coinbase, onboarding_reserve_address
 from sccp.config import NetworkParams
 from sccp.crypto.address import encode_address
 from sccp.crypto.pq import HybridKeypair
@@ -113,6 +113,7 @@ class BlockBuilder:
             height=height,
             timestamps=state.timestamps,
             last_k_change_height=state.last_k_change_height,
+            proof_counts=state.proof_counts,
         )
 
     def _epoch_view(
@@ -272,6 +273,7 @@ class BlockBuilder:
             wins_required=difficulty.wins_required,
             seal_bits=difficulty.seal_bits,
             seal_nonce=0,
+            proofs_settled=len(proofs),
             miner=miner,
         )
 
@@ -292,7 +294,14 @@ class BlockBuilder:
         # slice, mirroring ``connect_block`` (docs/design/NO_BOND.md §6).
         payouts = witness_forfeit_payouts(work, params, proofs, subsidy)
         witness_slice = sum(payouts.values())
-        value = subsidy - witness_slice + fees
+        # Mirror ``connect_block``: a slice of the fees funds the onboarding
+        # reserve instead of the miner (docs/design/BOOTSTRAP.md).
+        reserve_share = (
+            fees * params.onboarding_rebate_bps // 10_000
+            if params.onboarding_rebate_active(height)
+            else 0
+        )
+        value = subsidy - witness_slice + fees - reserve_share
         coinbase = make_coinbase(
             miner,
             value,
@@ -303,6 +312,8 @@ class BlockBuilder:
         for address, amount in payouts.items():
             work.ensure(address).balance += amount
             work.minted += amount
+        if reserve_share:
+            work.ensure(onboarding_reserve_address(params)).balance += reserve_share
         for asset, amount in rewards.items():
             work.credit_asset_coinbase(miner, asset, amount, height)
 

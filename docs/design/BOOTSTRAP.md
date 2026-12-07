@@ -230,3 +230,36 @@ The honest claim is: the supply cap counts the grant, the grant is public and
 will be split across three custodian keys before the genesis freeze, and the
 distribution policy is disclosed. The template keys do not count as custody.
 The claim "no operator holds the coins" is still false at height 0.
+
+## 8. Recovery controls (premine-free, current)
+
+The superseded policy above assumed a genesis grant. With the premine removed,
+a chain whose miners all leave is restarted by people who already hold coins,
+using three consensus controls and one operational playbook. None mints a coin.
+
+- **Proof-aware retarget (`proof_starvation_retarget`).** Difficulty normally
+  reads only block spacing, so a chain kept alive by heartbeat blocks at the
+  target cadence looks "on schedule" and `wins_required` never falls. A 2-3 seat
+  roster cannot fill a `wins_required = 3` proof block, so it would be stranded
+  forever. When a whole retarget window settles fewer proofs than one block owes,
+  `k` now drops toward `k_min = 1` even at the target cadence
+  (`chain/difficulty.py: _proof_starved`). It retimes the schedule; it credits no
+  work and mints nothing.
+
+- **Softer onboarding windows.** `availability` may target an epoch up to
+  `availability_lead + availability_grace_epochs` ahead, and a `reveal` is valid
+  in any epoch before its target rather than only in `E-1`. A stall or an
+  irregular clock can no longer void a commitment.
+
+- **Onboarding reserve (`onboarding_rebate_bps`).** A slice of each block's fees
+  funds a protocol-owned reserve account (a fixed, network-derived address whose
+  key nobody holds). The reserve pays the fee of a zero-balance account's first
+  `register` / `availability` / `reveal`. Because the fee is only recycled, never
+  minted, total issuance is unchanged; and because a funded account always pays
+  its own fee, the reserve cannot be drained by someone who could simply pay.
+  `onboarding_rebate_height` pins the rule to a coordinated-upgrade height on a
+  live chain.
+
+The operating procedure -- cold-start dust, the clock keeper, the two-seat proof
+floor -- is [`docs/operations/REBOOTSTRAP.md`](../operations/REBOOTSTRAP.md).
+

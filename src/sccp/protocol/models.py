@@ -545,6 +545,11 @@ class BlockHeader(ProtocolModel):
     wins_required: int = Field(ge=1)
     seal_bits: int = Field(ge=0, le=32)
     seal_nonce: int = Field(ge=0)
+    proofs_settled: int = Field(default=0, ge=0)
+    #: How many proofs this block's body settled. It is committed so the
+    #: proof-aware retarget is a pure function of headers: a light client that
+    #: holds no bodies can still replay the schedule, and the full node checks it
+    #: against ``len(block.proofs)`` (docs/design/BOOTSTRAP.md).
     miner: AddressText
     #: Digest of the consensus-relevant ``NetworkParams`` fields, committed by
     #: the **genesis** header and inherited by every descendant through

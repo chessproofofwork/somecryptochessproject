@@ -55,6 +55,7 @@ HEADER_KEYS = {
     "wins_required",
     "seal_bits",
     "seal_nonce",
+    "proofs_settled",
     "miner",
     "rules_hash",
 }
