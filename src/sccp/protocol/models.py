@@ -433,14 +433,19 @@ class ClockEvidence(ProtocolModel):
 
 
 class TimeoutClaim(ProtocolModel):
-    """The payload of a bonded ``timeout_claim`` transaction."""
+    """The payload of a ``timeout_claim`` transaction.
+
+    ``bond`` is retained on the wire for compatibility but is no longer required
+    to be positive: a claim is gated by its fee and its witness quorum, not by
+    capital (docs/design/NO_BOND.md §6).
+    """
 
     network: str = Field(min_length=1, max_length=32)
     match_id: DigestHex
     certificate: MatchCertificate
     last_move: SignedMove
     clock_evidence: ClockEvidence
-    bond: int = Field(gt=0)
+    bond: int = Field(ge=0)
 
 
 class GameResult(ProtocolModel):

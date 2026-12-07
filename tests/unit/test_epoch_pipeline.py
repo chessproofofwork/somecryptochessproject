@@ -277,26 +277,15 @@ def test_a_registration_shorter_than_the_window_is_refused(
     assert f"not {OPEN_EPOCH + TESTNET.availability_lead}" in message
 
 
-def test_a_registered_but_under_bonded_miner_is_refused(
-    pipeline: EpochPipeline, node: _StubNode
-) -> None:
-    """A seat under ``min_bond`` is registered but unplayable, and says so.
+def test_a_zero_bond_miner_is_not_refused(pipeline: EpochPipeline, node: _StubNode) -> None:
+    """Bond-free (docs/design/NO_BOND.md §4): a registered seat with no bond plays.
 
-    The chain refuses the availability of a seat whose bond fell below the floor,
-    so the pipeline names the shortfall up front -- that is the line an operator
-    needs when a fleet looks healthy (fresh heartbeat, live lease) yet never
-    reaches a roster and the epoch cannot be matched.
+    The old under-``min_bond`` refusal is gone because ``min_bond`` is zero on
+    every shipped network; the pipeline proceeds instead of raising.
     """
-    node.bonded = TESTNET.min_bond // 2
+    node.bonded = 0
 
-    with pytest.raises(EpochPipelineError) as caught:
-        pipeline.step()
-
-    message = str(caught.value)
-    assert f"bond of {TESTNET.min_bond // 2}" in message
-    assert f"minimum {TESTNET.min_bond}" in message
-    assert "update_registration" in message
-    assert node.submitted == []
+    pipeline.step()  # does not raise
 
 
 def test_a_node_rejection_is_reported_as_a_pipeline_error(

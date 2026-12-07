@@ -1189,31 +1189,48 @@ class State:
         return frozenset(self.proof_ids)
 
     def matchable(self, address: str, epoch: int) -> bool:
-        """Whether ``address`` is a registered, bonded, unbonded, unexpired miner."""
+        """Whether ``address`` may be matched as a miner in ``epoch``.
+
+        A seat is **standing**, not leased (docs/design/NO_BOND.md §3): it is
+        matchable whenever it has a registered key, still holds the minimum bond
+        (now zero on every shipped network), and is not banned. There is no
+        ``registered_until_epoch`` to renew -- the epoch roster is built from the
+        availability a miner commits ``availability_lead`` epochs ahead, so
+        retirement is implicit in no longer committing availability. Dropping the
+        lease is what breaks the renewal paradox (§1): a seat can no longer lapse
+        because a renewal transaction failed to be mined.
+        """
+        del epoch  # standing registration: eligibility no longer depends on epoch
         account = self.accounts.get(address)
         if account is None or account.public_key is None:
-            return False
-        if account.registered_until_epoch is None:
-            return False
-        if account.registered_until_epoch < epoch:
             return False
         if account.bonded < self.params.min_bond:
             return False
         return self.height >= account.banned_until
 
-    def active_witnesses(self, epoch: int) -> dict[str, WitnessRecord]:
-        """Witnesses whose registration covers ``epoch`` and that still hold a bond.
+    def active_witnesses(self, epoch: int) -> dict[str, str]:
+        """``address -> public key`` for every seat that may witness ``epoch``.
 
-        This is the set a clock receipt's signature is checked against, and the
-        one the relay counts before it agrees to pair an epoch: below
-        ``clock_witness_quorum`` a flag cannot be settled, so a match played
-        there is a game whose result may never reach the chain.
+        Clock-witness duty is **folded into the miner set** (docs/design/NO_BOND.md
+        §6): a clock receipt is valid when its signer is either a registered clock
+        witness *or* a miner on the epoch's roster. There is no separate role to
+        lease, bond or renew -- any miner that committed availability for the
+        epoch can sign, and a dedicated ``register_witness`` key still works. The
+        roster is the epoch snapshot stored when the epoch opened, so the answer
+        is deterministic and epoch-stable; registered witnesses are standing
+        (no expiry), so a lapsed lease can never empty this set again.
         """
-        return {
-            address: witness
+        keys: dict[str, str] = {
+            address: witness.public_key
             for address, witness in self.witnesses.items()
-            if witness.until_epoch >= epoch and witness.bond > 0
+            if witness.public_key
         }
+        record = self.epochs.get(epoch)
+        if record is not None:
+            for address, member in record.roster.items():
+                if member.public_key:
+                    keys.setdefault(address, member.public_key)
+        return keys
 
     # -- commitments --------------------------------------------------------
 

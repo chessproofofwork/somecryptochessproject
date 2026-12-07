@@ -257,7 +257,7 @@ def test_the_node_collects_attestations_and_reports_the_finalised_height(
     assert service.finality_set_for_next_block(5) is None
 
 
-def test_finality_equivocation_burns_the_whole_registration_bond(
+def test_finality_equivocation_forfeits_pending_rewards_and_resets_weight(
     live_chain: Any, protocol_accounts: Any
 ) -> None:
     chain = live_chain.chain
@@ -278,7 +278,11 @@ def test_finality_equivocation_burns_the_whole_registration_bond(
         signer=alice.address,
     )
     state = chain.state.copy()
-    state.ensure(alice.address).bonded = 10 * COINS
+    alice_account = state.ensure(alice.address)
+    alice_account.immature = 10 * COINS
+    alice_account.coinbase_queue = [(1, 10 * COINS)]
+    state.stats(alice.address).wins = 7
+    immature = alice_account.immature
     faucet = live_chain.faucet
     tx = Transaction(
         network=chain.params.network_id,
@@ -294,16 +298,16 @@ def test_finality_equivocation_burns_the_whole_registration_bond(
     )
     signed = sign_transaction(faucet, tx)
     validate_transaction(signed, chain.params, state, height=4)
-    bonded = state.account(alice.address).bonded
     burned = state.burned
     apply_transaction(state, signed, height=4)
 
     account = state.account(alice.address)
-    assert bonded == 10 * COINS
-    assert account.bonded == 0
+    assert account.immature == 0
+    assert account.coinbase_queue == []
+    assert state.stats(alice.address).wins == 0
     assert account.registered_until_epoch == 4
     assert account.banned_until == 4 + chain.params.unbond_delay
-    assert state.burned == burned + bonded
+    assert state.burned == burned + immature
     assert alice.address not in state.witnesses
 
     same = sign_attestation(

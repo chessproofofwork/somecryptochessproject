@@ -512,8 +512,7 @@ class Mempool:
             senders = sorted({item[1] for item in ready})
             rotation = height % len(senders)
             rank = {
-                sender: (index - rotation) % len(senders)
-                for index, sender in enumerate(senders)
+                sender: (index - rotation) % len(senders) for index, sender in enumerate(senders)
             }
             ready.sort(key=lambda item: (-item[0], rank[item[1]]))
             entries = ready[0][2]

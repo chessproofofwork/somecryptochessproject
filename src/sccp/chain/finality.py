@@ -122,25 +122,27 @@ def _checkpoint_roster(state: State, height: int) -> tuple[int, Mapping[str, Ros
 
 
 def eligible_weights(state: State, height: int) -> dict[str, int]:
-    """``address -> bonded weight`` for miners eligible at ``height``.
+    """``address -> settled-win weight`` for miners eligible at ``height``.
 
-    Eligibility is the ordinary roster rule evaluated against the checkpoint
-    state: registration covers the epoch, the account still holds ``min_bond``
-    and it is not banned. Top-ups count as weight, because a larger bond is a
-    larger stake in the checkpoint.
+    Weight is ``max(finality_min_weight, wins)`` over the checkpoint's own
+    eligible roster (docs/design/NO_BOND.md §4). A seat's weight is the games it
+    has actually won, read from consensus state (``miner_stats[wins]``), not the
+    capital it once locked, so buying finality means buying *wins* -- the same
+    skill-and-compute cost honest mining pays. ``finality_min_weight`` keeps a
+    checkpoint with a fresh, zero-win miner able to attest on a tiny roster; it is
+    **not** the old ``min_bond == 0 -> 1`` seat-count fallback, which let a fleet
+    of free identities buy a 2/3 quorum (the Sybil hole this replaces).
     """
     epoch, roster = _checkpoint_roster(state, height)
     weights: dict[str, int] = {}
+    floor = state.params.finality_min_weight
     for address in roster:
         if not state.matchable(address, epoch):
             continue
-        account = state.accounts.get(address)
-        if account is None or account.bonded < state.params.min_bond:
+        if address not in state.accounts:
             continue
-        # A network with a zero minimum bond (devnet) cannot express weight in
-        # capital, so every eligible seat counts once. Bonded networks use the
-        # seat's actual bond, including top-ups.
-        weights[address] = account.bonded if state.params.min_bond > 0 else 1
+        stats = state.miner_stats.get(address)
+        weights[address] = max(floor, stats.wins if stats is not None else 0)
     return weights
 
 
@@ -308,17 +310,28 @@ def validate_equivocation(
 
 
 def apply_equivocation(state: State, tx: Transaction, height: int) -> None:
-    """Burn the equivocating seat's whole bond, de-register and ban it."""
+    """Punish an equivocating seat without a bond.
+
+    There is no bond to burn (docs/design/NO_BOND.md §5), so the cost is what a
+    seat accrues by playing: its unvested coinbase earnings (``Account.immature``)
+    are forfeited, and its finality weight -- ``miner_stats.wins`` -- is reset to
+    zero. It is then banned for ``unbond_delay``. A seat only has weight worth
+    attacking after it has won many games, and this destroys exactly that.
+    """
     signer, _, _, _ = validate_equivocation(state, tx, height)
     account = state.ensure(signer)
-    slash = account.bonded
-    account.bonded = 0
+    forfeited = account.immature
+    account.immature = 0
+    account.coinbase_queue.clear()
+    stats = state.miner_stats.get(signer)
+    if stats is not None:
+        stats.wins = 0
     account.unbonding_height = None
     account.registered_until_epoch = epoch_of(height, state.params)
     account.banned_until = max(account.banned_until, height + state.params.unbond_delay)
-    state.burned += slash
-    # ``bonded`` backs every role on the account. A witness record left behind
-    # would claim a bond that just burned, so it leaves with the registration.
+    state.burned += forfeited
+    # ``bonded`` backs every role on the account; a witness record left behind
+    # would claim a stake that no longer exists, so it leaves with the ban.
     state.witnesses.pop(signer, None)
 
 

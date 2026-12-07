@@ -25,7 +25,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Final, NoReturn
 
-from sccp.chain.state import Account, State, TimeoutClaimRecord, WitnessRecord
+from sccp.chain.state import Account, State, TimeoutClaimRecord
 from sccp.config import NetworkParams
 from sccp.crypto.keys import verify_domain
 from sccp.crypto.pq import ed25519_public_key
@@ -136,10 +136,12 @@ def parse_claim(tx: Transaction) -> TimeoutClaim:
 
 
 def _active_witnesses(state: State, epoch: int) -> dict[str, str]:
-    """The public keys of witnesses registered and unexpired at ``epoch``."""
-    return {
-        address: witness.public_key for address, witness in state.active_witnesses(epoch).items()
-    }
+    """``address -> public key`` for the seats that may witness ``epoch``.
+
+    Clock-witness duty is folded into the miner set (docs/design/NO_BOND.md §6):
+    the answer is the registered witnesses unioned with the epoch's roster.
+    """
+    return state.active_witnesses(epoch)
 
 
 def validate_claim(state: State, tx: Transaction, height: int) -> TimeoutClaimRecord:  # noqa: C901  complexity 24
@@ -408,8 +410,14 @@ def _receipt_identity(receipt: MoveReceipt | FlagReceipt) -> tuple[str, str, int
     return (receipt.match_id, receipt.kind, receipt.ply)
 
 
-def validate_slash(state: State, tx: Transaction, height: int) -> tuple[str, WitnessRecord]:
-    """Validate clock-witness equivocation evidence and return the witness."""
+def validate_slash(state: State, tx: Transaction, height: int) -> tuple[str, str]:
+    """Validate clock-witness equivocation evidence and return ``(address, key)``.
+
+    Clock-witness duty is folded into the miner set, so the equivocator may be a
+    dedicated witness *or* a miner whose key is on an epoch roster. Either way the
+    key that must verify the two receipts is the account's registered key, and
+    there is no bond to require (docs/design/NO_BOND.md §5).
+    """
     unknown = sorted(set(tx.payload) - SLASH_KEYS)
     if unknown:
         _fail(f"unknown slash_evidence payload fields: {unknown}")
@@ -426,10 +434,14 @@ def validate_slash(state: State, tx: Transaction, height: int) -> tuple[str, Wit
     first = _receipt_from_payload(receipts_raw[0])
     second = _receipt_from_payload(receipts_raw[1])
     record = state.witnesses.get(witness_address)
-    if record is None:
+    account = state.accounts.get(witness_address)
+    public_key = None
+    if record is not None and record.public_key:
+        public_key = record.public_key
+    elif account is not None and account.public_key:
+        public_key = account.public_key
+    if public_key is None:
         _fail(f"{witness_address} is not a registered clock witness")
-    if record.bond <= 0:
-        _fail(f"{witness_address} has no bond left to slash")
     if _receipt_identity(first) != _receipt_identity(second):
         _fail("equivocation needs two receipts for the same match, kind and ply")
     if first == second:
@@ -439,22 +451,31 @@ def validate_slash(state: State, tx: Transaction, height: int) -> tuple[str, Wit
             verify_receipt_signatures(
                 receipt,
                 network=state.network,
-                public_keys={witness_address: record.public_key},
+                public_keys={witness_address: public_key},
                 quorum=1,
             )
     except ClockError as exc:
         _fail(f"slash evidence fails witness verification: {exc}")
-    return witness_address, record
+    return witness_address, public_key
 
 
 def apply_slash(state: State, tx: Transaction, height: int) -> None:
-    """Burn the equivocating witness's bond and de-register it."""
-    address, record = validate_slash(state, tx, height)
+    """Punish an equivocating clock witness without a bond.
+
+    There is no bond to burn (docs/design/NO_BOND.md §5): the seat forfeits its
+    unvested coinbase earnings, its finality weight (``miner_stats.wins``) resets
+    to zero, and it is banned for ``unbond_delay``.
+    """
+    address, _key = validate_slash(state, tx, height)
     account = state.ensure(address)
-    slash = min(record.bond, account.bonded)
-    account.bonded -= slash
-    state.burned += slash
+    forfeited = account.immature
+    account.immature = 0
+    account.coinbase_queue.clear()
+    stats = state.miner_stats.get(address)
+    if stats is not None:
+        stats.wins = 0
     account.banned_until = max(account.banned_until, height + state.params.unbond_delay)
+    state.burned += forfeited
     state.witnesses.pop(address, None)
 
 

@@ -488,19 +488,37 @@ class NetworkParams(BaseModel):
     halving_interval: int | None = Field(default=None, ge=1)
     max_supply: int | None = Field(default=None, ge=1)
     coinbase_maturity: int = Field(ge=0)
-    min_bond: int = Field(ge=0)
+    min_bond: int = Field(default=0, ge=0)
+    """Minimum miner bond. Zero on every shipped network: the chain is bond-free
+    (docs/design/NO_BOND.md), and a seat is identified by availability rather than
+    by locked capital."""
     registration_epochs: int = Field(ge=1)
     unbond_delay: int = Field(ge=0)
     min_fee: int = Field(gt=0)
     dex_fee_bps: int = Field(default=30, ge=0, le=1_000)
     """Constant-product swap fee, in basis points, paid to liquidity providers."""
+    finality_min_weight: int = Field(default=1, ge=1)
+    """Smallest finality weight any eligible seat carries, so a checkpoint with a
+    single-win (or zero-win) miner still functions on a tiny roster
+    (docs/design/NO_BOND.md §4). Weight is ``max(finality_min_weight, wins)``."""
 
     # Clocks and timeout settlement
     lag_grace_ms: int = Field(default=250, ge=0, le=1_000)
     timeout_dispute_window: int = Field(default=2, ge=1)
     min_timeout_bond: int = Field(default=0, ge=0)
+    """Minimum bond a timeout claim locks. Zero on every shipped network: a claim
+    is gated by its fee and its witness quorum, not by capital
+    (docs/design/NO_BOND.md §6)."""
+    witness_time_forfeit_share_bps: int = Field(default=1_000, ge=0, le=10_000)
+    """Slice of a block's mined subsidy paid to the witnesses that settle a
+    ``time_forfeit`` proof, in basis points (1000 = 10%). The miner's coinbase is
+    reduced by exactly this slice, so total issuance is unchanged
+    (docs/design/NO_BOND.md §6)."""
     clock_witness_quorum: int = Field(default=1, ge=1)
     clock_witness_bond: int = Field(default=0, ge=0)
+    """Minimum bond a clock-witness registration locks. Zero on every shipped
+    network: a witness is a standing registration with no bond
+    (docs/design/NO_BOND.md §3)."""
 
     # Chess rules
     min_plies: int = Field(ge=1)
@@ -718,15 +736,16 @@ TESTNET: Final = NetworkParams(
     retarget_interval=10,
     subsidy=coins_to_units(50),
     coinbase_maturity=40,
-    min_bond=coins_to_units(10),
+    min_bond=0,
     registration_epochs=20,
     unbond_delay=100,
     min_fee=1_000,
     lag_grace_ms=250,
     timeout_dispute_window=4,
-    min_timeout_bond=coins_to_units(1),
+    min_timeout_bond=0,
+    witness_time_forfeit_share_bps=1_000,
     clock_witness_quorum=1,
-    clock_witness_bond=coins_to_units(1),
+    clock_witness_bond=0,
     min_plies=20,
     max_plies=300,
     nodes_per_move=50_000,
@@ -748,7 +767,7 @@ TESTNET: Final = NetworkParams(
     max_block_bytes=1_048_576,
     max_pgn_bytes=262_144,
     max_tx_bytes=131_072,
-    genesis_hash="702d2244c93bde1989251f1288ea5a42ae9f0616f39e459cc1b0e0f5b52f64fb",
+    genesis_hash="f715d2a5f43108daa6a3aa8a7e3e40314532aa2e2d2ad60cdb1825e3e6c1355c",
 )
 
 MAINNET: Final = NetworkParams(
@@ -768,15 +787,16 @@ MAINNET: Final = NetworkParams(
     halving_interval=210_000,
     max_supply=21_000_000,
     coinbase_maturity=100,
-    min_bond=coins_to_units(500),
+    min_bond=0,
     registration_epochs=30,
     unbond_delay=1_000,
     min_fee=1_000,
     lag_grace_ms=250,
     timeout_dispute_window=6,
-    min_timeout_bond=coins_to_units(10),
+    min_timeout_bond=0,
+    witness_time_forfeit_share_bps=1_000,
     clock_witness_quorum=3,
-    clock_witness_bond=coins_to_units(50),
+    clock_witness_bond=0,
     min_plies=30,
     max_plies=400,
     nodes_per_move=250_000,
@@ -787,7 +807,7 @@ MAINNET: Final = NetworkParams(
     max_block_bytes=1_048_576,
     max_pgn_bytes=262_144,
     max_tx_bytes=131_072,
-    genesis_hash="8e32aef463c65fc8fe12a9fe5b2f2634d2dffb361ec199612cb00d40150b1968",
+    genesis_hash="52b1f431222c121891cf2c0df2b8b5ac6cd16e139be15d7ed00903c0c70b127b",
 )
 
 DEVNET: Final = NetworkParams.model_validate(
@@ -817,7 +837,7 @@ DEVNET: Final = NetworkParams.model_validate(
         "drand_period_seconds": None,
         "drand_genesis_time": None,
         "genesis_timestamp": 1_700_000_000,
-        "genesis_hash": "3f32439901b85b6e73d0f1e9044d69d5183331488c8dbd1f7d41422a383dc816",
+        "genesis_hash": "47a773f8af68d11299632a6de1ea4a6e78f5dabb7550867ddd7eab5e747c1246",
     }
 )
 """In-process network for tests and CI: mock engines, zero seal difficulty."""

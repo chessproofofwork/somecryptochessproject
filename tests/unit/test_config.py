@@ -255,7 +255,9 @@ def test_address_hrps(network: NetworkParams, hrp: str) -> None:
 def test_amounts_are_integer_base_units() -> None:
     assert UNITS_PER_COIN == 100_000_000
     assert TESTNET.subsidy == 50 * UNITS_PER_COIN
-    assert MAINNET.min_bond == 500 * UNITS_PER_COIN
+    # The chain is bond-free (docs/design/NO_BOND.md): no network charges a bond.
+    assert TESTNET.min_bond == 0
+    assert MAINNET.min_bond == 0
     assert MAINNET.max_money == 21_000_000 * UNITS_PER_COIN
     assert TESTNET.max_money is None
 
@@ -280,12 +282,15 @@ def test_unknown_network_raises() -> None:
 def test_clock_and_timeout_parameters() -> None:
     assert TESTNET.lag_grace_ms == 250
     assert TESTNET.timeout_dispute_window == 4
-    assert TESTNET.min_timeout_bond == 1 * UNITS_PER_COIN
+    # Bond-free (docs/design/NO_BOND.md): timeout claims and clock witnesses lock
+    # no bond; the witness slice of a time-forfeit block's subsidy is 10%.
+    assert TESTNET.min_timeout_bond == 0
     assert TESTNET.clock_witness_quorum == 1
-    assert TESTNET.clock_witness_bond == 1 * UNITS_PER_COIN
+    assert TESTNET.clock_witness_bond == 0
+    assert TESTNET.witness_time_forfeit_share_bps == 1_000
     assert MAINNET.clock_witness_quorum == 3
-    assert MAINNET.min_timeout_bond == 10 * UNITS_PER_COIN
-    assert MAINNET.clock_witness_bond == 50 * UNITS_PER_COIN
+    assert MAINNET.min_timeout_bond == 0
+    assert MAINNET.clock_witness_bond == 0
 
 
 def test_each_variant_declares_its_own_time_control() -> None:

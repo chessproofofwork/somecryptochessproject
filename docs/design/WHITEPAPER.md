@@ -1121,29 +1121,22 @@ flag. The pieces are:
 1. **Flag evidence.** A witness-signed `FlagReceipt` says the flagged seat has
    zero milliseconds and the claimant has positive time, at the ply immediately
    after the claimant's last signed move.
-2. **Bonded claim.** The claimant submits a `timeout_claim` with the
-   certificate, the last move, the receipt bundle and a bond of at least
-   `min_timeout_bond`. The claim opens a dispute window.
+2. **Bond-free claim.** The claimant submits a `timeout_claim` with the
+   certificate, the last move and the receipt bundle. The claim is gated by its
+   fee and its witness quorum, not by capital, and it opens a dispute window.
 3. **Dispute.** The accused may submit `timeout_dispute` with a later valid
-   signed move before the deadline. If it does, the claim is cancelled and the
-   bond is returned.
+   signed move before the deadline. If it does, the claim is cancelled.
 4. **Finalisation.** If no valid dispute arrives, a proof with
-   `time_forfeit` references the claim. The claim's bond is returned when the
-   result is finalised.
-5. **The stall slash.** Finalising also charges the flagged seat 10% of the
-   protocol's miner bond (`STALL_SLASH_BPS`): half to the claimant, 30% in equal
-   parts to the witnesses whose flag receipt settled the claim, and 20% burned
-   by not crediting it — with the integer-division dust of the witness share
-   staying uncredited too, because a fraction smaller than a base unit cannot be
-   paid to anyone. The node reports the running total as `burned` in
-   `/v1/status`; that counter is display accounting, not a new `state_root` leaf.
-   The charge comes out of the seat's bond first and its
-   balance after that, so a seat cannot unregister its way out of a stall, and it
-   is charged once per claim. Bonding a claim prices a *false* accusation; this
-   prices the *real* stall the claim proves.
-6. **Witness slashing.** Two conflicting signed receipts from the same witness are
-   `slash_evidence`. The witness bond is slashed, counted by the same `burned`
-   total, and the witness is removed from the active set.
+   `time_forfeit` references the claim and finalises it.
+5. **Witness pay.** Finalising pays the witnesses whose flag receipt settled the
+   claim a slice of the block's mined subsidy (`witness_time_forfeit_share_bps`,
+   10% by default), taken out of the miner's coinbase so total issuance is
+   unchanged. Stalling is **self-punishing**: the flagged seat loses the game and
+   earns nothing, so there is **no separate slash** and no bond to seize.
+6. **Witness equivocation.** Two conflicting signed receipts from the same witness
+   are `slash_evidence`. The equivocator forfeits its unvested coinbase earnings
+   (`Account.immature`) and its finality weight (`miner_stats.wins`) resets to
+   zero; it is banned for `unbond_delay`. There is no witness bond to burn.
 
 The ledger validators and appliers for claims, disputes and witness slashing are
 implemented, and the engine miner builds and locally verifies a timeout claim.
@@ -2022,14 +2015,13 @@ replace them with their own public wallet data before launch. The custody and
 disbursement plan is in [`BOOTSTRAP.md`](BOOTSTRAP.md). Testnet and devnet rewards
 are valueless.
 
-A stall is the one loss a seat can choose instead of playing on, so it has its
-own price: finalising a `time_forfeit` claim charges the flagged seat 10% of the
-protocol's miner bond (50 ZQWX on mainnet). Half goes to the claimant, 30% is
-split between the witnesses whose flag receipt settled the claim, and 20% is
-burned. A fifth of the charge therefore never reaches an account; the chain
-reports the running total as `burned` in `/v1/status`, so the destroyed value is
-visible without adding a consensus leaf, and the witness share is what pays for
-the flag evidence the claimant needed.
+A stall is the one loss a seat can choose instead of playing on. It is
+**self-punishing** -- the flagged seat loses the game and earns nothing -- so
+there is **no separate slash** and no bond to seize. Settlement instead pays the
+witnesses whose flag receipt settled a `time_forfeit` claim a slice of that
+block's mined subsidy (`witness_time_forfeit_share_bps`, 10% by default), taken
+out of the miner's coinbase so total issuance is unchanged. The witness share is
+what pays for the flag evidence the claimant needed.
 
 Trading adds revenue rather than cost. The DEX's `dex_fee_bps` (30 basis points)
 stays in the pool for its LPs and the protocol takes no cut, so a swap moves

@@ -173,7 +173,10 @@ def test_witness_withdraw_pays_the_bond_back_to_the_seat(
         sink = encode_address(hybrid_keypair_from_seed(bytes([7]) * 32).public_key_bytes, DEVNET)
         miner = NodeMiner(service, sink)
         wallet = WalletService(DEVNET, service.chain.state, chain=service.chain)
-        seat_bond = DEVNET.clock_witness_bond
+        # A dedicated witness bond is optional on a bond-free network, but an
+        # operator may still lock one explicitly; this test drives the release of
+        # such a bond through the real chain.
+        seat_bond = 5 * 100_000_000
         service.submit_transaction(wallet.build_register_witness(keypair, bond=seat_bond))
         assert miner.mine_once() is not None
         wallet = WalletService(DEVNET, service.chain.state, chain=service.chain)
@@ -208,7 +211,7 @@ def test_witness_withdraw_pays_the_bond_back_to_the_seat(
         service.close()
     assert result.exit_code == 0, result.output
     payload = json.loads(result.stdout)
-    assert payload["bond"] == DEVNET.clock_witness_bond
+    assert payload["bond"] == seat_bond
     assert payload["witness"] == address
     assert [tx.type for tx in recorded_node] == ["withdraw_bond"]
 

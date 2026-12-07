@@ -54,14 +54,13 @@ def timeout_state(protocol_params: NetworkParams, protocol_accounts: Mapping[str
     return state
 
 
-def test_active_witnesses_track_epoch_and_bond(timeout_state: State) -> None:
-    """One definition of \"active\": the node's status count and the receipt check."""
+def test_active_witnesses_do_not_expire_and_need_no_bond(timeout_state: State) -> None:
+    """A witness is standing: active at any epoch, and it needs no bond (NO_BOND §3)."""
     address = next(iter(timeout_state.witnesses))
     assert set(timeout_state.active_witnesses(0)) == {address}
-    assert set(timeout_state.active_witnesses(1_000)) == {address}
-    assert timeout_state.active_witnesses(1_001) == {}
+    assert set(timeout_state.active_witnesses(1_000_000)) == {address}
     timeout_state.witnesses[address].bond = 0
-    assert timeout_state.active_witnesses(0) == {}
+    assert set(timeout_state.active_witnesses(0)) == {address}
 
 
 def _owner(match: Any, address: str) -> str:
@@ -166,12 +165,13 @@ def test_a_valid_claim_opens_a_bonded_record(signed_match: Any, timeout_state: S
     assert account.nonce == 1
 
 
-def test_a_claim_must_be_bonded_and_come_from_a_seat(
+def test_a_claim_needs_no_bond_and_must_come_from_a_seat(
     signed_match: Any, timeout_state: State
 ) -> None:
-    thin = _claim_tx(signed_match, evidence=_flag_evidence(signed_match), bond=BOND - 1)
-    with pytest.raises(TimeoutClaimError, match="bond of at least"):
-        timeout.validate_claim(timeout_state, thin, HEIGHT)
+    """A claim is gated by its fee and witness quorum, not by a bond (NO_BOND §6)."""
+    zero = _claim_tx(signed_match, evidence=_flag_evidence(signed_match), bond=0)
+    record = timeout.validate_claim(timeout_state, zero, HEIGHT)
+    assert record.bond == 0
 
     outsider = _claim_tx(signed_match, evidence=_flag_evidence(signed_match), claimant="carol")
     with pytest.raises(TimeoutClaimError, match="not a seat"):
@@ -536,7 +536,10 @@ def test_slash_needs_two_different_receipts_from_a_registered_witness(
         timeout.validate_slash(timeout_state, _slash_tx(signed_match, identical), HEIGHT)
 
     stranger = _slash_tx(signed_match, _receipts(signed_match), witness="alice")
-    with pytest.raises(TimeoutClaimError, match="not a registered clock witness"):
+    # Under the bond-free fold any keyed account may witness, so a "stranger" with
+    # a registered key is rejected because the receipts do not verify against it,
+    # not because it is unregistered.
+    with pytest.raises(TimeoutClaimError, match="witness verification"):
         timeout.validate_slash(timeout_state, stranger, HEIGHT)
 
 

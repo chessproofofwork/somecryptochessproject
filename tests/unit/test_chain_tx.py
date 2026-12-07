@@ -398,17 +398,15 @@ def test_update_registration_needs_a_registration_and_a_change(
         wallet.build_update_registration(alice.keypair, extend_epochs=0)
 
 
-def test_register_witness_renews_a_lapsed_seat_carrying_its_bond(
+def test_register_witness_renews_a_seat_carrying_its_bond(
     ledger: State, protocol_accounts: Mapping[str, Any]
 ) -> None:
-    """A seat is a lease, and renewing it must not ask the fleet to stake twice.
+    """A witness is standing; a renewal carries the bond and costs only the fee.
 
-    ``register_witness`` used to refuse a second registration from the same
-    address while nothing else could move ``until_epoch``: a lapsed seat was
-    final, because a witness-only account holds no miner lease to unregister.
-    On the testnet every seat lapsed at epoch 25, ``active_witnesses`` went
-    empty, and the chain could never pair again. A renewal now carries the bond
-    the seat already holds, so its price is the fee and nothing else.
+    The lease this used to renew is gone (docs/design/NO_BOND.md §3), so there is
+    no lapse to wait for, but a dedicated witness key still registers, and
+    registering again must not stake the fleet twice: the chain carries the bond
+    the seat already holds, so the price of a renewal is the fee.
     """
     alice = protocol_accounts["alice"]
     params = _params(clock_witness_bond=5_000)
@@ -416,27 +414,22 @@ def test_register_witness_renews_a_lapsed_seat_carrying_its_bond(
     first = wallet.build_register_witness(alice.keypair, bond=5_000)
     _check(first, ledger, params=params)
     apply_transaction(ledger, first, height=HEIGHT)
-    seat_until = HEIGHT + params.registration_epochs
-    assert ledger.witnesses[alice.address].until_epoch == seat_until
     bonded = ledger.account(alice.address).bonded
+    assert bonded == 5_000
+    assert set(ledger.active_witnesses(0)) == {alice.address}
 
-    # Devnet epochs are one block long, so the seat is past its window here.
-    lapsed = seat_until + 1
-    assert ledger.active_witnesses(lapsed) == {}
+    later = HEIGHT + 10_000
     renew = wallet.build_register_witness(alice.keypair)
-    # The default bond is the one the seat holds, not the network minimum.
+    # The default bond is the one the seat holds, not the (now zero) minimum.
     assert renew.payload["bond"] == 5_000
-    _check(renew, ledger, params=params, height=lapsed)
+    _check(renew, ledger, params=params, height=later)
     balance = ledger.account(alice.address).balance
-    apply_transaction(ledger, renew, height=lapsed)
+    apply_transaction(ledger, renew, height=later)
 
-    seat = ledger.witnesses[alice.address]
-    assert seat.until_epoch == lapsed + params.registration_epochs
-    assert seat.registered_at_height == lapsed
     assert ledger.account(alice.address).bonded == bonded
     assert ledger.account(alice.address).balance == balance - renew.fee
     assert len(ledger.witnesses) == 1
-    assert ledger.active_witnesses(lapsed) == {alice.address: seat}
+    assert set(ledger.active_witnesses(later)) == {alice.address}
 
 
 def test_register_witness_renews_a_live_seat_and_charges_only_the_increase(
@@ -606,13 +599,13 @@ def test_unregister_witness_releases_a_witness_only_bond(
     account = ledger.account(alice.address)
     assert account.unbonding_height == HEIGHT + params.unbond_delay
     assert account.bonded == 5_000
-    # The seat is capped at the epoch it is in, not deleted: it stops counting at
-    # the boundary, and the record stays until the bond leaves, so a witness that
-    # equivocated and then left is still slashable.
-    seat = ledger.witnesses[alice.address]
-    assert seat.until_epoch == HEIGHT // params.epoch_length
-    assert ledger.active_witnesses(seat.until_epoch + 1) == {}
-    assert ledger.active_witnesses(seat.until_epoch) == {alice.address: seat}
+    # The record stays until ``withdraw_bond`` takes the bond, so evidence against
+    # a witness that unregistered and left is still slashable. The lease window
+    # that used to end it is gone (docs/design/NO_BOND.md §3), so the seat stays
+    # active by registration until the withdrawal removes the record.
+    assert alice.address in ledger.witnesses
+    assert set(ledger.active_witnesses(0)) == {alice.address}
+    assert set(ledger.active_witnesses(10**9)) == {alice.address}
 
     with pytest.raises(WalletServiceError, match="locked until height"):
         wallet.build_withdraw_bond(alice.keypair)

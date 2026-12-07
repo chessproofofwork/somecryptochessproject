@@ -267,20 +267,16 @@ def test_the_keeper_asks_a_miner_seat_for_an_extension_not_a_registration(
     assert "bond" not in payload
 
 
-def test_the_keeper_tops_up_a_miner_bond_that_fell_below_the_floor(
+def test_the_keeper_leaves_a_zero_bond_miner_alone(
     tmp_path: Path,
 ) -> None:
-    """A registered seat under ``min_bond`` cannot be matched, so it is topped up.
+    """Bond-free (docs/design/NO_BOND.md §4): there is no bond floor to top up.
 
-    ``update_registration`` moves the lease but leaves the bond, so a slash (or a
-    renewal capped at a partial top-up) can leave a seat registered and
-    under-bonded: the chain refuses its availability, so it never reaches a
-    roster and the epoch is left unmatched. The keeper restores the bond even
-    while the lease still has epochs on it -- and sends only the top-up, not an
-    extension it does not owe.
+    ``min_bond`` is zero on every shipped network, so a miner holding no bond is
+    already playable and the keeper submits nothing for it.
     """
     seat, wallet = _seat(tmp_path, "miner-1", bytes([8]) * 32)
-    held = TESTNET.min_bond - 300_000
+    held = 0
     submitted: list[dict[str, object]] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -295,14 +291,9 @@ def test_the_keeper_tops_up_a_miner_bond_that_fell_below_the_floor(
         raise AssertionError(f"unexpected request {request.url}")
 
     with _client(handler) as client:
-        assert keeper.run(client, (seat,), passphrase=PASSPHRASE, rounds=1, poll_seconds=0) == 1
+        assert keeper.run(client, (seat,), passphrase=PASSPHRASE, rounds=1, poll_seconds=0) == 0
 
-    assert [tx["type"] for tx in submitted] == ["update_registration"]
-    payload = submitted[0]["payload"]
-    assert isinstance(payload, dict)
-    assert payload["bond"] == TESTNET.min_bond - held
-    # The lease still runs, so the top-up must not also re-arm it.
-    assert "extend_epochs" not in payload
+    assert submitted == []
 
 
 def test_the_keeper_reports_a_refused_seat_and_keeps_the_others(

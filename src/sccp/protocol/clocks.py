@@ -1049,8 +1049,8 @@ def verify_timeout_claim(
     dispute window and the claim registry) belong to the transaction layer; this
     function validates every field the chain would otherwise have to trust.
     """
-    if claim.bond <= 0:
-        raise ClockError("a timeout claim must lock a positive bond")
+    if claim.bond < 0:
+        raise ClockError("a timeout claim bond cannot be negative")
     if claim.network != certificate.network:
         raise ClockError("timeout claim and certificate name different networks")
     if claim.match_id != certificate.match_id:
