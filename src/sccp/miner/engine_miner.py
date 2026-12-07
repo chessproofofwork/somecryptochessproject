@@ -784,7 +784,6 @@ class EngineMiner:
         self,
         state: State,
         *,
-        bond: int,
         engine: str | None = None,
     ) -> Transaction:
         """A signed registration transaction for ``state``'s next nonce."""
@@ -792,7 +791,6 @@ class EngineMiner:
         return service.build_register(
             self.config.keypair,
             engine=engine or self.engine.fingerprint,
-            bond=bond,
         )
 
     def plan_availability(
@@ -1570,7 +1568,6 @@ class EngineMiner:
             certificate=state.certificate,
             last_move=SignedMove.model_validate(last.model_dump(mode="json", exclude={"clock_ms"})),
             clock_evidence=evidence,
-            bond=max(self.config.params.min_timeout_bond, 1),
         )
         public_keys = self.config.witness_key_map
         public_keys.update({address: keypair.public_key_hex for address, keypair in witnesses})

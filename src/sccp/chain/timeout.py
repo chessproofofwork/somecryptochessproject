@@ -1,17 +1,20 @@
-"""Bonded timeout claims, disputes and witness slashing (plan 5.4 and 5.7.1).
+"""Timeout claims, disputes and witness slashing (plan 5.4 and 5.7.1).
 
 A losing seat can always stall, so a flag must be settleable without the stalling
-seat's cooperation. The mechanism is a bonded claim:
+seat's cooperation. The mechanism is a capital-free claim:
 
-1. the winner opens ``timeout_claim`` with the certificate, its last signed move,
-   the witness-signed flag bundle at zero and a bond;
+1. the winner opens ``timeout_claim`` with the certificate, its last signed move
+   and the witness-signed flag bundle at zero -- no bond;
 2. the accused may answer with ``timeout_dispute`` before the deadline by
-   producing a *later* signed move of its own, which returns the bond;
+   producing a *later* signed move of its own;
 3. if the window closes with no dispute, a ``WinProof`` that references the claim
-   finalises it and releases the bond to the claimant.
+   finalises it.
 
 Finalisation is deliberately not a separate transaction: it happens when the
-proof is accepted, which is the only way the win can enter the chain anyway.
+proof is accepted, which is the only way the win can enter the chain anyway. The
+cost of stalling is not a slash on a locked bond (there is none); it is the match
+loss itself, plus the loss of the time-forfeit witness slice that the settling
+witnesses are paid instead (docs/design/NO_BOND.md §6).
 
 The chain cannot replay the whole game at claim time (the claim carries no PGN),
 so this module checks everything the claim *does* commit to: both start
@@ -23,10 +26,9 @@ winner. The full bundle is re-verified when the proof is validated.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Final, NoReturn
+from typing import NoReturn
 
-from sccp.chain.state import Account, State, TimeoutClaimRecord
-from sccp.config import NetworkParams
+from sccp.chain.state import State, TimeoutClaimRecord
 from sccp.crypto.keys import verify_domain
 from sccp.crypto.pq import ed25519_public_key
 from sccp.errors import (
@@ -57,38 +59,12 @@ from sccp.protocol.models import (
 from sccp.protocol.transcript import verify_certificate_signatures
 from sccp.serialization import Domain
 
-CLAIM_KEYS = frozenset(
-    {"match_id", "certificate", "last_move", "clock_evidence", "bond", "public_key"}
-)
+CLAIM_KEYS = frozenset({"match_id", "certificate", "last_move", "clock_evidence", "public_key"})
 DISPUTE_KEYS = frozenset({"claim_id", "move", "move_signature", "clock_evidence", "public_key"})
 SLASH_KEYS = frozenset({"evidence", "proof_id", "public_key"})
 
 EVIDENCE_KEYS = frozenset({"witness", "receipts"})
 """A witness-equivocation bundle: which witness, and the two receipts it signed."""
-
-STALL_SLASH_BPS: Final = 1_000
-"""A loss on time costs the stalling seat 10% of the protocol's miner bond.
-
-The claimant's bond already makes a *false* claim expensive; this charge is what
-makes a *real* stall expensive. Without it the cheapest way to lose a match is to
-stop sending moves: the winner still has to wait out the claim window, and the
-stall itself cost the loser nothing.
-"""
-
-STALL_CLAIMANT_BPS: Final = 5_000
-"""Half of the stall slash goes to the seat that proved the flag."""
-
-STALL_QUORUM_BPS: Final = 3_000
-"""30% is split evenly between the witnesses that signed the flag receipt."""
-
-STALL_BURN_BPS: Final = 2_000
-"""The rest is destroyed: it is never credited to any account.
-
-At the mainnet bond (500 ZQWX) the charge is 50 ZQWX, so the claimant receives
-25, each of the three signing witnesses 5, and 10 leave circulation. Integer
-rounding stays inside the burned share, so the credits always sum to less than
-the debit.
-"""
 
 
 def _fail(message: str) -> NoReturn:
@@ -109,13 +85,6 @@ def _payload_text(payload: Mapping[str, object], key: str) -> str:
     return value
 
 
-def _payload_int(payload: Mapping[str, object], key: str) -> int:
-    value = payload.get(key)
-    if not isinstance(value, int) or isinstance(value, bool):
-        _fail(f"payload field {key!r} must be an integer")
-    return value
-
-
 def parse_claim(tx: Transaction) -> TimeoutClaim:
     """Build the protocol :class:`TimeoutClaim` object from a transaction payload."""
     payload = tx.payload
@@ -131,7 +100,6 @@ def parse_claim(tx: Transaction) -> TimeoutClaim:
         certificate=certificate,
         last_move=last_move,
         clock_evidence=evidence,
-        bond=_payload_int(payload, "bond"),
     )
 
 
@@ -167,8 +135,6 @@ def validate_claim(state: State, tx: Transaction, height: int) -> TimeoutClaimRe
         )
     except (ClockError, ConfigError) as exc:
         _fail(f"timeout claim certificate has an invalid clock: {exc}")
-    if claim.bond < params.min_timeout_bond:
-        _fail(f"timeout claim needs a bond of at least {params.min_timeout_bond}, got {claim.bond}")
 
     public_keys = state.public_keys()
     try:
@@ -241,7 +207,7 @@ def validate_claim(state: State, tx: Transaction, height: int) -> TimeoutClaimRe
 
     from sccp.chain.tx import _require_balance, txid
 
-    _require_balance(state, tx.sender, claim.bond + tx.fee, "the timeout claim bond")
+    _require_balance(state, tx.sender, tx.fee, "the timeout claim fee")
 
     # The flagged seat is the one that ran out of time on its turn, and it is the
     # only seat that could answer with a later move: it is the accused.
@@ -251,7 +217,6 @@ def validate_claim(state: State, tx: Transaction, height: int) -> TimeoutClaimRe
         claimant=tx.sender,
         accused=accused,
         match_id=claim.match_id,
-        bond=claim.bond,
         opened_height=height,
         deadline_height=height + params.timeout_dispute_window,
         certificate=certificate,
@@ -306,16 +271,16 @@ def validate_dispute(state: State, tx: Transaction, height: int) -> TimeoutClaim
 
 
 def apply_dispute(state: State, tx: Transaction, height: int) -> None:
-    """Record a dispute and return the claimant's bond."""
+    """Record a dispute, which cancels the claim."""
     record = validate_dispute(state, tx, height)
     record.disputed_height = height
-    state.ensure(record.claimant).balance += record.bond
 
 
 def finalise_claim(state: State, claim_id: str, height: int) -> TimeoutClaimRecord:
     """Finalise a claim whose dispute window closed without an answer.
 
-    Returns the claimant's bond and marks the claim finalised.
+    Marks the claim finalised; a claim holds no bond, so there is nothing to
+    return.
     """
     record = state.timeout_claims.get(claim_id)
     if record is None:
@@ -330,66 +295,7 @@ def finalise_claim(state: State, claim_id: str, height: int) -> TimeoutClaimReco
             f"{record.deadline_height}; this block is {height}"
         )
     record.finalised_height = height
-    state.ensure(record.claimant).balance += record.bond
     return record
-
-
-def stall_slash_amount(params: NetworkParams) -> int:
-    """The stall penalty in base units: 10% of the protocol's miner bond."""
-    return params.min_bond * STALL_SLASH_BPS // 10_000
-
-
-def _debit_for_stall(account: Account, amount: int) -> int:
-    """Take up to ``amount`` from the bond first, then the spendable balance.
-
-    Stalling after unregistering must not be free: the bond is taken first so a
-    slashable registration pays, and whatever the bond no longer covers comes
-    out of the balance the seat still holds.
-    """
-    from_bond = min(amount, account.bonded)
-    account.bonded -= from_bond
-    from_balance = min(amount - from_bond, account.balance)
-    account.balance -= from_balance
-    return from_bond + from_balance
-
-
-def apply_stall_slash(state: State, claim: TimeoutClaimRecord, staller: str) -> int:
-    """Charge a seat that lost on time and share the charge out.
-
-    Runs when a ``time_forfeit`` proof finalises its timeout claim. The staller
-    pays :func:`stall_slash_amount` -- 10% of the protocol's miner bond -- and the
-    proceeds are split :data:`STALL_CLAIMANT_BPS` to the claimant,
-    :data:`STALL_QUORUM_BPS` in equal parts to the witnesses whose signatures
-    settled the claim, and the remainder burned (never credited). Returns the
-    amount collected, which is ``0`` when the seat has nothing left to take.
-
-    The state's ``burned`` counter records the exact uncredited remainder,
-    including the dust that integer division leaves when the witness share does
-    not divide evenly.
-
-    A claim is charged at most once: the record remembers the charge, so
-    re-finalising cannot debit the staller twice.
-    """
-    if claim.slashed:
-        return 0
-    if staller != claim.accused:
-        _fail(f"claim {claim.claim_id} accuses {claim.accused}, not {staller}")
-    claim.slashed = True
-    collected = _debit_for_stall(state.ensure(staller), stall_slash_amount(state.params))
-    if collected <= 0:
-        return 0
-    claimant_share = collected * STALL_CLAIMANT_BPS // 10_000
-    state.ensure(claim.claimant).balance += claimant_share
-    credited = claimant_share
-    quorum_pool = collected * STALL_QUORUM_BPS // 10_000
-    witnesses = sorted({signature.witness for signature in claim.clock_evidence.final.witnesses})
-    if witnesses:
-        each = quorum_pool // len(witnesses)
-        for address in witnesses:
-            state.ensure(address).balance += each
-        credited += each * len(witnesses)
-    state.burned += collected - credited
-    return collected
 
 
 def _receipt_from_payload(value: object) -> MoveReceipt | FlagReceipt:
@@ -460,11 +366,11 @@ def validate_slash(state: State, tx: Transaction, height: int) -> tuple[str, str
 
 
 def apply_slash(state: State, tx: Transaction, height: int) -> None:
-    """Punish an equivocating clock witness without a bond.
+    """Punish an equivocating clock witness.
 
     There is no bond to burn (docs/design/NO_BOND.md §5): the seat forfeits its
     unvested coinbase earnings, its finality weight (``miner_stats.wins``) resets
-    to zero, and it is banned for ``unbond_delay``.
+    to zero, and it is banned for ``ban_blocks``.
     """
     address, _key = validate_slash(state, tx, height)
     account = state.ensure(address)
@@ -474,7 +380,7 @@ def apply_slash(state: State, tx: Transaction, height: int) -> None:
     stats = state.miner_stats.get(address)
     if stats is not None:
         stats.wins = 0
-    account.banned_until = max(account.banned_until, height + state.params.unbond_delay)
+    account.banned_until = max(account.banned_until, height + state.params.ban_blocks)
     state.burned += forfeited
     state.witnesses.pop(address, None)
 
@@ -484,16 +390,10 @@ __all__ = [
     "DISPUTE_KEYS",
     "EVIDENCE_KEYS",
     "SLASH_KEYS",
-    "STALL_BURN_BPS",
-    "STALL_CLAIMANT_BPS",
-    "STALL_QUORUM_BPS",
-    "STALL_SLASH_BPS",
     "apply_dispute",
     "apply_slash",
-    "apply_stall_slash",
     "finalise_claim",
     "parse_claim",
-    "stall_slash_amount",
     "validate_claim",
     "validate_dispute",
     "validate_slash",

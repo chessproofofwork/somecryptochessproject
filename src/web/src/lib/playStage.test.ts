@@ -16,14 +16,12 @@ import { stageOf, type StoredCommitment } from "./playStage";
 const ADDRESS = "sccpt1qygzrgtz6gqtc8x309cp3sd9kff9efz9t5c97dr5cyqrp8k3u72jgwmq3a4";
 
 const params = {
-  min_bond: 1_000_000_000,
   min_fee: 1_000,
 } as unknown as NetworkParams;
 
 function account(overrides: Partial<AccountView> = {}): AccountView {
   return {
-    registered_until_epoch: 20,
-    bonded: 1_000_000_000,
+    public_key: "ab",
     balance: 10_000_000_000,
     ...overrides,
   } as unknown as AccountView;
@@ -96,7 +94,7 @@ describe("stageOf", () => {
   it("still funds or registers a seat that has not started", () => {
     expect(
       stageOf(
-        account({ registered_until_epoch: null, balance: 0, bonded: 0 }),
+        account({ public_key: null, balance: 0 }),
         params,
         epoch(4),
         null,
@@ -106,7 +104,7 @@ describe("stageOf", () => {
     ).toBe("fund");
     expect(
       stageOf(
-        account({ registered_until_epoch: null }),
+        account({ public_key: null }),
         params,
         epoch(4),
         null,

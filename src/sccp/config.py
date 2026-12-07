@@ -488,12 +488,14 @@ class NetworkParams(BaseModel):
     halving_interval: int | None = Field(default=None, ge=1)
     max_supply: int | None = Field(default=None, ge=1)
     coinbase_maturity: int = Field(ge=0)
-    min_bond: int = Field(default=0, ge=0)
-    """Minimum miner bond. Zero on every shipped network: the chain is bond-free
-    (docs/design/NO_BOND.md), and a seat is identified by availability rather than
-    by locked capital."""
-    registration_epochs: int = Field(ge=1)
-    unbond_delay: int = Field(ge=0)
+    ban_blocks: int = Field(ge=0)
+    """How long a seat sits out the roster after an equivocation.
+
+    This is the whole cost of a slash now: the account forfeits its unvested
+    coinbase earnings and its finality weight resets, then it is excluded for this
+    many blocks (docs/design/NO_BOND.md §5). There is no bond to lock, release or
+    unlock, so there is no unbonding delay to name here either.
+    """
     min_fee: int = Field(gt=0)
     dex_fee_bps: int = Field(default=30, ge=0, le=1_000)
     """Constant-product swap fee, in basis points, paid to liquidity providers."""
@@ -505,20 +507,12 @@ class NetworkParams(BaseModel):
     # Clocks and timeout settlement
     lag_grace_ms: int = Field(default=250, ge=0, le=1_000)
     timeout_dispute_window: int = Field(default=2, ge=1)
-    min_timeout_bond: int = Field(default=0, ge=0)
-    """Minimum bond a timeout claim locks. Zero on every shipped network: a claim
-    is gated by its fee and its witness quorum, not by capital
-    (docs/design/NO_BOND.md §6)."""
     witness_time_forfeit_share_bps: int = Field(default=1_000, ge=0, le=10_000)
     """Slice of a block's mined subsidy paid to the witnesses that settle a
     ``time_forfeit`` proof, in basis points (1000 = 10%). The miner's coinbase is
     reduced by exactly this slice, so total issuance is unchanged
     (docs/design/NO_BOND.md §6)."""
     clock_witness_quorum: int = Field(default=1, ge=1)
-    clock_witness_bond: int = Field(default=0, ge=0)
-    """Minimum bond a clock-witness registration locks. Zero on every shipped
-    network: a witness is a standing registration with no bond
-    (docs/design/NO_BOND.md §3)."""
 
     # Chess rules
     min_plies: int = Field(ge=1)
@@ -657,10 +651,7 @@ class NetworkParams(BaseModel):
         if max_money is not None:
             for name, amount in (
                 ("subsidy", self.subsidy),
-                ("min_bond", self.min_bond),
                 ("min_fee", self.min_fee),
-                ("min_timeout_bond", self.min_timeout_bond),
-                ("clock_witness_bond", self.clock_witness_bond),
             ):
                 if amount > max_money:
                     raise ConfigError(f"{name} exceeds MAX_MONEY ({max_money})")
@@ -736,16 +727,12 @@ TESTNET: Final = NetworkParams(
     retarget_interval=10,
     subsidy=coins_to_units(50),
     coinbase_maturity=40,
-    min_bond=0,
-    registration_epochs=20,
-    unbond_delay=100,
+    ban_blocks=100,
     min_fee=1_000,
     lag_grace_ms=250,
     timeout_dispute_window=4,
-    min_timeout_bond=0,
     witness_time_forfeit_share_bps=1_000,
     clock_witness_quorum=1,
-    clock_witness_bond=0,
     min_plies=20,
     max_plies=300,
     nodes_per_move=50_000,
@@ -767,7 +754,7 @@ TESTNET: Final = NetworkParams(
     max_block_bytes=1_048_576,
     max_pgn_bytes=262_144,
     max_tx_bytes=131_072,
-    genesis_hash="f715d2a5f43108daa6a3aa8a7e3e40314532aa2e2d2ad60cdb1825e3e6c1355c",
+    genesis_hash="27ea472c53f4a6a6a1d2afd96b1e21edac84b3ba0b91afd62a60a25c2c013491",
 )
 
 MAINNET: Final = NetworkParams(
@@ -787,16 +774,12 @@ MAINNET: Final = NetworkParams(
     halving_interval=210_000,
     max_supply=21_000_000,
     coinbase_maturity=100,
-    min_bond=0,
-    registration_epochs=30,
-    unbond_delay=1_000,
+    ban_blocks=1_000,
     min_fee=1_000,
     lag_grace_ms=250,
     timeout_dispute_window=6,
-    min_timeout_bond=0,
     witness_time_forfeit_share_bps=1_000,
     clock_witness_quorum=3,
-    clock_witness_bond=0,
     min_plies=30,
     max_plies=400,
     nodes_per_move=250_000,
@@ -807,7 +790,7 @@ MAINNET: Final = NetworkParams(
     max_block_bytes=1_048_576,
     max_pgn_bytes=262_144,
     max_tx_bytes=131_072,
-    genesis_hash="49288028e23fdf47c7c4857a831b6b267f876eea599ef972c2e491b775699128",
+    genesis_hash="3ac080529690ddfca076380ad1d2010263163a7f85fc8ab2394587275fa1b4b5",
 )
 
 DEVNET: Final = NetworkParams.model_validate(
@@ -820,15 +803,13 @@ DEVNET: Final = NetworkParams.model_validate(
         "retarget_enabled": False,
         "wins_required": 1,
         "k_min": 1,
-        "min_bond": 0,
         # Devnet is its own deterministic network; pin the windows so changing
         # testnet's block cadence cannot rewrite a devnet fixture's history.
         "claim_window": 64,
         "mempool_ttl_blocks": 64,
         "snapshot_interval": 100,
         "coinbase_maturity": 20,
-        "registration_epochs": 10,
-        "unbond_delay": 50,
+        "ban_blocks": 50,
         "timeout_dispute_window": 2,
         # Devnet inherits testnet's parameters wholesale, so the drand switch has
         # to be turned off explicitly: fixtures pin block hashes, and a drand
@@ -837,7 +818,7 @@ DEVNET: Final = NetworkParams.model_validate(
         "drand_period_seconds": None,
         "drand_genesis_time": None,
         "genesis_timestamp": 1_700_000_000,
-        "genesis_hash": "47a773f8af68d11299632a6de1ea4a6e78f5dabb7550867ddd7eab5e747c1246",
+        "genesis_hash": "b6fb710d629aad9dc7568dd72062d9db8244be5a2b1f44efd76627bd2b36a648",
     }
 )
 """In-process network for tests and CI: mock engines, zero seal difficulty."""

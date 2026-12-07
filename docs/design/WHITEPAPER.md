@@ -1324,16 +1324,13 @@ block chain.
 | Type | Purpose |
 | --- | --- |
 | `transfer` | Move spendable balance; an optional `asset` field names a variant token instead of ZQWX |
-| `register` | Register a miner, lock the registration bond and choose a chess variant |
+| `register` | Register a miner as a standing, bond-free identity and choose a chess variant |
 | `register_token` | Permissionlessly create a variant token and fix its immutable asset, ruleset and issuance |
-| `register_witness` | Register a bonded clock witness |
-| `unregister_witness` | End a clock-witness seat and start unbonding its bond |
-| `update_registration` | Change metadata, extend registration, adjust bond |
-| `unregister` | Begin unbonding |
-| `withdraw_bond` | Withdraw a matured bond |
+| `register_witness` | Register a standing, bond-free clock witness |
+| `update_registration` | Change a miner's declared engine fingerprint |
 | `availability` | Commit to play a future epoch |
 | `reveal` | Reveal the availability nonce |
-| `timeout_claim` | Open a bonded claim that an opponent flagged |
+| `timeout_claim` | Open a claim that an opponent flagged |
 | `timeout_dispute` | Answer a claim with a later signed move |
 | `slash_evidence` | Prove clock-witness equivocation |
 | `slash_equivocation` | Prove a finality signer attested two checkpoint hashes at one height |

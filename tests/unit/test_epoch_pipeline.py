@@ -44,10 +44,9 @@ class _StubNode:
 
     height: int
     nonce: int = 0
-    registered_until: int | None = 99
+    public_key: str | None = "pk"
     reject: str | None = None
     balance: int = 10**12
-    bonded: int = TESTNET.min_bond
     network: str = TESTNET.network_id
     mined: bool = False
     submitted: list[Transaction] = field(default_factory=list)
@@ -63,9 +62,8 @@ class _StubNode:
             "network": self.network,
             "address": address,
             "balance": self.balance,
-            "bonded": self.bonded,
             "nonce": self.nonce,
-            "registered_until_epoch": self.registered_until,
+            "public_key": self.public_key,
         }
 
     def submit_transaction(self, tx: Transaction) -> dict[str, object]:
@@ -110,8 +108,6 @@ def _state(
     *,
     height: int,
     nonce: int = 0,
-    registered_until: int = 99,
-    bond: int | None = None,
     committed_epoch: int | None = None,
 ) -> State:
     """A one-account tip state tall enough to validate the pipeline's transactions.
@@ -124,8 +120,6 @@ def _state(
     account.public_key = keypair.public_key_hex
     account.nonce = nonce
     account.balance = 10**12
-    account.bonded = TESTNET.min_bond if bond is None else bond
-    account.registered_until_epoch = registered_until
     if committed_epoch is not None:
         state.availability[committed_epoch] = {
             address: Availability(
@@ -255,7 +249,7 @@ def test_a_restarted_pipeline_resubmits_the_open_window(
 
 
 def test_an_unregistered_miner_is_refused(pipeline: EpochPipeline, node: _StubNode) -> None:
-    node.registered_until = None
+    node.public_key = None
 
     with pytest.raises(EpochPipelineError) as caught:
         pipeline.step()
@@ -264,27 +258,8 @@ def test_an_unregistered_miner_is_refused(pipeline: EpochPipeline, node: _StubNo
     assert node.submitted == []
 
 
-def test_a_registration_shorter_than_the_window_is_refused(
-    pipeline: EpochPipeline, node: _StubNode
-) -> None:
-    node.registered_until = OPEN_EPOCH + 1
-
-    with pytest.raises(EpochPipelineError) as caught:
-        pipeline.step()
-
-    message = str(caught.value)
-    assert f"covers epoch {OPEN_EPOCH + 1}" in message
-    assert f"not {OPEN_EPOCH + TESTNET.availability_lead}" in message
-
-
-def test_a_zero_bond_miner_is_not_refused(pipeline: EpochPipeline, node: _StubNode) -> None:
-    """Bond-free (docs/design/NO_BOND.md §4): a registered seat with no bond plays.
-
-    The old under-``min_bond`` refusal is gone because ``min_bond`` is zero on
-    every shipped network; the pipeline proceeds instead of raising.
-    """
-    node.bonded = 0
-
+def test_a_registered_seat_needs_no_bond(pipeline: EpochPipeline, node: _StubNode) -> None:
+    """Bond-free (docs/design/NO_BOND.md §3): a registered seat plays without a bond."""
     pipeline.step()  # does not raise
 
 
@@ -361,7 +336,6 @@ def _timeout_claim(signed_match: Any) -> TimeoutClaim:
                 root="00" * 32,
             ),
         ),
-        bond=signed_match.params.min_timeout_bond,
     )
 
 

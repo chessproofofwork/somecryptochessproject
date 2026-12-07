@@ -314,7 +314,7 @@ def wallet_balance(
         typer.Option("--network", help="Require the keyfile to belong to this network."),
     ] = None,
 ) -> None:
-    """Print spendable, immature and bonded balances for the keyfile's address."""
+    """Print spendable and immature balances for the keyfile's address."""
     header = _run(lambda: read_header(key))
     _check_network(ctx, network, header.network)
     params = _resolve_network(ctx, network)
@@ -342,7 +342,6 @@ def wallet_balance(
         "network": params.network_id,
         "spendable": balance.spendable,
         "immature": balance.immature,
-        "bonded": balance.bonded,
         "total": balance.total,
         "assets": dict(sorted(assets.items())),
         "immature_assets": dict(sorted(immature_assets.items())),
@@ -353,8 +352,7 @@ def wallet_balance(
         return
     typer.echo(
         f"{balance.address} {_coins(balance.total)} "
-        f"(spendable {_coins(balance.spendable)}, bonded {_coins(balance.bonded)}, "
-        f"immature {_coins(balance.immature)})"
+        f"(spendable {_coins(balance.spendable)}, immature {_coins(balance.immature)})"
     )
     for asset in sorted(set(assets) | set(immature_assets)):
         typer.echo(

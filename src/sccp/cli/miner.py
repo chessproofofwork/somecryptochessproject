@@ -14,9 +14,6 @@ from sccp.chain.state import reveal_deadline_tip
 from sccp.chain.tx import txid
 from sccp.chess.engines import open_engine
 from sccp.chess.variants import is_chess960
-from sccp.config import (
-    coins_to_units,
-)
 from sccp.crypto.wallet import (
     load_wallet,
 )
@@ -29,7 +26,6 @@ from ._node_client import _local_node, _node_variants
 from ._support import (
     DEFAULT_NODE_URL,
     _check_network,
-    _coins,
     _echo_json,
     _fail,
     _nonce_secret,
@@ -171,7 +167,7 @@ def miner_run(
         typer.Option(
             "--submit-timeout-claims/--no-submit-timeout-claims",
             help=(
-                "Sign and submit a bonded timeout_claim when this miner wins on "
+                "Sign and submit a timeout_claim when this miner wins on "
                 "time (default: on; needs --node and trusted witness keys)."
             ),
         ),
@@ -407,7 +403,6 @@ def miner_run(
 def miner_register(
     ctx: typer.Context,
     key: Annotated[Path, typer.Option("--key", help="Keyfile to register.")],
-    bond: Annotated[int, typer.Option("--bond", help="Bond to lock, in whole coins.")] = 10,
     engine: Annotated[
         str,
         typer.Option("--engine", help="Engine fingerprint recorded on chain."),
@@ -441,7 +436,6 @@ def miner_register(
             lambda: WalletService(params, service.chain.state, chain=service.chain).build_register(
                 wallet.signer,
                 engine=engine,
-                bond=coins_to_units(bond),
                 variant=variant,
             )
         )
@@ -452,90 +446,12 @@ def miner_register(
         "miner": wallet.address,
         "engine": engine,
         "variant": variant,
-        "bond": coins_to_units(bond),
         "accepted": receipt.get("accepted"),
     }
     if _options(ctx).json_output:
         _echo_json(payload)
         return
-    typer.echo(
-        f"registered {wallet.address} for {variant} with a {_coins(coins_to_units(bond))} bond"
-    )
-    typer.echo(f"txid: {payload['txid']}")
-
-
-@miner_app.command("renew")
-def miner_renew(
-    ctx: typer.Context,
-    key: Annotated[Path, typer.Option("--key", help="Keyfile whose registration to extend.")],
-    extend_epochs: Annotated[
-        int,
-        typer.Option(
-            "--extend-epochs",
-            help="Epochs to add to the registration lease.",
-        ),
-    ] = 0,
-    bond: Annotated[
-        int,
-        typer.Option("--bond", help="Bond to add, in whole coins."),
-    ] = 0,
-    engine: Annotated[
-        str | None,
-        typer.Option("--engine", help="New engine fingerprint, when it changed."),
-    ] = None,
-    node: Annotated[
-        str | None,
-        typer.Option("--node", help="Node base URL that receives the transaction."),
-    ] = None,
-    network: Annotated[
-        str | None,
-        typer.Option("--network", help="Require the keyfile to belong to this network."),
-    ] = None,
-) -> None:
-    """Extend a registration lease without locking a second bond.
-
-    A registration covers ``registration_epochs`` epochs, and a fleet that lets
-    it lapse falls off every roster at once: no proofs can be settled, no epoch
-    is matchable, and finality stops. Re-registering renews the lease but locks
-    the bond again, so this is the cheap renewal -- the lease moves, the stake
-    does not.
-    """
-    passphrase = _passphrase(ctx, confirm=False)
-    wallet = _run(lambda: load_wallet(key, passphrase))
-    _check_network(ctx, network, wallet.network)
-    params = wallet.network_params
-    with _local_node(ctx, params.network_id) as service:
-        tx = _run(
-            lambda: WalletService(
-                params, service.chain.state, chain=service.chain
-            ).build_update_registration(
-                wallet.signer,
-                extend_epochs=extend_epochs or None,
-                bond=coins_to_units(bond) if bond else None,
-                engine=engine,
-            )
-        )
-    receipt = _submit_transaction(ctx, node or DEFAULT_NODE_URL, tx)
-    payload = {
-        "txid": txid(tx),
-        "network": params.network_id,
-        "miner": wallet.address,
-        "extend_epochs": tx.payload.get("extend_epochs"),
-        "bond": tx.payload.get("bond"),
-        "engine": tx.payload.get("engine"),
-        "accepted": receipt.get("accepted"),
-    }
-    if _options(ctx).json_output:
-        _echo_json(payload)
-        return
-    changes: list[str] = []
-    if extend_epochs:
-        changes.append(f"{extend_epochs} more epoch(s)")
-    if bond:
-        changes.append(f"a {_coins(coins_to_units(bond))} top-up")
-    if engine:
-        changes.append(f"engine {engine}")
-    typer.echo(f"renewed the registration of {wallet.address}: {', '.join(changes)}")
+    typer.echo(f"registered {wallet.address} for {variant} with engine {engine}")
     typer.echo(f"txid: {payload['txid']}")
 
 

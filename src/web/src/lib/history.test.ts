@@ -62,7 +62,7 @@ const BLOCKS: Record<string, BlockView> = {
     [
       tx({ from: OTHER, nonce: 0, payload: { to: ADDRESS, amount: 250 } }),
       tx({ from: ADDRESS, nonce: 4, payload: { to: OTHER, amount: 100 } }),
-      tx({ from: ADDRESS, nonce: 5, type: "register", payload: { bond: 7 } }),
+      tx({ from: ADDRESS, nonce: 5, type: "register", payload: { engine: "sccp-web" } }),
       tx({ from: THIRD, nonce: 0, payload: { to: OTHER, amount: 9 } }),
     ],
     tx({ from: ADDRESS, nonce: 0, fee: 0, payload: { to: ADDRESS, amount: 50 } }),

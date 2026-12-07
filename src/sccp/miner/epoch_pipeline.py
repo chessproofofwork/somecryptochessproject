@@ -151,35 +151,15 @@ class EpochPipeline:
         height = _int_field(status, "height", where="/v1/status")
         account = self.node.account(self.address)
         chain_nonce = _int_field(account, "nonce", where=f"/v1/accounts/{self.address}")
-        registered_until = account.get("registered_until_epoch")
+        public_key = account.get("public_key")
 
         epoch = epoch_of(height + 1, self.params)
         availability_epoch = epoch + self.params.availability_lead
         reveal_epoch = epoch + 1
-        if not isinstance(registered_until, int) or isinstance(registered_until, bool):
+        if not isinstance(public_key, str) or not public_key:
             raise EpochPipelineError(
                 f"{self.address} is not registered on {self.params.network_id}; "
                 "register it before mining"
-            )
-        if registered_until < availability_epoch:
-            raise EpochPipelineError(
-                f"the registration covers epoch {registered_until}, not "
-                f"{availability_epoch}; the bond is missing or unbonding"
-            )
-        bonded = account.get("bonded")
-        if (
-            isinstance(bonded, int)
-            and not isinstance(bonded, bool)
-            and bonded < self.params.min_bond
-        ):
-            # The chain refuses the availability of a seat under ``min_bond``, so
-            # name the shortfall here instead of failing later with an opaque
-            # rejection: a registered but under-bonded seat looks alive while it
-            # can never reach a roster.
-            raise EpochPipelineError(
-                f"{self.address} holds a bond of {bonded}, below the network "
-                f"minimum {self.params.min_bond}; top it up with an "
-                "update_registration bond before mining"
             )
 
         desired = (

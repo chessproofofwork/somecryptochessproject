@@ -578,10 +578,9 @@ def test_node_account_prints_balances_assets_htlcs_and_a_browser_url(
     assert f"address:      {address}" in result.stdout
     assert "spendable:    25.00000000" in result.stdout
     assert "immature:     0.00000000" in result.stdout
-    assert "bonded:       1.00000000" in result.stdout
-    assert "total:        26.00000000" in result.stdout
+    assert "total:        25.00000000" in result.stdout
     assert "nonce:        3" in result.stdout
-    assert "registered:   until epoch 7" in result.stdout
+    assert "registered:   yes" in result.stdout
     assert "variant:      chess960" in result.stdout
     assert "engine:       stockfish" in result.stdout
     assert "public_key:   " + "ab" * 32 in result.stdout

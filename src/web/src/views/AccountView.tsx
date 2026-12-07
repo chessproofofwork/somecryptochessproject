@@ -2,8 +2,8 @@
  * One account: balances, nonce and, for a miner, its registration.
  *
  * `total` is shown next to the breakdown because the node defines it as the sum
- * of spendable, immature and bonded coins -- printing only `balance` would make a
- * miner that has just won a block look empty until maturity.
+ * of spendable and immature coins -- printing only `balance` would make a miner
+ * that has just won a block look empty until maturity.
  */
 
 import type { ReactNode } from "react";
@@ -15,7 +15,6 @@ import { FailureNotice, KeyValue, Link, Loading, Mono, Section, StatusPill } fro
 import { GameTable } from "../components/GameTable";
 import { tokenForAsset, tokenImmature, tokenBalance, variantLabel } from "../lib/assets";
 import { formatAmount, formatInteger, formatTokenAmount, shortAddress } from "../lib/format";
-import { useNode } from "../node";
 import { useResource } from "../useResource";
 import { useTokenRegistry } from "../useTokenRegistry";
 
@@ -26,7 +25,6 @@ export function AccountView({ address }: { address: string }): ReactNode {
   const games = useResource((signal) => fetchGames({ limit: 200, signal }), [], {
     pollMs: 20000,
   });
-  const { params } = useNode();
   const registry = useTokenRegistry();
   const tokens = registry.tokens;
 
@@ -35,7 +33,7 @@ export function AccountView({ address }: { address: string }): ReactNode {
 
   const view = account.data;
   const mine = (games.data?.games ?? []).filter((game) => game.winner === address || game.loser === address);
-  const registered = view.registered_until_epoch !== null;
+  const registered = view.public_key !== null;
 
   return (
     <>
@@ -68,14 +66,9 @@ export function AccountView({ address }: { address: string }): ReactNode {
                 </KeyValue>
               )}
               {token.native && (
-                <>
-                  <KeyValue label="Bonded" mono>
-                    {formatAmount(view.bonded)}
-                  </KeyValue>
-                  <KeyValue label="Total ZQWX" mono>
-                    {formatAmount(view.total)}
-                  </KeyValue>
-                </>
+                <KeyValue label="Total ZQWX" mono>
+                  {formatAmount(view.total)}
+                </KeyValue>
               )}
             </View>
           );
@@ -86,9 +79,10 @@ export function AccountView({ address }: { address: string }): ReactNode {
       </Section>
 
       <Section title="Registration" subtitle="what this account last announced">
-        <KeyValue label="Registered until">
-          {view.registered_until_epoch === null ? "not registered" : `epoch ${formatInteger(view.registered_until_epoch)}`}
+        <KeyValue label="Registered">
+          {view.public_key === null ? "not registered" : "standing (never expires)"}
         </KeyValue>
+        <KeyValue label="Clock witness">{view.clock_witness ? "yes" : "no"}</KeyValue>
         <KeyValue label="Variant" mono>
           {`${variantLabel(view.variant)} · ${view.variant}`}
         </KeyValue>
@@ -101,11 +95,6 @@ export function AccountView({ address }: { address: string }): ReactNode {
         {registered && (
           <KeyValue label="Rating">
             <Link href={`#/miners/${address}`}>rating history</Link>
-          </KeyValue>
-        )}
-        {params.data !== undefined && (
-          <KeyValue label="Minimum bond" mono>
-            {formatAmount(params.data.min_bond)}
           </KeyValue>
         )}
       </Section>

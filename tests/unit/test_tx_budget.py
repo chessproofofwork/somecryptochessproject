@@ -121,7 +121,6 @@ def _claim() -> tuple[Transaction, ClockEvidence]:
         certificate=certificate,
         last_move=last_move,
         clock_evidence=evidence,
-        bond=MAINNET.min_timeout_bond,
     )
     return (
         Transaction(

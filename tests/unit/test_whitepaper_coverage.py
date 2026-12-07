@@ -33,7 +33,6 @@ import pytest
 
 from sccp import version
 from sccp.bridge.config import bridge_environment
-from sccp.chain.timeout import stall_slash_amount
 from sccp.config import CHESS960, MAINNET, TESTNET, UNITS_PER_COIN
 from sccp.protocol.models import TxType
 
@@ -197,15 +196,11 @@ def test_the_time_forfeit_witness_pay_is_the_documented_rule(
     """Bond-free: a stall is self-punishing and witnesses are paid from the block.
 
     The old 10%-of-the-miner-bond charge is gone with the bond
-    (docs/design/NO_BOND.md §6). ``stall_slash_amount`` is therefore zero on every
-    shipped network, and the whitepaper's settlement rule (11.7) and cost section
-    (16.1) must both describe the replacement: stalling is self-punishing and the
-    witnesses that settled a ``time_forfeit`` are paid a slice of the block's
-    subsidy.
+    (docs/design/NO_BOND.md §6). There is no stall-slash function any more, and
+    the whitepaper's settlement rule (11.7) and cost section (16.1) must both
+    describe the replacement: stalling is self-punishing and the witnesses that
+    settled a ``time_forfeit`` are paid a slice of the block's subsidy.
     """
-    assert MAINNET.min_bond == 0
-    assert stall_slash_amount(MAINNET) == MAINNET.min_bond // 10 == 0
-
     acceptance = " ".join(_section(whitepaper, "11.7").split())
     assert "self-punishing" in acceptance
     assert "no separate slash" in acceptance

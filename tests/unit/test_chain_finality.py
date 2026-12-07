@@ -305,8 +305,7 @@ def test_finality_equivocation_forfeits_pending_rewards_and_resets_weight(
     assert account.immature == 0
     assert account.coinbase_queue == []
     assert state.stats(alice.address).wins == 0
-    assert account.registered_until_epoch == 4
-    assert account.banned_until == 4 + chain.params.unbond_delay
+    assert account.banned_until == 4 + chain.params.ban_blocks
     assert state.burned == burned + immature
     assert alice.address not in state.witnesses
 

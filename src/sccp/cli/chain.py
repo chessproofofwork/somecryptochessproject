@@ -98,7 +98,7 @@ def chain_account(
         typer.Option("--network", help="Require the database to belong to this network."),
     ] = None,
 ) -> None:
-    """Print balance, bond, nonce and registration for one address."""
+    """Print balance, nonce and registration for one address."""
     params = _resolve_network(ctx, network)
     with _local_node(ctx, params.network_id) as service:
         account = service.account(address)
@@ -108,11 +108,11 @@ def chain_account(
     typer.echo(f"{account.address} ({params.network_id})")
     typer.echo(
         f"total {_coins(account.total)}: spendable {_coins(account.balance)}, "
-        f"bonded {_coins(account.bonded)}, immature {_coins(account.immature)}"
+        f"immature {_coins(account.immature)}"
     )
     typer.echo(f"nonce {account.nonce}")
-    if account.registered_until_epoch is not None:
-        typer.echo(f"registered until epoch {account.registered_until_epoch} ({account.engine})")
+    if account.public_key is not None:
+        typer.echo(f"registered ({account.engine})")
     else:
         typer.echo("not registered")
 

@@ -2,7 +2,7 @@
  * The rule that keeps one tab from mixing two chains.
  *
  * `/v1/status` polls and carries the network id; `/v1/params` carries the epoch
- * length, the bond and the clock control. If a node is restarted on another
+ * length, the fee and the clock control. If a node is restarted on another
  * chain, the second document is briefly the previous network's, and using it
  * would put every epoch boundary in the wrong place.
  */

@@ -169,12 +169,11 @@ class _Node:
             "address": address,
             "balance": self.balance,
             "immature": 0,
-            "bonded": 0,
             "total": self.balance,
             "nonce": self.nonce,
         }
         if self.registered:
-            view["registered_until_epoch"] = 10_000
+            view["public_key"] = "ab" * 1985
         return view
 
     def _submit(self, tx: Transaction) -> httpx.Response:
@@ -281,9 +280,7 @@ def test_a_keyfile_for_another_address_is_refused(tmp_path: Path) -> None:
 
 def test_the_registration_is_a_transaction_the_chain_accepts(tmp_path: Path) -> None:
     miner = miners.extra_miner(0, tmp_path)
-    tx = miners.registration_transaction(
-        miner, nonce=0, engine=ENGINE_DIGEST, bond=TESTNET.min_bond
-    )
+    tx = miners.registration_transaction(miner, nonce=0, engine=ENGINE_DIGEST)
     assert tx.type is TxType.REGISTER
     # Above the floor on purpose: a pool with nothing to settle drains one
     # transaction per block, so a floor-fee registration queues behind every
@@ -297,11 +294,11 @@ def test_the_registration_is_a_transaction_the_chain_accepts(tmp_path: Path) -> 
     assert tx.payload["public_key"] == miner.keypair.public_key_hex
     assert "endpoint" not in tx.payload
     assert tx.payload["engine"] == ENGINE_DIGEST
-    assert tx.payload["bond"] == TESTNET.min_bond
+    assert "bond" not in tx.payload
     assert tx.signature
 
     state = State(params=TESTNET, height=5)
-    state.ensure(miner.address).balance = TESTNET.min_bond + miners.REGISTRATION_FEE
+    state.ensure(miner.address).balance = miners.REGISTRATION_FEE
     validate_transaction(tx, TESTNET, state, height=6)
 
 
@@ -365,7 +362,6 @@ def test_a_start_registers_and_runs_the_miner(fleet: _FleetFactory) -> None:
     assert tx.type is TxType.REGISTER
     assert (tx.sender, tx.nonce) == (miner.address, 0)
     assert tx.payload["engine"] == ENGINE_DIGEST
-    assert tx.payload["bond"] == TESTNET.min_bond
     assert "endpoint" not in tx.payload
 
 

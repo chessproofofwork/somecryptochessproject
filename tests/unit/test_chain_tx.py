@@ -38,7 +38,6 @@ def _ledger(protocol_params: NetworkParams, protocol_accounts: Mapping[str, Any]
         entry = state.ensure(account.address)
         entry.public_key = account.keypair.public_key_hex
         entry.balance = 1_000 * COINS
-        entry.registered_until_epoch = 1_000
     return state
 
 
@@ -110,14 +109,17 @@ def test_transfer_requires_funds(ledger: State, protocol_accounts: Mapping[str, 
     assert _reason(huge, ledger) is TxFailure.BALANCE
 
 
-def _unregister(ledger: State, account: Any, *, to: str) -> Transaction:
-    """An ``UNREGISTER``: it moves no amount, so only its fee can overdraw."""
+def _fee_only(ledger: State, account: Any, *, to: str) -> Transaction:
+    """A ``register``: it moves no amount, so only its fee can overdraw."""
     seed = _wallet(ledger).build_transfer(account.keypair, to, 1)
     return _resigned(
         seed.model_copy(
             update={
-                "type": TxType.UNREGISTER,
-                "payload": {"public_key": account.keypair.public_key_hex},
+                "type": TxType.REGISTER,
+                "payload": {
+                    "public_key": account.keypair.public_key_hex,
+                    "engine": "mock-v1",
+                },
             }
         ),
         account,
@@ -130,25 +132,24 @@ def test_a_fee_the_sender_cannot_cover_is_refused_and_never_recorded_as_debt(
     """The fee is a charge like any other: it must fit inside the balance (C-01).
 
     Before the rule was centralized, each type's validator checked only its own
-    amount, and a type like ``UNREGISTER`` moves none at all. Such a transaction
+    amount, and a type like ``register`` moves none at all. Such a transaction
     from an account holding less than the fee therefore passed validation, and
     the applier wrote a negative balance -- a debt no snapshot can load, which
     left the node unable to restart from its own state.
     """
     alice, bob = protocol_accounts["alice"], protocol_accounts["bob"]
-    tx = _unregister(ledger, alice, to=bob.address)
+    tx = _fee_only(ledger, alice, to=bob.address)
     ledger.accounts[alice.address].balance = tx.fee - 1
     assert _reason(tx, ledger) is TxFailure.BALANCE
 
     # The applier repeats the check, because it is the code that would write the
     # debt: a caller that skipped validation fails loudly instead, and mutates
-    # nothing -- no fee, no nonce, no unbonding window.
+    # nothing -- no fee, no nonce.
     with pytest.raises(StateError, match="cannot cover the"):
         apply_transaction(ledger, tx, height=HEIGHT)
     account = ledger.account(alice.address)
     assert account.balance == tx.fee - 1
     assert account.nonce == 0
-    assert account.unbonding_height is None
     assert ledger.account(bob.address).balance == 1_000 * COINS
 
 
@@ -159,7 +160,7 @@ def test_the_fee_rule_switches_on_at_the_height_its_upgrade_names(
     params = _params(balance_invariant_height=HEIGHT)
     state = _ledger(params, protocol_accounts)
     alice = protocol_accounts["alice"]
-    tx = _unregister(state, alice, to=protocol_accounts["bob"].address)
+    tx = _fee_only(state, alice, to=protocol_accounts["bob"].address)
     state.accounts[alice.address].balance = tx.fee - 1
 
     # Before the named height the old behaviour stands, so existing blocks
@@ -284,43 +285,56 @@ def test_first_use_must_reveal_the_public_key(
     assert _reason(silent, ledger) is TxFailure.SIGNATURE
 
 
-def test_register_locks_the_bond_and_sets_the_registration_window(
+def test_register_sets_the_engine_and_needs_no_bond(
     ledger: State, protocol_accounts: Mapping[str, Any]
 ) -> None:
+    """Registration is standing and bond-free (docs/design/NO_BOND.md §3)."""
     alice = protocol_accounts["alice"]
-    params = _params(min_bond=1_000)
-    tx = _wallet(ledger, params).build_register(alice.keypair, engine="mock-v1", bond=5_000)
-    _check(tx, ledger, params=params)
+    tx = _wallet(ledger).build_register(alice.keypair, engine="mock-v1")
+    _check(tx, ledger)
     apply_transaction(ledger, tx, height=HEIGHT)
     account = ledger.account(alice.address)
-    assert account.bonded == 5_000
     assert account.engine == "mock-v1"
-    assert account.registered_until_epoch == HEIGHT + DEVNET.registration_epochs
+    assert set(tx.payload) == {"public_key", "engine"}
+    assert "bond" not in tx.payload
 
 
 def test_register_carries_no_network_location(
     ledger: State, protocol_accounts: Mapping[str, Any]
 ) -> None:
-    """A registration stores no endpoint, and a payload that still names one fails.
+    """A registration stores no endpoint, and a payload that names one fails.
 
-    Where a miner runs is a relay's configuration, not the ledger's. The field was
-    removed in 0.58.0; a lingering `endpoint` key is refused as an unknown field
-    rather than silently dropped, because silence would hide a relay that still
-    believes it can steer a pairing with it (PROTOCOL.md 7, 10.2).
+    Where a miner runs is a relay's configuration, not the ledger's. A lingering
+    `endpoint` key is refused as an unknown field rather than silently dropped,
+    because silence would hide a relay that still believes it can steer a pairing
+    with it (PROTOCOL.md 7, 10.2).
     """
     alice = protocol_accounts["alice"]
-    params = _params(min_bond=1_000)
-    tx = _wallet(ledger, params).build_register(alice.keypair, engine="mock-v1", bond=5_000)
-    assert set(tx.payload) == {"public_key", "engine", "bond"}
+    tx = _wallet(ledger).build_register(alice.keypair, engine="mock-v1")
 
     legacy = _resigned(
         tx.model_copy(update={"payload": {**tx.payload, "endpoint": "tcp://alice.test"}}),
         alice,
     )
-    assert _reason(legacy, ledger, params=params) is TxFailure.SCHEMA
+    assert _reason(legacy, ledger) is TxFailure.SCHEMA
 
     apply_transaction(ledger, tx, height=HEIGHT)
     assert not hasattr(ledger.account(alice.address), "endpoint")
+
+
+def test_update_registration_changes_the_engine(
+    ledger: State, protocol_accounts: Mapping[str, Any]
+) -> None:
+    alice = protocol_accounts["alice"]
+    wallet = _wallet(ledger)
+    apply_transaction(ledger, wallet.build_register(alice.keypair, engine="old"), height=HEIGHT)
+
+    tx = wallet.build_update_registration(alice.keypair, engine="new")
+    _check(tx, ledger)
+    # The envelope carries the public key; the engine is the only change.
+    assert set(tx.payload) == {"public_key", "engine"}
+    apply_transaction(ledger, tx, height=HEIGHT)
+    assert ledger.account(alice.address).engine == "new"
 
 
 def test_update_registration_cannot_set_an_endpoint(
@@ -328,8 +342,7 @@ def test_update_registration_cannot_set_an_endpoint(
 ) -> None:
     alice = protocol_accounts["alice"]
     wallet = _wallet(ledger)
-    wallet_register = wallet.build_register(alice.keypair, engine="mock-v1")
-    apply_transaction(ledger, wallet_register, height=HEIGHT)
+    apply_transaction(ledger, wallet.build_register(alice.keypair, engine="mock-v1"), height=HEIGHT)
 
     nothing = Transaction(
         network=DEVNET.network_id,
@@ -342,366 +355,49 @@ def test_update_registration_cannot_set_an_endpoint(
     assert _reason(_resigned(nothing, alice), ledger) is TxFailure.SCHEMA
 
 
-def test_update_registration_extends_the_lease_without_a_second_bond(
+def test_update_registration_needs_a_registration(
     ledger: State, protocol_accounts: Mapping[str, Any]
 ) -> None:
-    """The lease can be extended, which is the only alternative to re-bonding.
-
-    ``registration_epochs`` is a lease, not a seat for life: a fleet that never
-    extends it falls off every roster in the same epoch, and on the testnet that
-    stopped finality and the pairing loop at epoch 25. The state machine always
-    applied ``extend_epochs``; the wallet could not build the transaction, so a
-    renewal meant a second ``register`` and a second bond.
-    """
-    alice = protocol_accounts["alice"]
-    params = _params(min_bond=1_000)
-    wallet = _wallet(ledger, params)
-    register = wallet.build_register(alice.keypair, engine="mock-v1", bond=5_000)
-    apply_transaction(ledger, register, height=HEIGHT)
-    before = ledger.account(alice.address)
-    lease = before.registered_until_epoch
-    assert lease is not None
-    bonded = before.bonded
-
-    tx = wallet.build_update_registration(alice.keypair, extend_epochs=7)
-    _check(tx, ledger, params=params)
-    # The envelope carries the public key; the lease is the only change.
-    assert set(tx.payload) == {"public_key", "extend_epochs"}
-    apply_transaction(ledger, tx, height=HEIGHT)
-    after = ledger.account(alice.address)
-    assert after.registered_until_epoch == lease + 7
-    assert after.bonded == bonded
-
-
-def test_update_registration_needs_a_registration_and_a_change(
-    ledger: State, protocol_accounts: Mapping[str, Any]
-) -> None:
-    """Both refusals are built, not submitted: a transaction nobody can act on.
-
-    An address the ledger has never registered has no lease to move, and a
-    payload that changes nothing is what the transaction layer rejects as a
-    ``TYPE`` failure -- so the builder says which flag is missing instead of
-    letting the fleet submit a transaction that will only ever be refused.
-    """
     from sccp.crypto.pq import hybrid_keypair_from_seed
     from sccp.wallet.service import WalletServiceError
 
-    alice = protocol_accounts["alice"]
     wallet = _wallet(ledger)
     stranger = hybrid_keypair_from_seed(bytes([9]) * 32)
     with pytest.raises(WalletServiceError, match="not registered"):
-        wallet.build_update_registration(stranger, extend_epochs=1)
-
-    with pytest.raises(WalletServiceError, match="needs extend_epochs, bond or engine"):
-        wallet.build_update_registration(alice.keypair)
-    with pytest.raises(WalletServiceError, match="must be positive"):
-        wallet.build_update_registration(alice.keypair, extend_epochs=0)
+        wallet.build_update_registration(stranger, engine="new")
 
 
-def test_register_witness_renews_a_seat_carrying_its_bond(
+def test_register_witness_is_standing_and_costs_only_the_fee(
     ledger: State, protocol_accounts: Mapping[str, Any]
 ) -> None:
-    """A witness is standing; a renewal carries the bond and costs only the fee.
-
-    The lease this used to renew is gone (docs/design/NO_BOND.md §3), so there is
-    no lapse to wait for, but a dedicated witness key still registers, and
-    registering again must not stake the fleet twice: the chain carries the bond
-    the seat already holds, so the price of a renewal is the fee.
-    """
+    """A witness seat counts toward quorum for as long as the record exists."""
     alice = protocol_accounts["alice"]
-    params = _params(clock_witness_bond=5_000)
-    wallet = _wallet(ledger, params)
-    first = wallet.build_register_witness(alice.keypair, bond=5_000)
-    _check(first, ledger, params=params)
+    wallet = _wallet(ledger)
+    first = wallet.build_register_witness(alice.keypair)
+    _check(first, ledger)
     apply_transaction(ledger, first, height=HEIGHT)
-    bonded = ledger.account(alice.address).bonded
-    assert bonded == 5_000
-    assert set(ledger.active_witnesses(0)) == {alice.address}
-
-    later = HEIGHT + 10_000
-    renew = wallet.build_register_witness(alice.keypair)
-    # The default bond is the one the seat holds, not the (now zero) minimum.
-    assert renew.payload["bond"] == 5_000
-    _check(renew, ledger, params=params, height=later)
-    balance = ledger.account(alice.address).balance
-    apply_transaction(ledger, renew, height=later)
-
-    assert ledger.account(alice.address).bonded == bonded
-    assert ledger.account(alice.address).balance == balance - renew.fee
-    assert len(ledger.witnesses) == 1
-    assert set(ledger.active_witnesses(later)) == {alice.address}
-
-
-def test_register_witness_renews_a_live_seat_and_charges_only_the_increase(
-    ledger: State, protocol_accounts: Mapping[str, Any]
-) -> None:
-    """Renewing early is the point: a fleet extends a window before it closes.
-
-    Refusing a live seat would force every renewal to wait for the lapse, and
-    the blocks in between have no active witness -- which is exactly when the
-    relay declines to pair. The bond may still move on renewal, but only up:
-    a raised bond charges the increase, so the seat is not staked twice.
-    """
-    alice = protocol_accounts["alice"]
-    params = _params(clock_witness_bond=5_000)
-    wallet = _wallet(ledger, params)
-    apply_transaction(
-        ledger,
-        wallet.build_register_witness(alice.keypair, bond=5_000),
-        height=HEIGHT,
-    )
-    bonded = ledger.account(alice.address).bonded
-    balance = ledger.account(alice.address).balance
-
-    renew = wallet.build_register_witness(alice.keypair, bond=8_000)
-    _check(renew, ledger, params=params)
-    apply_transaction(ledger, renew, height=HEIGHT)
-
-    seat = ledger.witnesses[alice.address]
-    assert seat.bond == 8_000
-    assert seat.until_epoch == HEIGHT + params.registration_epochs
-    assert ledger.account(alice.address).bonded == bonded + 3_000
-    assert ledger.account(alice.address).balance == balance - 3_000 - renew.fee
-
-
-def test_register_witness_refuses_a_shrinking_renewal_and_a_banned_key(
-    ledger: State, protocol_accounts: Mapping[str, Any]
-) -> None:
-    """Two ways a renewal is not a renewal: shedding stake, or coming back early.
-
-    A seat's bond is what the record says the clock quorum can rely on, so a
-    renewal may not walk it down. And a witness slashed for equivocating is
-    banned for ``unbond_delay``; ``register_witness`` honours that ban instead
-    of letting a fresh bond undo the slash in the next block.
-    """
-    from sccp.wallet.service import WalletServiceError
-
-    alice = protocol_accounts["alice"]
-    params = _params(clock_witness_bond=5_000)
-    wallet = _wallet(ledger, params)
-    apply_transaction(
-        ledger,
-        wallet.build_register_witness(alice.keypair, bond=8_000),
-        height=HEIGHT,
-    )
-
-    # Above the network minimum and below the seat: refused for carrying, which
-    # is the reason that only exists once a seat exists.
-    shrink = _resigned(
-        wallet.build_register_witness(alice.keypair).model_copy(
-            update={
-                "payload": {"public_key": alice.keypair.public_key_hex, "bond": 6_000},
-            }
-        ),
-        alice,
-    )
-    assert _reason(shrink, ledger, params=params) is TxFailure.BOND
-    with pytest.raises(WalletServiceError, match="cannot lower it"):
-        wallet.build_register_witness(alice.keypair, bond=6_000)
-
-    ledger.ensure(alice.address).banned_until = HEIGHT + 50
-    banned = wallet.build_register_witness(alice.keypair)
-    assert _reason(banned, ledger, params=params) is TxFailure.REGISTRATION
-
-
-def test_register_below_the_minimum_bond_is_rejected(
-    ledger: State, protocol_accounts: Mapping[str, Any]
-) -> None:
-    alice = protocol_accounts["alice"]
-    params = _params(min_bond=1_000)
-    tx = _wallet(ledger, params).build_register(alice.keypair, engine="mock-v1", bond=1_000)
-    short = _resigned(tx.model_copy(update={"payload": {**tx.payload, "bond": 999}}), alice)
-    assert _reason(short, ledger, params=params) is TxFailure.BOND
-
-
-def test_unregister_then_withdraw_bond_after_the_delay(
-    ledger: State, protocol_accounts: Mapping[str, Any]
-) -> None:
-    alice = protocol_accounts["alice"]
-    params = _params(min_bond=1_000)
-    wallet = _wallet(ledger, params)
-    register = wallet.build_register(alice.keypair, engine="mock-v1", bond=5_000)
-    apply_transaction(ledger, register, height=HEIGHT)
-
-    def retype(tx: Transaction, kind: TxType, payload: dict[str, object]) -> Transaction:
-        nonce = ledger.account(alice.address).nonce
-        return _resigned(
-            tx.model_copy(update={"type": kind, "nonce": nonce, "payload": payload}), alice
-        )
-
-    key = {"public_key": alice.keypair.public_key_hex}
-    leave = retype(register, TxType.UNREGISTER, key)
-    _check(leave, ledger, params=params)
-    apply_transaction(ledger, leave, height=HEIGHT)
-    account = ledger.account(alice.address)
-    assert account.unbonding_height == HEIGHT + DEVNET.unbond_delay
-    assert account.registered_until_epoch == HEIGHT // DEVNET.epoch_length
-
-    withdraw = retype(register, TxType.WITHDRAW_BOND, key)
-    assert _reason(withdraw, ledger, params=params) is TxFailure.WINDOW
-
-    unlock = HEIGHT + DEVNET.unbond_delay
-    _check(withdraw, ledger, params=params, height=unlock)
-    balance = ledger.account(alice.address).balance
-    apply_transaction(ledger, withdraw, height=unlock)
-    account = ledger.account(alice.address)
-    assert account.bonded == 0
-    assert account.unbonding_height is None
-    assert account.registered_until_epoch is None
-    assert account.balance == balance - DEVNET.min_fee + 5_000
-
-
-def _witness_leave(ledger: State, account: Any) -> Transaction:
-    """A hand-built ``UNREGISTER_WITNESS``, for the cases no builder will sign."""
-    return sign_transaction(
-        account.keypair,
-        Transaction(
-            network=DEVNET.network_id,
-            type=TxType.UNREGISTER_WITNESS,
-            sender=account.address,
-            nonce=ledger.account(account.address).nonce,
-            fee=DEVNET.min_fee,
-            payload={"public_key": account.keypair.public_key_hex},
-        ),
-    )
-
-
-def test_unregister_witness_releases_a_witness_only_bond(
-    ledger: State, protocol_accounts: Mapping[str, Any]
-) -> None:
-    """A witness-only account can now hand its bond back.
-
-    ``unregister`` is the miner's exit and needs ``registered_until_epoch``,
-    which a witness-only key never has, so the bond behind a lapsed or unwanted
-    seat used to be locked for good: the only transaction that could move it was
-    the one the account could not satisfy. The release is the two steps a miner
-    takes -- start ``unbond_delay``, then withdraw after it -- so the delay still
-    covers the window evidence lands in.
-    """
-    from sccp.wallet.service import WalletServiceError
-
-    alice = protocol_accounts["alice"]
-    params = _params(clock_witness_bond=5_000)
-    wallet = _wallet(ledger, params)
-    # The fixture funds its accounts as miners; this seat belongs to a key that
-    # only witnesses, which is the account the type exists for.
-    ledger.ensure(alice.address).registered_until_epoch = None
-    apply_transaction(
-        ledger,
-        wallet.build_register_witness(alice.keypair, bond=5_000),
-        height=HEIGHT,
-    )
-    balance = ledger.account(alice.address).balance
-
-    leave = wallet.build_unregister_witness(alice.keypair)
-    _check(leave, ledger, params=params)
-    apply_transaction(ledger, leave, height=HEIGHT)
-    account = ledger.account(alice.address)
-    assert account.unbonding_height == HEIGHT + params.unbond_delay
-    assert account.bonded == 5_000
-    # The record stays until ``withdraw_bond`` takes the bond, so evidence against
-    # a witness that unregistered and left is still slashable. The lease window
-    # that used to end it is gone (docs/design/NO_BOND.md §3), so the seat stays
-    # active by registration until the withdrawal removes the record.
-    assert alice.address in ledger.witnesses
     assert set(ledger.active_witnesses(0)) == {alice.address}
     assert set(ledger.active_witnesses(10**9)) == {alice.address}
+    assert "bond" not in first.payload
 
-    with pytest.raises(WalletServiceError, match="locked until height"):
-        wallet.build_withdraw_bond(alice.keypair)
-
-    unlock = HEIGHT + params.unbond_delay
-    ledger.height = unlock - 1
-    withdraw = wallet.build_withdraw_bond(alice.keypair)
-    assert _reason(withdraw, ledger, params=params) is TxFailure.WINDOW
-    _check(withdraw, ledger, params=params, height=unlock)
-    apply_transaction(ledger, withdraw, height=unlock)
-
-    account = ledger.account(alice.address)
-    assert account.bonded == 0
-    assert account.unbonding_height is None
-    assert alice.address not in ledger.witnesses
-    assert account.balance == balance - leave.fee - withdraw.fee + 5_000
+    # Registering the same key again refreshes the record for the fee.
+    balance = ledger.account(alice.address).balance
+    renew = wallet.build_register_witness(alice.keypair)
+    _check(renew, ledger)
+    apply_transaction(ledger, renew, height=HEIGHT + 1)
+    assert ledger.account(alice.address).balance == balance - renew.fee
+    assert len(ledger.witnesses) == 1
 
 
-def test_unregister_witness_refuses_a_miner_a_second_unbonding_and_nothing_to_release(
+def test_register_witness_honours_a_ban(
     ledger: State, protocol_accounts: Mapping[str, Any]
 ) -> None:
-    """Three answers to "which bond are you releasing?", all of them no.
-
-    A miner's lease and its bond are one pot and ``unregister`` ends it, so this
-    type refuses a registered miner rather than start a second unbonding for the
-    same account. One unbonding at a time, and an account holding neither a seat
-    nor a bonded balance has nothing to hand back.
-    """
-    from sccp.wallet.service import WalletServiceError
-
+    """A witness slashed for equivocating sits out ``ban_blocks``."""
     alice = protocol_accounts["alice"]
-    params = _params(clock_witness_bond=5_000)
-    wallet = _wallet(ledger, params)
-
-    # The fixture registers alice as a miner.
-    assert ledger.account(alice.address).registered_until_epoch is not None
-    assert _reason(_witness_leave(ledger, alice), ledger, params=params) is (TxFailure.REGISTRATION)
-    with pytest.raises(WalletServiceError, match="also holds a miner registration"):
-        wallet.build_unregister_witness(alice.keypair)
-
-    ledger.ensure(alice.address).registered_until_epoch = None
-    with pytest.raises(WalletServiceError, match="no clock-witness seat"):
-        wallet.build_unregister_witness(alice.keypair)
-    assert _reason(_witness_leave(ledger, alice), ledger, params=params) is (TxFailure.REGISTRATION)
-
-    apply_transaction(
-        ledger,
-        wallet.build_register_witness(alice.keypair, bond=5_000),
-        height=HEIGHT,
-    )
-    apply_transaction(ledger, wallet.build_unregister_witness(alice.keypair), height=HEIGHT)
-    with pytest.raises(WalletServiceError, match="already unbonding"):
-        wallet.build_unregister_witness(alice.keypair)
-    assert _reason(_witness_leave(ledger, alice), ledger, params=params) is (TxFailure.REGISTRATION)
-
-
-def test_releasing_a_witness_bond_needs_the_fee_and_a_bond(
-    ledger: State, protocol_accounts: Mapping[str, Any]
-) -> None:
-    """Neither step is free to start, and a seat with nothing left pays nothing out.
-
-    The bond itself comes back after the delay; the fee that starts the unbonding
-    comes from the spendable balance, which a seat that staked everything it had
-    may not have. Saying so here is the difference between a clear refusal and a
-    transaction the mempool rejects a block later.
-    """
-    from sccp.wallet.service import WalletServiceError
-
-    alice = protocol_accounts["alice"]
-    params = _params(clock_witness_bond=5_000)
-    wallet = _wallet(ledger, params)
-    ledger.ensure(alice.address).registered_until_epoch = None
-    apply_transaction(
-        ledger,
-        wallet.build_register_witness(alice.keypair, bond=5_000),
-        height=HEIGHT,
-    )
-
-    ledger.ensure(alice.address).balance = 0
-    with pytest.raises(WalletServiceError, match="cannot cover the"):
-        wallet.build_unregister_witness(alice.keypair)
-
-    ledger.ensure(alice.address).balance = 1_000
-    leave = wallet.build_unregister_witness(alice.keypair)
-    apply_transaction(ledger, leave, height=HEIGHT)
-    ledger.height = HEIGHT + params.unbond_delay - 1
-
-    ledger.ensure(alice.address).balance = 0
-    with pytest.raises(WalletServiceError, match="cannot cover the"):
-        wallet.build_withdraw_bond(alice.keypair)
-
-    # A slashed seat keeps the account and loses the bond: there is nothing to
-    # pay out, and the builder says so instead of signing a no-op.
-    ledger.ensure(alice.address).bonded = 0
-    with pytest.raises(WalletServiceError, match="no bond left"):
-        wallet.build_withdraw_bond(alice.keypair)
+    wallet = _wallet(ledger)
+    ledger.ensure(alice.address).banned_until = HEIGHT + 50
+    banned = wallet.build_register_witness(alice.keypair)
+    assert _reason(banned, ledger) is TxFailure.REGISTRATION
 
 
 def test_availability_is_bound_to_its_commit_epoch(

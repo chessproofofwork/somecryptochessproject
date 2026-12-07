@@ -348,7 +348,6 @@ def _transactions_for(
             tx = wallet().build_register(
                 miner.keypair,
                 engine=engine,
-                bond=params.min_bond,
                 variant=miner.variant,
             )
             _add(pool, tx)
@@ -373,19 +372,16 @@ def _transactions_for(
     def register_witnesses() -> None:
         """Register the clock witnesses now that block 1 funded them.
 
-        The bond is locked in this block and the chain records each witness's
-        hybrid public key, which is what a timeout claim verifies receipts and
-        checkpoints against. Registration lasts ``registration_epochs`` like a
-        miner's, and this is not the only place the stack can register a witness:
-        ``register_witness`` from a key that already holds a seat *renews* it,
-        carrying the bond the seat holds, so an operator keeps a witness alive
-        with ``sccp witness register`` instead of needing a fresh chain. A re-run
-        of this bootstrap against an existing chain posts no blocks at all.
+        The chain records each witness's hybrid public key, which is what a
+        timeout claim verifies receipts and checkpoints against. A witness seat
+        is standing and bond-free (docs/design/NO_BOND.md §3), so this locks no
+        capital and costs only the fee; running ``sccp witness register`` again
+        refreshes an existing seat the same way. A re-run of this bootstrap
+        against an existing chain posts no blocks at all.
         """
         for witness in witnesses:
             tx = wallet().build_register_witness(
                 witness.keypair,
-                bond=params.clock_witness_bond,
                 fee=params.min_fee,
             )
             _add(pool, tx)

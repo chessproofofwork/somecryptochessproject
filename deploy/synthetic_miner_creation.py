@@ -53,7 +53,6 @@ from typing import Final, Protocol
 
 import httpx
 
-from sccp.chain.state import epoch_of
 from sccp.chain.tx import sign_transaction, txid
 from sccp.chess.engines import engine_fingerprint
 from sccp.config import TESTNET, NetworkParams, coins_to_units
@@ -423,16 +422,16 @@ def registration_transaction(
     *,
     nonce: int,
     engine: str,
-    bond: int,
     params: NetworkParams = TESTNET,
     fee: int = REGISTRATION_FEE,
 ) -> Transaction:
     """Build and sign the registration a miner submits; the node still validates it.
 
-    ``fee`` defaults to :data:`REGISTRATION_FEE` rather than the network floor:
-    a seat that queued behind every minimum-fee transaction in the pool would
-    wait one block per transaction ahead of it, and the deploy's seat check has a
-    fixed budget.
+    Registration is standing and bond-free (docs/design/NO_BOND.md §3): the
+    payload declares only the engine and the miner's public key. ``fee`` defaults
+    to :data:`REGISTRATION_FEE` rather than the network floor: a seat that queued
+    behind every minimum-fee transaction in the pool would wait one block per
+    transaction ahead of it, and the deploy's seat check has a fixed budget.
     """
     tx = Transaction(
         network=params.network_id,
@@ -443,7 +442,6 @@ def registration_transaction(
         payload={
             "public_key": miner.keypair.public_key_hex,
             "engine": engine,
-            "bond": bond,
         },
     )
     return sign_transaction(miner.keypair, tx)
@@ -965,7 +963,7 @@ class ExtraMinerFleet:
 
     def _register(self, miner: ExtraMiner, *, grant: Grant | None, engine: str) -> None:
         """Fund, then register ``miner`` for the epochs it is about to play."""
-        cost = self.params.min_bond + REGISTRATION_FEE
+        cost = REGISTRATION_FEE
         threshold = max(cost, coins_to_units(MIN_BALANCE_COINS))
         view = account_view(self.client, miner.address)
         balance = _integer(view.get("balance"), "balance", miner.address)
@@ -999,7 +997,6 @@ class ExtraMinerFleet:
                 miner,
                 nonce=nonce,
                 engine=engine,
-                bond=self.params.min_bond,
                 params=self.params,
             )
             try:
@@ -1023,17 +1020,14 @@ class ExtraMinerFleet:
             raise ExtraMinerError(f"the registration of {miner.name} never confirmed")
 
     def _needs_registration(self, view: Mapping[str, object]) -> bool:
-        """Whether the account's registration has lapsed or lapses before it plays.
+        """Whether the account still needs a standing registration posted.
 
-        A miner may only commit availability ``availability_lead`` epochs ahead and
-        the relay only matches registered accounts, so a registration that ends at
-        the current epoch is already too short to seat this miner.
+        Registration is standing and bond-free, so the only question is whether
+        the account has a registered public key at all. A miner that already has
+        one is registered for as long as it exists; there is no lease to renew.
         """
-        until = view.get("registered_until_epoch")
-        if not isinstance(until, int) or isinstance(until, bool):
-            return True
-        epoch = epoch_of(tip_height(self.client), self.params)
-        return until < epoch + self.params.availability_lead
+        key = view.get("public_key")
+        return not (isinstance(key, str) and key)
 
 
 if __name__ == "__main__":  # pragma: no cover - the generator is the entry point

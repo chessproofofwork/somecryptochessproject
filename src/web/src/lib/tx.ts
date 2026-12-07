@@ -128,19 +128,17 @@ export interface RegisterFields {
   sender: string;
   nonce: number;
   fee: number;
-  bond: number;
   engine: string;
   publicKeyHex: string;
   /** `standard` is the protocol-v1 default and is omitted from the payload. */
   variant?: string;
 }
 
-/** The `register` transaction: a bond and an engine fingerprint. */
+/** The `register` transaction: a standing, bond-free identity plus an engine fingerprint. */
 export function buildRegister(fields: RegisterFields): Transaction {
   const payload: Record<string, unknown> = {
     public_key: fields.publicKeyHex.toLowerCase(),
     engine: fields.engine,
-    bond: fields.bond,
   };
   if (fields.variant !== undefined && fields.variant !== "standard") {
     payload.variant = fields.variant;

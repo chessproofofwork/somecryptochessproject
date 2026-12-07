@@ -205,7 +205,6 @@ def _transactions_for(
             tx = wallet().build_register(
                 miner.keypair,
                 engine=miner.engine,
-                bond=params.min_bond,
             )
             _add(pool, tx)
             transactions.append(tx)

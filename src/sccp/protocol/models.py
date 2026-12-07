@@ -93,10 +93,7 @@ class TxType(StrEnum):
     TRANSFER = "transfer"
     REGISTER = "register"
     REGISTER_WITNESS = "register_witness"
-    UNREGISTER_WITNESS = "unregister_witness"
     UPDATE_REGISTRATION = "update_registration"
-    UNREGISTER = "unregister"
-    WITHDRAW_BOND = "withdraw_bond"
     AVAILABILITY = "availability"
     REVEAL = "reveal"
     TIMEOUT_CLAIM = "timeout_claim"
@@ -435,9 +432,9 @@ class ClockEvidence(ProtocolModel):
 class TimeoutClaim(ProtocolModel):
     """The payload of a ``timeout_claim`` transaction.
 
-    ``bond`` is retained on the wire for compatibility but is no longer required
-    to be positive: a claim is gated by its fee and its witness quorum, not by
-    capital (docs/design/NO_BOND.md §6).
+    A claim is gated by its fee and its witness quorum, not by capital
+    (docs/design/NO_BOND.md §6): there is no bond field, so a claim has nothing
+    to lock and nothing to refund when it is disputed or finalised.
     """
 
     network: str = Field(min_length=1, max_length=32)
@@ -445,7 +442,6 @@ class TimeoutClaim(ProtocolModel):
     certificate: MatchCertificate
     last_move: SignedMove
     clock_evidence: ClockEvidence
-    bond: int = Field(ge=0)
 
 
 class GameResult(ProtocolModel):

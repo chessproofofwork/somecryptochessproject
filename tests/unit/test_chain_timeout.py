@@ -1,4 +1,4 @@
-"""Bonded timeout claims, disputes, finalisation and witness slashing (plan 5.7.1)."""
+"""Timeout claims, disputes, finalisation and witness slashing (plan 5.7.1)."""
 
 from __future__ import annotations
 
@@ -31,36 +31,29 @@ from sccp.protocol.models import (
 
 COINS = 100_000_000
 HEIGHT = 10
-BOND = DEVNET.min_timeout_bond
 
 
 @pytest.fixture()
 def timeout_state(protocol_params: NetworkParams, protocol_accounts: Mapping[str, Any]) -> State:
-    """A ledger with the two seats and one bonded clock witness (Carol)."""
+    """A ledger with the two seats and one standing clock witness (Carol)."""
     state = State(params=protocol_params, height=HEIGHT, timestamps=[1_700_000_000])
     for account in protocol_accounts.values():
         entry = state.ensure(account.address)
         entry.public_key = account.keypair.public_key_hex
         entry.balance = 100 * COINS
-    carol = state.ensure(protocol_accounts["carol"].address)
-    carol.bonded = protocol_params.clock_witness_bond
-    carol.balance -= protocol_params.clock_witness_bond
-    state.witnesses[protocol_accounts["carol"].address] = WitnessRecord(
+    carol = protocol_accounts["carol"].address
+    state.witnesses[carol] = WitnessRecord(
         public_key=protocol_accounts["carol"].keypair.public_key_hex,
-        bond=protocol_params.clock_witness_bond,
         registered_at_height=0,
-        until_epoch=1_000,
     )
     return state
 
 
-def test_active_witnesses_do_not_expire_and_need_no_bond(timeout_state: State) -> None:
-    """A witness is standing: active at any epoch, and it needs no bond (NO_BOND §3)."""
+def test_active_witnesses_are_standing_and_need_no_bond(timeout_state: State) -> None:
+    """A witness is standing: active at any epoch (NO_BOND §3)."""
     address = next(iter(timeout_state.witnesses))
     assert set(timeout_state.active_witnesses(0)) == {address}
     assert set(timeout_state.active_witnesses(1_000_000)) == {address}
-    timeout_state.witnesses[address].bond = 0
-    assert set(timeout_state.active_witnesses(0)) == {address}
 
 
 def _owner(match: Any, address: str) -> str:
@@ -119,7 +112,6 @@ def _claim_tx(
     match: Any,
     *,
     evidence: ClockEvidence,
-    bond: int = BOND,
     claimant: str | None = None,
     last_move: SignedMove | None = None,
     nonce: int = 0,
@@ -138,14 +130,13 @@ def _claim_tx(
             "certificate": certificate.model_dump(mode="json", by_alias=True),
             "last_move": move_payload(move) | {"signature": move.signature},
             "clock_evidence": evidence.model_dump(mode="json", by_alias=True),
-            "bond": bond,
             "public_key": account.keypair.public_key_hex,
         },
     )
     return sign_transaction(account.keypair, tx)
 
 
-def test_a_valid_claim_opens_a_bonded_record(signed_match: Any, timeout_state: State) -> None:
+def test_a_valid_claim_opens_a_record(signed_match: Any, timeout_state: State) -> None:
     evidence = _flag_evidence(signed_match)
     tx = _claim_tx(signed_match, evidence=evidence)
     validate_transaction(tx, timeout_state.params, timeout_state, height=HEIGHT)
@@ -156,22 +147,21 @@ def test_a_valid_claim_opens_a_bonded_record(signed_match: Any, timeout_state: S
     assert record.claimant == certificate.white
     assert record.accused == certificate.black
     assert record.match_id == certificate.match_id
-    assert record.bond == BOND
     assert record.opened_height == HEIGHT
     assert record.deadline_height == HEIGHT + DEVNET.timeout_dispute_window
     assert record.open is True
     account = timeout_state.account(certificate.white)
-    assert account.balance == 100 * COINS - DEVNET.min_fee - BOND
+    assert account.balance == 100 * COINS - DEVNET.min_fee
     assert account.nonce == 1
 
 
-def test_a_claim_needs_no_bond_and_must_come_from_a_seat(
+def test_a_claim_costs_only_its_fee_and_must_come_from_a_seat(
     signed_match: Any, timeout_state: State
 ) -> None:
     """A claim is gated by its fee and witness quorum, not by a bond (NO_BOND §6)."""
-    zero = _claim_tx(signed_match, evidence=_flag_evidence(signed_match), bond=0)
-    record = timeout.validate_claim(timeout_state, zero, HEIGHT)
-    assert record.bond == 0
+    tx = _claim_tx(signed_match, evidence=_flag_evidence(signed_match))
+    record = timeout.validate_claim(timeout_state, tx, HEIGHT)
+    assert record.open is True
 
     outsider = _claim_tx(signed_match, evidence=_flag_evidence(signed_match), claimant="carol")
     with pytest.raises(TimeoutClaimError, match="not a seat"):
@@ -311,7 +301,7 @@ def open_claim(signed_match: Any, timeout_state: State) -> tuple[State, Any, str
     return timeout_state, signed_match, txid(tx)
 
 
-def test_the_accused_dispute_returns_the_bond(open_claim: tuple[State, Any, str]) -> None:
+def test_the_accused_dispute_cancels_the_claim(open_claim: tuple[State, Any, str]) -> None:
     state, match, claim_id = open_claim
     record = state.timeout_claims[claim_id]
     assert record.accused == match.certificate.black
@@ -323,7 +313,8 @@ def test_the_accused_dispute_returns_the_bond(open_claim: tuple[State, Any, str]
 
     assert record.disputed_height == HEIGHT + 1
     assert record.open is False
-    assert state.account(record.claimant).balance == before + record.bond
+    # A claim holds no bond, so a dispute moves no money back.
+    assert state.account(record.claimant).balance == before
     with pytest.raises(TimeoutClaimError, match="was disputed"):
         timeout.finalise_claim(state, claim_id, HEIGHT + DEVNET.timeout_dispute_window + 1)
 
@@ -353,7 +344,9 @@ def test_a_dispute_must_be_timely_and_later(open_claim: tuple[State, Any, str]) 
         timeout.validate_dispute(state, forged, HEIGHT + 1)
 
 
-def test_finalising_releases_the_bond_after_the_window(open_claim: tuple[State, Any, str]) -> None:
+def test_finalising_a_claim_marks_it_closed_after_the_window(
+    open_claim: tuple[State, Any, str],
+) -> None:
     state, _match, claim_id = open_claim
     record = state.timeout_claims[claim_id]
     with pytest.raises(TimeoutClaimError, match="can only finalise after height"):
@@ -364,11 +357,12 @@ def test_finalising_releases_the_bond_after_the_window(open_claim: tuple[State, 
     closed = timeout.finalise_claim(state, claim_id, record.deadline_height + 1)
     assert closed.finalised_height == record.deadline_height + 1
     assert closed.open is False
-    assert state.account(record.claimant).balance == before + record.bond
+    # No bond to return: finalising moves no money.
+    assert state.account(record.claimant).balance == before
 
     again = timeout.finalise_claim(state, claim_id, record.deadline_height + 2)
     assert again.finalised_height == record.deadline_height + 1
-    assert state.account(record.claimant).balance == before + record.bond
+    assert state.account(record.claimant).balance == before
 
 
 def test_a_time_forfeit_proof_waits_for_its_claims_dispute_window(
@@ -447,85 +441,23 @@ def test_finalising_an_unknown_claim_fails(signed_match: Any, timeout_state: Sta
         timeout.finalise_claim(timeout_state, "00" * 32, HEIGHT + 10_000)
 
 
-def test_a_stall_costs_ten_percent_of_the_miner_bond(open_claim: tuple[State, Any, str]) -> None:
-    """The loser on time pays, and the charge is split claimant / witness / burn."""
-    state, match, claim_id = open_claim
-    record = state.timeout_claims[claim_id]
-    staller = state.account(record.accused)
-    staller.bonded = state.params.min_bond
-    slash = timeout.stall_slash_amount(state.params)
-    assert slash == state.params.min_bond * timeout.STALL_SLASH_BPS // 10_000
-    assert slash == state.params.min_bond // 10
-    claimant_before = state.account(record.claimant).balance
-    witness = match.accounts["carol"].address
-    witness_before = state.account(witness).balance
-    burned_before = state.burned
-    burned = slash - slash // 2 - slash * timeout.STALL_QUORUM_BPS // 10_000
-
-    closed = timeout.finalise_claim(state, claim_id, record.deadline_height + 1)
-    supplied = sum(account.balance + account.bonded for account in state.accounts.values())
-    collected = timeout.apply_stall_slash(state, closed, record.accused)
-
-    assert collected == slash
-    assert staller.bonded == state.params.min_bond - slash
-    assert state.account(record.claimant).balance == claimant_before + record.bond + slash // 2
-    assert state.account(witness).balance == witness_before + slash * 3 // 10
-    supply_after = sum(account.balance + account.bonded for account in state.accounts.values())
-    assert supplied - supply_after == burned
-    assert state.burned - burned_before == burned
-    assert burned == slash * timeout.STALL_BURN_BPS // 10_000
-
-
-def test_the_stall_slash_is_charged_once(open_claim: tuple[State, Any, str]) -> None:
-    state, _match, claim_id = open_claim
-    record = state.timeout_claims[claim_id]
-    state.account(record.accused).bonded = state.params.min_bond
-    timeout.finalise_claim(state, claim_id, record.deadline_height + 1)
-    assert timeout.apply_stall_slash(state, record, record.accused) == timeout.stall_slash_amount(
-        state.params
-    )
-    bond_after_first = state.account(record.accused).bonded
-    burned_after_first = state.burned
-
-    assert timeout.apply_stall_slash(state, record, record.accused) == 0
-    assert state.account(record.accused).bonded == bond_after_first
-    assert state.burned == burned_after_first
-
-
-def test_a_withdrawn_staller_pays_from_its_balance(open_claim: tuple[State, Any, str]) -> None:
-    """Unregistering does not make a stall free: the balance is charged after the bond."""
-    state, _match, claim_id = open_claim
-    record = state.timeout_claims[claim_id]
-    staller = state.account(record.accused)
-    staller.bonded = 0
-    staller.balance = state.params.min_bond // 40  # less than the slash
-    expected = staller.balance
-    timeout.finalise_claim(state, claim_id, record.deadline_height + 1)
-
-    assert timeout.apply_stall_slash(state, record, record.accused) == expected
-    assert staller.balance == 0
-    assert staller.bonded == 0
-
-
-def test_the_stall_slash_must_name_the_accused(open_claim: tuple[State, Any, str]) -> None:
-    state, match, claim_id = open_claim
-    record = state.timeout_claims[claim_id]
-    with pytest.raises(TimeoutClaimError, match="accuses"):
-        timeout.apply_stall_slash(state, record, match.certificate.white)
-
-
-def test_an_equivocating_witness_loses_its_bond(signed_match: Any, timeout_state: State) -> None:
+def test_an_equivocating_witness_forfeits_its_unvested_earnings(
+    signed_match: Any, timeout_state: State
+) -> None:
     address = signed_match.accounts["carol"].address
+    # A slash without a bond burns what the seat has not yet vested.
+    timeout_state.account(address).immature = 5 * COINS
+    timeout_state.account(address).coinbase_queue.append((HEIGHT, 5 * COINS))
     burned_before = timeout_state.burned
-    witness_bond = timeout_state.witnesses[address].bond
     tx = _slash_tx(signed_match, _receipts(signed_match))
     validate_transaction(tx, timeout_state.params, timeout_state, height=HEIGHT)
     apply_transaction(timeout_state, tx, height=HEIGHT)
 
     assert address not in timeout_state.witnesses
-    assert timeout_state.account(address).bonded == 0
-    assert timeout_state.account(address).banned_until == HEIGHT + DEVNET.unbond_delay
-    assert timeout_state.burned == burned_before + witness_bond
+    assert timeout_state.account(address).immature == 0
+    assert timeout_state.account(address).coinbase_queue == []
+    assert timeout_state.account(address).banned_until == HEIGHT + DEVNET.ban_blocks
+    assert timeout_state.burned == burned_before + 5 * COINS
 
 
 def test_slash_needs_two_different_receipts_from_a_registered_witness(

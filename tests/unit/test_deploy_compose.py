@@ -144,13 +144,12 @@ def test_the_bootstrap_funds_as_many_seats_as_the_traffic_asks_for() -> None:
 
 
 def test_the_keeper_command_speaks_the_flags_the_keeper_accepts() -> None:
-    """Every seat is a lease, and this service is what keeps the fleet on chain.
+    """Every seat is a standing registration, and this service keeps it on chain.
 
-    `register` and `register_witness` both last `registration_epochs`; nothing
-    extends one by itself, and at 150 seconds an epoch a twenty-epoch lease is
-    under an hour. On 2026-11-30 the fleet lapsed at epoch 25 and the stack never
-    paired again. A stale flag here would put that back: the keeper would exit
-    and the containers would restart it in a loop, renewing nothing.
+    A seat cannot lapse (docs/design/NO_BOND.md §3), but a reset chain or a new
+    key still needs its `register` / `register_witness` posted. A stale flag here
+    would make the keeper exit at start-up and the containers restart it in a
+    loop, registering nothing.
     """
     text = COMPOSE.read_text(encoding="utf-8")
     argv = _service_arguments(text, KEEPER)
@@ -159,9 +158,8 @@ def test_the_keeper_command_speaks_the_flags_the_keeper_accepts() -> None:
     assert parsed.node == "http://node:8645"
     assert parsed.keys_dir == Path("/stack/keys")
     assert parsed.passphrase_file == Path("/stack/passphrase")
-    assert parsed.lead_epochs == keeper.LEAD_EPOCHS > 0
     assert parsed.poll_seconds > 0
-    assert not parsed.once, "a one-shot keeper renews once and then lapses with the fleet"
+    assert not parsed.once, "a one-shot keeper exits before a later reset can register it"
 
     block = _service_block(text, "keeper")
     # Read-only: the keeper reads keyfiles and signs, it never writes the stack.

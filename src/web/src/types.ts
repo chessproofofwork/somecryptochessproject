@@ -168,7 +168,7 @@ export interface NodeStatus {
   minted_subsidy?: number;
   /** Native ZQWX destroyed by timeout and witness slashes, when the node reports it. */
   burned?: number;
-  /** Highest epoch-boundary block finalised by 2/3 bonded-weight attestations. */
+  /** Highest epoch-boundary block finalised by 2/3 finality-weight attestations. */
   finalized_height?: number;
   /** The signed checkpoint hash at `finalized_height`, without its finality set. */
   finalized_hash?: string;
@@ -185,7 +185,6 @@ export interface NetworkParams {
   epoch_length: number;
   rounds_per_epoch: number;
   availability_lead: number;
-  registration_epochs: number;
   lag_grace_ms: number;
   clock_witness_quorum: number;
   wins_required: number;
@@ -199,7 +198,6 @@ export interface NetworkParams {
   halving_interval: number | null;
   max_supply: number | null;
   coinbase_maturity: number;
-  min_bond: number;
   min_fee: number;
   /** Constant-product swap fee in basis points, paid to liquidity providers. */
   dex_fee_bps: number;
@@ -471,10 +469,8 @@ export interface AccountView {
   address: string;
   balance: number;
   immature: number;
-  bonded: number;
   total: number;
   nonce: number;
-  registered_until_epoch: number | null;
   engine: string | null;
   /** The variant this account registered for. */
   variant: VariantName;
@@ -484,6 +480,8 @@ export interface AccountView {
   immature_assets: Record<string, number>;
   public_key: string | null;
   banned_until: number;
+  /** Whether this address holds a standing, bond-free clock-witness seat. */
+  clock_witness: boolean;
   /** SCCP HTLCs this account sent or may claim (`GET /v1/accounts/{address}`). */
   htlcs: HtlcView[];
 }

@@ -152,7 +152,6 @@ class TxFailure(StrEnum):
     SIZE = "size"
     DUPLICATE = "duplicate"
     WINDOW = "window"
-    BOND = "bond"
     REGISTRATION = "registration"
 
 
@@ -452,16 +451,13 @@ def _credit_trade_asset(state: State, address: str, asset: str, amount: int) -> 
 
 ALLOWED: dict[TxType, frozenset[str]] = {
     TxType.TRANSFER: frozenset({"to", "amount", "asset", "public_key"}),
-    TxType.REGISTER: frozenset({"public_key", "engine", "bond", "variant"}),
-    TxType.REGISTER_WITNESS: frozenset({"public_key", "bond"}),
-    TxType.UNREGISTER_WITNESS: frozenset({"public_key"}),
-    TxType.UPDATE_REGISTRATION: frozenset({"engine", "extend_epochs", "bond", "public_key"}),
-    TxType.UNREGISTER: frozenset({"public_key"}),
-    TxType.WITHDRAW_BOND: frozenset({"public_key"}),
+    TxType.REGISTER: frozenset({"public_key", "engine", "variant"}),
+    TxType.REGISTER_WITNESS: frozenset({"public_key"}),
+    TxType.UPDATE_REGISTRATION: frozenset({"engine", "public_key"}),
     TxType.AVAILABILITY: frozenset({"epoch", "max_games", "commitment", "public_key"}),
     TxType.REVEAL: frozenset({"epoch", "nonce", "public_key"}),
     TxType.TIMEOUT_CLAIM: frozenset(
-        {"match_id", "certificate", "last_move", "clock_evidence", "bond", "public_key"}
+        {"match_id", "certificate", "last_move", "clock_evidence", "public_key"}
     ),
     TxType.TIMEOUT_DISPUTE: frozenset(
         {"claim_id", "move", "move_signature", "clock_evidence", "public_key"}
@@ -548,7 +544,6 @@ def _validate_transfer(params: NetworkParams, state: State, tx: Transaction, hei
 
 def _validate_register(params: NetworkParams, state: State, tx: Transaction, height: int) -> None:
     _check_unknown_keys(tx.payload, ALLOWED[TxType.REGISTER])
-    bond = _field_int(tx.payload, "bond")
     _field_text(tx.payload, "engine")
     variant = tx.payload.get("variant", "standard")
     if not isinstance(variant, str) or not variant:
@@ -557,23 +552,9 @@ def _validate_register(params: NetworkParams, state: State, tx: Transaction, hei
         state.variant(variant)
     except ConfigError as exc:
         _fail(TxFailure.TYPE, str(exc))
-    if bond < params.min_bond:
-        _fail(TxFailure.BOND, f"register needs a bond of at least {params.min_bond}, got {bond}")
     account = state.account(tx.sender)
-    current = epoch_of(height, params)
-    if (
-        account.registered_until_epoch is not None
-        and account.registered_until_epoch >= current
-        and account.variant != variant
-    ):
-        _fail(
-            TxFailure.REGISTRATION,
-            f"{tx.sender} is registered for {account.variant!r}; unregister before "
-            f"switching to {variant!r}",
-        )
     if height < account.banned_until:
         _fail(TxFailure.REGISTRATION, f"{tx.sender} is banned until height {account.banned_until}")
-    _require_balance(state, tx.sender, bond + tx.fee, "the registration bond")
 
 
 def _field_ticket(payload: Mapping[str, object]) -> str:
@@ -813,143 +794,37 @@ def _validate_register_token(
     _require_balance(state, tx.sender, tx.fee, "the token registration fee")
 
 
-def _carried_witness_bond(state: State, address: str) -> int:
-    """The bond a re-registration keeps instead of locking a second one.
-
-    A witness seat is one record per address, so ``register_witness`` from an
-    address that already holds one *renews* it rather than adding a seat. The
-    bond that backs the seat was locked when the seat was created: carrying it is
-    what makes a renewal cost the fee and nothing else. Nothing in the chain
-    clears a record except a slash, so the carry is never a bond the account has
-    to lock twice -- charging it again would stake one seat twice.
-    """
-    record = state.witnesses.get(address)
-    return record.bond if record is not None else 0
-
-
 def _validate_register_witness(
     params: NetworkParams, state: State, tx: Transaction, height: int
 ) -> None:
-    """Validate a clock-witness registration, or the renewal of an existing seat.
+    """Validate a standing clock-witness registration.
 
-    A seat lasts ``registration_epochs``, which is a lease and not a seat for
-    life: a witness that lapses stops counting toward ``clock_witness_quorum``,
-    and below quorum a flag can never settle, so the relay stops pairing. Until
-    this rule existed a lapsed seat could not be renewed at all -- the address
-    could not register again, and a witness that holds no miner lease has no
-    ``unregister`` either -- which made every chain unrecoverable
-    ``registration_epochs`` after bootstrap.
-
-    Renewal is allowed while the seat is still live, not only after it lapses:
-    that is what lets a fleet extend a window before it closes, instead of
-    leaving the epochs between the lapse and the renewal without a witness.
-    Extending is the only change -- a renewal may raise the bond but never lower
-    it, so an active seat's weight cannot be walked down while it is counting.
+    A witness seat has no bond and no expiry: it counts toward
+    ``clock_witness_quorum`` for as long as the record exists, and running this
+    again for the same key simply refreshes the record for the fee
+    (docs/design/NO_BOND.md §3). Nothing locks or releases capital, so the only
+    checks are the ban and the fee.
     """
     _check_unknown_keys(tx.payload, ALLOWED[TxType.REGISTER_WITNESS])
-    bond = _field_int(tx.payload, "bond")
-    if bond < params.clock_witness_bond:
-        _fail(
-            TxFailure.BOND,
-            f"a clock witness needs a bond of at least {params.clock_witness_bond}, got {bond}",
-        )
     account = state.account(tx.sender)
     if height < account.banned_until:
         _fail(
             TxFailure.REGISTRATION,
             f"{tx.sender} is banned until height {account.banned_until}",
         )
-    carried = _carried_witness_bond(state, tx.sender)
-    if bond < carried:
-        _fail(
-            TxFailure.BOND,
-            f"{tx.sender} already holds a {carried}-unit witness bond; a renewal cannot "
-            f"lower it to {bond}",
-        )
-    # ``bond - carried`` is what the renewal actually locks, and nothing when the
-    # seat is being renewed at its current stake.
-    _require_balance(state, tx.sender, bond - carried + tx.fee, "the witness bond")
-
-
-def _validate_unregister_witness(
-    params: NetworkParams, state: State, tx: Transaction, height: int
-) -> None:
-    """Validate a clock witness releasing the bond behind its seat.
-
-    A witness seat locks a bond and nothing hands it back: ``unregister`` is the
-    miner's exit and needs ``registered_until_epoch``, which a witness-only
-    account never has. Without this type a witness that stopped witnessing left
-    its bond in ``account.bonded`` with no transaction able to move it back to
-    spendable -- the same one-way door ``register_witness`` used to be at the
-    other end of the seat's life.
-
-    Releasing is two steps, exactly as it is for a miner: this starts
-    ``unbond_delay`` and ``withdraw_bond`` moves the money once it has elapsed.
-    The delay is the window evidence still lands in: the record survives until
-    the withdrawal, so a witness that equivocated and then unregistered is still
-    slashable.
-
-    A miner is refused here because its bond and its lease are one pot in this
-    state model: ``unregister`` is the transaction that ends that pot, and
-    letting two rules start an unbonding for one account would leave the
-    withdrawal unable to say which one it was paying out.
-    """
-    _check_unknown_keys(tx.payload, ALLOWED[TxType.UNREGISTER_WITNESS])
-    account = state.account(tx.sender)
-    if account.registered_until_epoch is not None:
-        _fail(
-            TxFailure.REGISTRATION,
-            f"{tx.sender} also holds a miner registration; unregister that lease, "
-            "which releases the whole bond",
-        )
-    if account.unbonding_height is not None:
-        _fail(TxFailure.REGISTRATION, f"{tx.sender} is already unbonding")
-    if tx.sender not in state.witnesses and account.bonded == 0:
-        _fail(
-            TxFailure.REGISTRATION,
-            f"{tx.sender} holds no clock-witness seat and no witness bond",
-        )
 
 
 def _validate_update_registration(
     params: NetworkParams, state: State, tx: Transaction, height: int
 ) -> None:
+    """Validate a change to a miner's declared engine fingerprint."""
     _check_unknown_keys(tx.payload, ALLOWED[TxType.UPDATE_REGISTRATION])
     account = state.account(tx.sender)
-    if account.registered_until_epoch is None:
+    if account.public_key is None:
         _fail(TxFailure.REGISTRATION, f"{tx.sender} is not registered")
-    extend = _field_int(tx.payload, "extend_epochs") if "extend_epochs" in tx.payload else 0
-    top_up = _field_int(tx.payload, "bond") if "bond" in tx.payload else 0
-    if extend == 0 and top_up == 0 and "engine" not in tx.payload:
+    if "engine" not in tx.payload:
         _fail(TxFailure.TYPE, "update_registration changes nothing")
-    if "engine" in tx.payload:
-        _field_text(tx.payload, "engine")
-    _require_balance(state, tx.sender, top_up + tx.fee, "the bond top-up")
-
-
-def _validate_unregister(params: NetworkParams, state: State, tx: Transaction, height: int) -> None:
-    _check_unknown_keys(tx.payload, ALLOWED[TxType.UNREGISTER])
-    account = state.account(tx.sender)
-    if account.registered_until_epoch is None:
-        _fail(TxFailure.REGISTRATION, f"{tx.sender} is not registered")
-    if account.unbonding_height is not None:
-        _fail(TxFailure.REGISTRATION, f"{tx.sender} is already unbonding")
-
-
-def _validate_withdraw_bond(
-    params: NetworkParams, state: State, tx: Transaction, height: int
-) -> None:
-    _check_unknown_keys(tx.payload, ALLOWED[TxType.WITHDRAW_BOND])
-    account = state.account(tx.sender)
-    if account.unbonding_height is None:
-        _fail(TxFailure.REGISTRATION, f"{tx.sender} has not started unbonding")
-    if height < account.unbonding_height:
-        _fail(
-            TxFailure.WINDOW,
-            f"bond is locked until height {account.unbonding_height}, this block is {height}",
-        )
-    if account.bonded == 0:
-        _fail(TxFailure.BOND, f"{tx.sender} has no bond to withdraw")
+    _field_text(tx.payload, "engine")
 
 
 def _validate_availability(
@@ -973,10 +848,8 @@ def _validate_availability(
             f"max_games {max_games} exceeds the {params.rounds_per_epoch}-game epoch quota",
         )
     account = state.account(tx.sender)
-    if account.registered_until_epoch is None or account.registered_until_epoch < epoch:
-        _fail(TxFailure.REGISTRATION, f"{tx.sender} is not registered through epoch {epoch}")
-    if account.bonded < params.min_bond:
-        _fail(TxFailure.BOND, f"{tx.sender} does not hold the minimum bond")
+    if account.public_key is None:
+        _fail(TxFailure.REGISTRATION, f"{tx.sender} is not registered")
     existing = state.availability.get(epoch, {}).get(tx.sender)
     if existing is not None and existing.commitment != commitment_hex:
         _fail(TxFailure.DUPLICATE, f"{tx.sender} already committed different availability")
@@ -1271,10 +1144,7 @@ VALIDATORS = {
     TxType.TRANSFER: _validate_transfer,
     TxType.REGISTER: _validate_register,
     TxType.REGISTER_WITNESS: _validate_register_witness,
-    TxType.UNREGISTER_WITNESS: _validate_unregister_witness,
     TxType.UPDATE_REGISTRATION: _validate_update_registration,
-    TxType.UNREGISTER: _validate_unregister,
-    TxType.WITHDRAW_BOND: _validate_withdraw_bond,
     TxType.AVAILABILITY: _validate_availability,
     TxType.REVEAL: _validate_reveal,
     TxType.CREATE_POOL: _validate_create_pool,
@@ -1310,16 +1180,10 @@ def _apply_transfer(state: State, tx: Transaction, height: int) -> None:
 
 
 def _apply_register(state: State, tx: Transaction, height: int) -> None:
-    bond = _field_int(tx.payload, "bond")
     account = state.ensure(tx.sender)
-    account.balance -= bond
-    account.bonded += bond
     account.engine = _field_text(tx.payload, "engine")
     if "variant" in tx.payload:
         account.variant = _field_text(tx.payload, "variant") or "standard"
-    account.registered_until_epoch = (
-        epoch_of(height, state.params) + state.params.registration_epochs
-    )
 
 
 def _apply_register_token(state: State, tx: Transaction, height: int) -> None:
@@ -1342,73 +1206,16 @@ def _apply_register_token(state: State, tx: Transaction, height: int) -> None:
 def _apply_register_witness(state: State, tx: Transaction, height: int) -> None:
     from sccp.chain.state import WitnessRecord
 
-    bond = _field_int(tx.payload, "bond")
-    # The seat's existing bond is already in ``account.bonded``, so a renewal
-    # charges only the difference. Charging ``bond`` outright would stake the
-    # fleet twice for one seat, which is the bug this rule replaces: the old
-    # validator refused the second registration instead of carrying the bond,
-    # which left a lapsed witness with no way back on chain at all.
-    carried = _carried_witness_bond(state, tx.sender)
     account = state.ensure(tx.sender)
-    account.balance -= bond - carried
-    account.bonded += bond - carried
     state.witnesses[tx.sender] = WitnessRecord(
         public_key=account.public_key or "",
-        bond=bond,
         registered_at_height=height,
-        until_epoch=epoch_of(height, state.params) + state.params.registration_epochs,
     )
-
-
-def _apply_unregister_witness(state: State, tx: Transaction, height: int) -> None:
-    from sccp.chain.state import WitnessRecord
-
-    account = state.ensure(tx.sender)
-    record = state.witnesses.get(tx.sender)
-    if record is not None:
-        # The seat keeps signing for the rest of the current epoch and drops out
-        # of ``active_witnesses`` at the boundary, which is what ``unregister``
-        # does to a miner's lease: no flag is settled against a quorum that
-        # changed mid-epoch. The record itself stays until ``withdraw_bond``
-        # takes the bond, so evidence against the seat can still land.
-        state.witnesses[tx.sender] = WitnessRecord(
-            public_key=record.public_key,
-            bond=record.bond,
-            registered_at_height=record.registered_at_height,
-            until_epoch=min(record.until_epoch, epoch_of(height, state.params)),
-        )
-    account.unbonding_height = height + state.params.unbond_delay
 
 
 def _apply_update_registration(state: State, tx: Transaction, height: int) -> None:
     account = state.ensure(tx.sender)
-    if "extend_epochs" in tx.payload:
-        account.registered_until_epoch = (account.registered_until_epoch or 0) + _field_int(
-            tx.payload, "extend_epochs"
-        )
-    if "bond" in tx.payload:
-        top_up = _field_int(tx.payload, "bond")
-        account.balance -= top_up
-        account.bonded += top_up
-    if "engine" in tx.payload:
-        account.engine = _field_text(tx.payload, "engine")
-
-
-def _apply_unregister(state: State, tx: Transaction, height: int) -> None:
-    account = state.ensure(tx.sender)
-    current = epoch_of(height, state.params)
-    if account.registered_until_epoch is not None:
-        account.registered_until_epoch = min(account.registered_until_epoch, current)
-    account.unbonding_height = height + state.params.unbond_delay
-
-
-def _apply_withdraw_bond(state: State, tx: Transaction, height: int) -> None:
-    account = state.ensure(tx.sender)
-    account.balance += account.bonded
-    account.bonded = 0
-    account.unbonding_height = None
-    account.registered_until_epoch = None
-    state.witnesses.pop(tx.sender, None)
+    account.engine = _field_text(tx.payload, "engine")
 
 
 def _apply_availability(state: State, tx: Transaction, height: int) -> None:
@@ -1433,7 +1240,6 @@ def _apply_timeout_claim(state: State, tx: Transaction, height: int) -> None:
     from sccp.chain import timeout
 
     record = timeout.validate_claim(state, tx, height)
-    state.ensure(tx.sender).balance -= record.bond
     state.timeout_claims[record.claim_id] = record
 
 
@@ -1717,10 +1523,7 @@ APPLIERS = {
     TxType.TRANSFER: _apply_transfer,
     TxType.REGISTER: _apply_register,
     TxType.REGISTER_WITNESS: _apply_register_witness,
-    TxType.UNREGISTER_WITNESS: _apply_unregister_witness,
     TxType.UPDATE_REGISTRATION: _apply_update_registration,
-    TxType.UNREGISTER: _apply_unregister,
-    TxType.WITHDRAW_BOND: _apply_withdraw_bond,
     TxType.AVAILABILITY: _apply_availability,
     TxType.REVEAL: _apply_reveal,
     TxType.TIMEOUT_CLAIM: _apply_timeout_claim,
