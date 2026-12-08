@@ -21,7 +21,7 @@ Two problems block a cold re-start, and neither needs new money:
 
 ## What changed to fix this
 
-Three consensus controls (a coordinated upgrade, `rules_hash` bumped) plus one
+Four consensus controls (a coordinated upgrade, `rules_hash` bumped) plus one
 operational playbook. All are premine-free: none mints a coin.
 
 | Control | Parameter | What it does |
@@ -29,6 +29,7 @@ operational playbook. All are premine-free: none mints a coin.
 | **A. Proof-aware retarget** | `proof_starvation_retarget` | Lowers `wins_required` toward `k_min` when a whole retarget window settled fewer proofs than one block owes, even at the target cadence. A two-seat roster can then fall to a single-proof block instead of stalling forever. |
 | **B. Softer onboarding windows** | `availability_grace_epochs` (+ reveal rule) | An `availability` commit may target an epoch up to `lead + grace` ahead, and a `reveal` is valid in *any* epoch before its target (not only `E-1`), so a slow or irregular clock cannot void a commitment. |
 | **C2. Onboarding reserve** | `onboarding_rebate_bps`, `onboarding_rebate_height` | A slice of every block's fees is routed to a protocol-owned reserve account. That account pays a zero-balance account's first onboarding fees -- recycled fees, never minted. A funded account always pays its own fee, so the reserve cannot be drained by someone who could just pay. |
+| **C3. Fee burn** | `fee_burn_bps`, `fee_burn_height` | A slice of every block's fees is destroyed rather than paid to the miner -- credited to no account, so it leaves circulating supply and is recorded in `burned`. It runs alongside the reserve (10% reserve + 10% burn leaves the miner 80% plus the subsidy); never minted. |
 | **D. Bounded-clock keeper** | (operations) | A funded account submits one dust transaction per block so a heartbeat block always has a transaction to carry. No consensus change. |
 
 See docs/design/BOOTSTRAP.md for the design rationale and

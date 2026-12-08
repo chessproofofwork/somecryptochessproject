@@ -22,7 +22,7 @@ from sccp.chain.dex import pool_id as derive_pool_id
 from sccp.chain.genesis import faucet_keypair
 from sccp.chain.mempool import Mempool
 from sccp.chain.state import Pool, ProofRecord, TokenRecord, WitnessRecord
-from sccp.chain.tx import txid
+from sccp.chain.tx import onboarding_reserve_address, txid
 from sccp.config import (
     CHESS960_ASSET_ID,
     DEVNET,
@@ -74,6 +74,7 @@ def test_status_describes_the_chain() -> None:
     assert payload["minted"] >= 0
     assert payload["minted_subsidy"] == service.chain.genesis_state.minted
     assert payload["burned"] == 0
+    assert payload["onboarding_reserve_balance"] == 0
     assert isinstance(payload["minted_assets"], dict)
     # The relay's pairing gate reads this: a fresh devnet has no witnesses yet.
     assert payload["witnesses"] == 0
@@ -86,6 +87,16 @@ def test_status_reports_the_native_burn_counter() -> None:
     with _client(service) as client:
         payload = client.get("/v1/status").json()
     assert payload["burned"] == 123
+    service.close()
+
+
+def test_status_reports_the_onboarding_reserve_balance() -> None:
+    service = _node()
+    reserve = service.chain.state.ensure(onboarding_reserve_address(service.params))
+    reserve.balance = 777
+    with _client(service) as client:
+        payload = client.get("/v1/status").json()
+    assert payload["onboarding_reserve_balance"] == 777
     service.close()
 
 

@@ -1,6 +1,6 @@
 # The big picture: a wallet, a bridge and a DEX
 
-> **Status (tree at 0.69.0).** Implemented except for the optional `wETH`
+> **Status (tree at 0.70.0).** Implemented except for the optional `wETH`
 > federation and the items marked **not built**. The browser wallet (section 4),
 > variant assets (section 5), the native DEX (section 6) and the trustless
 > ETH<->SCCP HTLC bridge (section 7) are in the tree; the bridge contract is
@@ -369,7 +369,9 @@ stall slash and the clock-witness bond slash. It is persisted in snapshots and
 reported as `burned` by `/v1/status`, but it is deliberately not a `state_root`
 leaf: the reduced account balances already commit the burn, so adding the counter
 must not move the consensus root. A snapshot written before the field restores it
-as zero; a fresh replay from genesis counts every historical slash.
+as zero; a fresh replay from genesis counts every historical slash. The 0.70.0
+fee burn reuses this same counter, so `burned` also reflects the `fee_burn_bps`
+slice of each block's fees.
 
 ### 5.3 Transaction payloads
 
@@ -917,7 +919,7 @@ mainnet rather than testnet. Page-reload recovery is manual, not Playwright.
 ## 8. Release train
 
 The train below is history through 0.30.0, plus the milestones still open.
-`CHANGELOG.md` carries the itemised history from 0.31.0 to 0.69.0, where the
+`CHANGELOG.md` carries the itemised history from 0.31.0 to 0.70.0, where the
 patch cadence outgrew this table; the rows here remain the plan's original
 checkpoints.
 

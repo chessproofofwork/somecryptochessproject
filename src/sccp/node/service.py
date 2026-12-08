@@ -56,7 +56,7 @@ from sccp.chain.state import (
     TokenRecord,
 )
 from sccp.chain.storage import Storage, restore_chain
-from sccp.chain.tx import CLOSES_HTLC, txid
+from sccp.chain.tx import CLOSES_HTLC, onboarding_reserve_address, txid
 from sccp.chess.openings import OpeningBook
 from sccp.config import NetworkParams, get_network
 from sccp.crypto.address import validate_address
@@ -516,6 +516,9 @@ class NodeService:
             minted=self.chain.state.minted,
             minted_subsidy=self._minted_subsidy(),
             burned=self.chain.state.burned,
+            onboarding_reserve_balance=self.chain.state.account(
+                onboarding_reserve_address(self.params)
+            ).balance,
             minted_assets=dict(sorted(self.chain.state.minted_assets.items())),
             witnesses=len(self.chain.state.active_witnesses(self.chain.state.current_epoch())),
             finalized_height=self.chain.state.finalized_height,

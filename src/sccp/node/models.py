@@ -58,12 +58,21 @@ class NodeStatus(ProtocolModel):
     adopted chain has paid to miners.
     """
     burned: int = Field(default=0, ge=0)
-    """Native ZQWX destroyed by timeout and witness slashes.
+    """Native ZQWX destroyed by fee burns, timeout forfeitures and equivocation slashing.
 
     The field is informational accounting: the burn is already committed by the
     reduced balances in ``state_root``. A state restored from a snapshot written
     before the counter existed reports zero until the burns that follow are
     applied.
+    """
+    onboarding_reserve_balance: int = Field(default=0, ge=0)
+    """Native ZQWX held by the protocol-owned onboarding reserve account.
+
+    A slice of each block's fees (``onboarding_rebate_bps``) accumulates here to
+    pay the fees of new miners' first transactions. It is an ordinary account
+    leaf, so its balance is already committed by ``state_root``; the field is
+    reported for observability only. A network that routes no fees to the
+    reserve, and a node that predates the field, both report zero.
     """
     minted_assets: dict[str, int] = Field(default_factory=dict)
     witnesses: int = Field(default=0, ge=0)
