@@ -510,6 +510,37 @@ class NetworkParams(BaseModel):
     halving_interval: int | None = Field(default=None, ge=1)
     max_supply: int | None = Field(default=None, ge=1)
     coinbase_maturity: int = Field(ge=0)
+    bootstrap_covers_maturity: bool = True
+    """Stretch the proofless bootstrap window past the first spendable coinbase.
+
+    A bootstrap block needs no proof, but every transaction -- including the
+    ``register``/``availability``/``reveal`` a roster is built from -- needs a
+    fee, and the only balance a premine-free chain can pay one with is a
+    coinbase older than :attr:`coinbase_maturity`. The epoch schedule alone ends
+    the window at the last block of the first realizable matchable epoch, which
+    on mainnet is height 79: 21 blocks before the coin credited at height 1 can
+    be spent (height 101). A chain with no premine then owes ``wins_required``
+    proofs at a height where no account can pay for the transactions that would
+    produce one, so it stops dead and the onboarding reserve never fills either,
+    because the reserve only receives a slice of fees already paid
+    (docs/audits/GOAL_ALIGNMENT_12_8_26.md, GA-12-01).
+
+    When this is set, :func:`sccp.chain.block.bootstrap_end_height` is at least
+    ``coinbase_maturity + 1``, so the first spendable coinbase always lands
+    inside the exemption and the chain's own miners can carry it from genesis to
+    a funded ledger. It is a field rather than a bare ``max()`` in that function
+    because it changes which blocks are valid: it has to ride in ``rules_hash``
+    so a node on the old rule set refuses to sync instead of forking at the
+    window's edge (audit D-14).
+
+    ``False`` restores the epoch-schedule-only window, and is only correct on a
+    network whose genesis funds an account: testnet and devnet both allocate the
+    public faucet at height 0, so a fee is payable there from the first block and
+    their deploy stacks hand over at the first matchable epoch. Mainnet is the
+    network that funds nobody, so it is the one that needs the floor; the direct
+    test is ``tests/unit/test_coldstart.py``, which also asserts that no network
+    with an empty genesis allocation may set this aside.
+    """
     ban_blocks: int = Field(ge=0)
     """How long a seat sits out the roster after an equivocation.
 
@@ -825,6 +856,13 @@ TESTNET: Final = NetworkParams(
     proof_starvation_retarget=True,
     subsidy=coins_to_units(50),
     coinbase_maturity=40,
+    # Testnet keeps the epoch-schedule-only bootstrap window: its genesis funds the
+    # public faucet, so a fee is payable from height 0 and the maturity floor has
+    # nothing to fix. Keeping the window at the last block of the first matchable
+    # epoch is also what ``deploy/bootstrap_testnet_stack.py`` hands over to the
+    # relay at (see ``BOOTSTRAP_EPOCH`` there). Mainnet, which funds nobody, sets
+    # the floor and runs a 101-block window instead of 79.
+    bootstrap_covers_maturity=False,
     ban_blocks=100,
     min_fee=1_000,
     onboarding_rebate_bps=1_000,
@@ -857,7 +895,7 @@ TESTNET: Final = NetworkParams(
     max_block_bytes=1_048_576,
     max_pgn_bytes=262_144,
     max_tx_bytes=131_072,
-    genesis_hash="480d15f3cff020913e6477880edbc7f6da2590b6506eab52e4679869f09db683",
+    genesis_hash="c32caa5a1d787aa5b8cbe5f9e90950b995722dd662d247edcc069eab946d7fb6",
 )
 
 MAINNET: Final = NetworkParams(
@@ -900,7 +938,7 @@ MAINNET: Final = NetworkParams(
     max_block_bytes=1_048_576,
     max_pgn_bytes=262_144,
     max_tx_bytes=131_072,
-    genesis_hash="24f654de13471442d82b316dea34dce84f450f5eca8393e04b985d82d9dfb92c",
+    genesis_hash="4dbbfd2fc899e43b5f9ff0e986dcdeb168bce990800e3edab7ffeb7333935faa",
 )
 
 DEVNET: Final = NetworkParams.model_validate(
@@ -931,6 +969,14 @@ DEVNET: Final = NetworkParams.model_validate(
         "mempool_ttl_blocks": 64,
         "snapshot_interval": 100,
         "coinbase_maturity": 20,
+        # Devnet keeps the epoch-schedule-only bootstrap window. Its scripted
+        # stack (deploy/bootstrap_devnet_stack.py) ends the window exactly at the
+        # first matchable epoch, which is what its relay config assumes, and the
+        # genesis faucet funds every fee the bootstrap needs -- the maturity floor
+        # in ``bootstrap_covers_maturity`` exists for a chain with no premine and
+        # is inert here. Flipping it would move BOOTSTRAP_HEIGHT and every pinned
+        # devnet fixture for no gain.
+        "bootstrap_covers_maturity": False,
         "ban_blocks": 50,
         "timeout_dispute_window": 2,
         # Devnet inherits testnet's parameters wholesale, so the drand switch has
@@ -940,7 +986,7 @@ DEVNET: Final = NetworkParams.model_validate(
         "drand_period_seconds": None,
         "drand_genesis_time": None,
         "genesis_timestamp": 1_700_000_000,
-        "genesis_hash": "86ee90b1c13ef2141c333055622865de5ec41a4b634e08e2650c0eb55d8519c4",
+        "genesis_hash": "abef67ac1ce80a4532b0c3e2cd2fc3b97ab59c8b5935b0d03be33a85a142b9c6",
     }
 )
 """In-process network for tests and CI: mock engines, zero seal difficulty."""

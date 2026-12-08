@@ -1567,8 +1567,18 @@ retarget window stays in its neutral band.
 ### 12.2 Proof rules
 
 A block at `height` must carry exactly `required_proofs(height, k)` proofs, which
-is `0` up to and including the end of the first realizable matchable epoch (the
-bootstrap exemption, a pure function of the parameters) and `k` afterwards. Each
+is `0` up to and including the end of the bootstrap window (the bootstrap
+exemption, a pure function of the parameters) and `k` afterwards. The window is
+the last block of the first realizable matchable epoch, and on a network whose
+genesis allocates nothing it is stretched to `coinbase_maturity + 1`
+(`bootstrap_covers_maturity`). The reason is a one-transaction dependency: a
+roster is built from `register`, `availability` and `reveal` transactions, every
+transaction pays a fee, and the only balance a premine-free chain can pay one
+with is a coinbase older than `coinbase_maturity`. The first coinbase is
+credited at height 1 and spendable at `1 + coinbase_maturity`, so mainnet's
+window ends at height 101 rather than at the epoch bound of 79; a window that
+stopped at 79 would owe three proofs at a height where no account on the chain
+could buy the transactions that produce one. Each
 proof must: name this network and this header's `miner` as winner; reference an
 epoch that ended before this block's epoch and that has a matchable roster, with
 the winner on that roster; use a `game_hash` and `proof_id` not already on the

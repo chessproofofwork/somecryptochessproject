@@ -163,13 +163,19 @@ def test_block_subsidy_halves_and_respects_the_supply_cap() -> None:
 
 
 def test_bootstrap_window_matches_the_epoch_schedule() -> None:
+    # The epoch-schedule bound, unchanged: the first realizable matchable epoch
+    # ends at height 3 on devnet, which is the one network that sets the maturity
+    # floor aside (its genesis funds the faucet, so a fee is always payable).
     assert bootstrap_end_height(DEVNET) == 3
-    assert bootstrap_end_height(MAINNET) == 79
     for height in range(bootstrap_end_height(DEVNET) + 1):
         assert required_proofs(DEVNET, height, 1) == 0
     assert required_proofs(DEVNET, bootstrap_end_height(DEVNET) + 1, 1) == 1
-    assert required_proofs(MAINNET, 100, 3) == 3
-    assert required_proofs(MAINNET, 80, 3) == 3
+    # The public networks take the larger of that bound and coinbase maturity, so
+    # a chain with no premine still cannot owe a proof before it can pay a fee
+    # (GA-12-01; the cold start itself is tests/unit/test_coldstart.py).
+    assert required_proofs(MAINNET, 101, 3) == 0
+    assert required_proofs(MAINNET, 102, 3) == 3
+    assert bootstrap_end_height(MAINNET) == MAINNET.coinbase_maturity + 1 == 101
 
 
 def test_connect_accepts_a_valid_bootstrap_block(devnet_chain: Any, protocol_accounts: Any) -> None:

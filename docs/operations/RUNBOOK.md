@@ -323,7 +323,9 @@ The flag that matters for a pre-built chain is:
 ```
 
 Bootstrap blocks may be empty up to `bootstrap_end_height` (height 19 on
-testnet). A node started on a fresh `--data-dir` can use the default
+testnet, 101 on mainnet -- mainnet's window reaches its first spendable coinbase,
+because a chain with no premine cannot pay a fee before `coinbase_maturity`).
+A node started on a fresh `--data-dir` can use the default
 `--mine-bootstrap` to extend that window. A deployment that feeds the node a
 pre-built bootstrap chain (this stack) must pass `--no-mine-bootstrap`; otherwise
 the background miner can race the bootstrap and build a competing block at the
