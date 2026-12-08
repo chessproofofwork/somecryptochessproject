@@ -551,6 +551,13 @@ Timed sessions work like this:
   key still runs the clock and returns receipts with no signatures and a `null`
   checkpoint: it observes without attesting, and a claim built from its bundle
   will fail the quorum check.
+- A witness **counts for an epoch only if it predates it**: its registration must
+  be in the ledger before the epoch's first block
+  (`registered_at_height < epoch_start_height(epoch)`), and the roster members
+  qualify by construction because the roster is that epoch's opening snapshot.
+  Standing means no expiry, not retroactive effect, so a key bought inside the
+  epoch it signs for is worth nothing there (audit H-06). Evidence is verified
+  against this set, not against every key the chain trusts.
 - A live clocked session is never abandoned by `timeout_seconds`: that reaper
   only applies to pending joins, because abandoning a clocked game would let the
   losing seat escape the flag.
@@ -998,7 +1005,7 @@ the one scheme, not a second way to spend.
 | `transfer` | `to`, `amount`, `public_key`\* | moves `amount` from `from` to `to`; `to != from`, `amount >= 1` |
 | `register` | `public_key`, `engine`, `variant`? | stores key/engine and the chosen variant (`standard` when omitted). Registration is a **standing, bond-free identity** (docs/design/NO_BOND.md §3): it locks no capital and never expires, so there is nothing to renew; a banned key is refused |
 | `register_token` | `ticket`, `display_name`, `symbol`, `ruleset`, `start_fen`?, `openings`?, `subsidy`, `initial_supply`?, `decimals`?, `halving_interval`?, `max_supply`?, `min_plies`?, `opening_book`?, `time_control_initial_ms`?, `time_control_increment_ms`?, `time_control_delay_ms`?, `time_control_first_moves`?, `time_control_periods`?, `public_key`* | adds an immutable variant token; `ticket` must be 16 lowercase hex characters (or a four-digit short form) and unused, and is the token's unique registration serial, deriving the internal `variant = "token-<ticket>"`; `display_name` is the user-chosen name and `symbol` is the printable ticker, both are display metadata and need not be unique; `ruleset` must name a shipped ruleset, `subsidy >= 1`, and the derived `H("sccp/v1/asset", {kind: "registered-token", ticket, decimals, ruleset})` must be unused; an optional `start_fen` pins a legal canonical start position for every game and overrides a beacon-selected ruleset start such as Chess960; `openings` are canonicalised to SAN for that ruleset from `start_fen` (1–40 plies per line); an omitted `opening_book` is `token-<ticket>` when the token declares openings, `none` when it pins a start without lines, and otherwise the network's `book_version`; credits `initial_supply` base units to the sender and counts them as minted; `max_supply` is whole coins and is set together with `halving_interval`; clock values are whole seconds expressed in milliseconds and use an increment or a delay, not both, with `time_control_periods` giving FIDE-style later periods. Legacy name-based payloads (`variant` with `symbol` and `display_name`) remain accepted for pre-ticket chains. |
-| `register_witness` | `public_key` | registers a **standing, bond-free** clock witness; it locks no capital and never expires. Because clock duty is folded into the miner set (8.5) any roster miner may witness without a separate record; a banned key is refused |
+| `register_witness` | `public_key` | registers a **standing, bond-free** clock witness; it locks no capital and never expires, and it counts for an epoch only from the one that opens after its registration block (8.4). Because clock duty is folded into the miner set (8.5) any roster miner may witness without a separate record; a banned key is refused |
 | `update_registration` | `engine`, `public_key`\* | changes the declared engine fingerprint |
 | `availability` | `epoch`, `max_games`, `commitment`, `public_key`\* | commits for `epoch = current + availability_lead`; `1 <= max_games <= rounds_per_epoch`; the committer must be a registered identity (no bond, docs/design/NO_BOND.md) and may not change a commitment |
 | `reveal` | `epoch`, `nonce`, `public_key`\* | only valid in epoch `epoch - 1`, must open that epoch's commitment, may not change |
@@ -1090,8 +1097,9 @@ The lifecycle (implemented in `src/sccp/chain/timeout.py`) is:
    receipt is for ply `last_move.ply + 1`, names the *other* seat, shows `0` ms
    for that seat and a positive clock for the claimant, matches the certificate's
    `time_control`, and carries at least `clock_witness_quorum` signatures from
-   seats that may witness the certificate's epoch (registered witnesses or the
-   epoch's roster miners, **minus the match's own two seats**, see 8.5). There is
+   seats that may witness the certificate's epoch (registered witnesses whose
+   registration predates the epoch and the epoch's roster miners, **minus the
+   match's own two seats**, see 8.4 and 8.5). There is
    **no bond** (docs/design/NO_BOND.md §6): the claim is gated by its fee and its
    witness quorum. The record gets `deadline_height = height +
    timeout_dispute_window`. Only one claim per match may be open, and the record is
@@ -1112,7 +1120,9 @@ The lifecycle (implemented in `src/sccp/chain/timeout.py`) is:
    out of the miner's coinbase so total issuance is unchanged. The slice is split
    in equal parts across the distinct witnesses named by the `time_forfeit` proofs
    the block carries, with the integer-division remainder to the lowest-address
-   witness so the credits sum to exactly the slice.
+   witness so the credits sum to exactly the slice. Only addresses that could
+   witness the proof's epoch are paid (the set in point 1), so the block a forged
+   claim settles cannot reimburse the seat it was bought for.
 
 `slash_evidence` covers clock-witness equivocation only: it carries
 `evidence = {witness, receipts}` with exactly two receipts of the same
@@ -1120,9 +1130,10 @@ The lifecycle (implemented in `src/sccp/chain/timeout.py`) is:
 witness. The witness may be a dedicated registration or a miner on a roster (clock
 witnessing is folded into the miner set, 8.5); there is **no bond** to require
 (docs/design/NO_BOND.md §5). The equivocator forfeits its unvested coinbase
-earnings (`Account.immature`, also added to `State.burned`), its finality weight
-(`miner_stats.wins`) resets to zero, and it is `banned_until = height +
-unbond_delay`.
+earnings -- the native ledger (`Account.immature`, added to `State.burned`) and
+every variant-token coinbase (`Account.immature_assets`, added to
+`State.burned_assets`) -- its finality weight (`miner_stats.wins`) resets to zero,
+and it is `banned_until = height + unbond_delay`.
 Equivocation about proofs (`proof_id` in the payload) is refused here: the only
 on-chain invalidation there is a rejected proof, which block validation already
 handles (section 9).

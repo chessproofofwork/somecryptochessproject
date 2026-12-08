@@ -109,6 +109,21 @@ class ProofContext:
     existing caller and test working unchanged.
     """
 
+    witnesses: Mapping[str, str] | None = None
+    """``address -> public key`` for the seats that may witness the proof's epoch.
+
+    Clock and move evidence is a statement by clock witnesses about a match, so
+    it is checked against this map, not against every key the verifier trusts.
+    ``public_keys`` is the wider set that certifies the players' certificate and
+    result signatures; using it for the evidence let any account with a
+    registered key -- an account with no clock-witness standing at all -- supply
+    a flag receipt (audit H-06). ``None`` means "the roster-derived
+    ``public_keys``", which is all a light client that knows only the epoch
+    roster can supply; the chain passes
+    :meth:`sccp.chain.state.State.active_witnesses`, which also applies the age
+    rule that a seat must predate the epoch it signs for.
+    """
+
 
 @dataclass(frozen=True, slots=True)
 class VerifiedProof:
@@ -408,6 +423,11 @@ def verify_win_proof(proof: WinProof, context: ProofContext) -> VerifiedProof:  
     # 8b. Clock and board evidence must cover exactly the replayed game.
     if proof.timeout_claim_id is not None and proof.termination != "time_forfeit":
         _fail(ProofFailure.RESULT, "timeout_claim_id is only valid for a time forfeit")
+    # Evidence is signed by clock witnesses, so it is checked against the
+    # witness set of the proof's epoch rather than the wider trusted-key map
+    # (audit H-06). A context that names no witness set -- a light client that
+    # only knows the roster -- keeps the historical fallback.
+    witness_keys = context.witnesses if context.witnesses is not None else context.public_keys
     if proof.termination == "time_forfeit":
         if proof.clock_evidence is None:
             _fail(ProofFailure.RESULT, "a time forfeit needs clock_evidence")
@@ -420,7 +440,7 @@ def verify_win_proof(proof: WinProof, context: ProofContext) -> VerifiedProof:  
                 san_moves=parsed.san_moves,
                 result=proof.result,
                 winner_seat=proof.winner_seat,
-                public_keys=context.public_keys,
+                public_keys=witness_keys,
                 quorum=params.clock_witness_quorum,
                 max_plies=params.max_plies,
                 lag_grace_ms=params.lag_grace_ms,
@@ -438,7 +458,7 @@ def verify_win_proof(proof: WinProof, context: ProofContext) -> VerifiedProof:  
                 verify_move_evidence(
                     proof.move_evidence,
                     certificate=cert,
-                    public_keys=context.public_keys,
+                    public_keys=witness_keys,
                     san_moves=parsed.san_moves,
                     quorum=params.clock_witness_quorum,
                 )

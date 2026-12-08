@@ -30,6 +30,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 
+from sccp.chain.slashing import forfeit_pending_rewards
 from sccp.chain.state import State, epoch_end_height, epoch_of
 from sccp.config import NetworkParams
 from sccp.crypto.pq import HybridKeypair, hybrid_sign_domain, hybrid_verify_domain
@@ -319,21 +320,19 @@ def apply_equivocation(state: State, tx: Transaction, height: int) -> None:
     """Punish an equivocating seat without a bond.
 
     There is no bond to burn (docs/design/NO_BOND.md §5), so the cost is what a
-    seat accrues by playing: its unvested coinbase earnings (``Account.immature``)
-    are forfeited, and its finality weight -- ``miner_stats.wins`` -- is reset to
-    zero. It is then banned for ``ban_blocks``. A seat only has weight worth
-    attacking after it has won many games, and this destroys exactly that.
+    seat accrues by playing: its unvested coinbase earnings -- native *and*
+    every variant-token coinbase (audit M-08) -- are forfeited, and its finality
+    weight -- ``miner_stats.wins`` -- is reset to zero. It is then banned for
+    ``ban_blocks``. A seat only has weight worth attacking after it has won many
+    games, and this destroys exactly that.
     """
     signer, _, _, _ = validate_equivocation(state, tx, height)
+    forfeit_pending_rewards(state, signer)
     account = state.ensure(signer)
-    forfeited = account.immature
-    account.immature = 0
-    account.coinbase_queue.clear()
     stats = state.miner_stats.get(signer)
     if stats is not None:
         stats.wins = 0
     account.banned_until = max(account.banned_until, height + state.params.ban_blocks)
-    state.burned += forfeited
     # A witness record left behind would keep the seat in the clock-witness set
     # after it has been shown to equivocate, so it leaves with the ban.
     state.witnesses.pop(signer, None)

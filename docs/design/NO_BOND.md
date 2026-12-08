@@ -104,6 +104,15 @@ The relay already counts *responsive* witnesses before pairing, so a dead
 registration is skipped by responsiveness, not by a lease. There is no
 `until_epoch` to renew, so the witness side of the paradox is gone too.
 
+Standing is about *expiry*, not about retroactive effect. One lever this document
+left free is **age**, and it turned out to be the one that matters: a seat
+registered *inside* the epoch it signs for is not a witness for that epoch
+(`registered_at_height < epoch_start_height(epoch)`, audit H-06). Otherwise the
+quorum is purchasable — `register_witness` costs one `min_fee` and needs no
+bond, no win and no history, so a claimant could buy the seats that certify its
+own win. The age rule needs no new parameter: the height is already on the seat
+and the epoch's first height is derivable from the params.
+
 ## 4. Finality by play: weight is settled wins
 
 `eligible_weights` currently returns `account.bonded` on a bonded network and `1`
@@ -147,7 +156,10 @@ free. The replacement needs something to take that costs nothing to hold:
   rewards until `coinbase_maturity` (`block.py:1001`). Equivocation forfeits the
   seat's immature balance (and, optionally, a fixed look-back of realised
   `balance` if a stronger deterrent is wanted). No deposit is required; the stake
-  is the seat's own unvested earnings, exactly as a miner accrues it.
+  is the seat's own unvested earnings, exactly as a miner accrues it. "Pending"
+  is *both* coinbase ledgers — the native subsidy and every variant-token
+  coinbase (`Account.immature_assets`), which vest identically — so the slash
+  empties both (`chain/slashing.py`, audit M-08).
 * **Reset finality weight.** Set the seat's `miner_stats.wins` to zero (or stamp a
   `weight_reset_height` the weight function subtracts) and `ban` it for
   `unbond_delay`, so the accumulated "proof-of-work by play" is destroyed. A seat

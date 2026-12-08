@@ -24,7 +24,7 @@ from sccp.chain.block import (
 )
 from sccp.chain.genesis import load_genesis
 from sccp.chain.mempool import Mempool
-from sccp.chain.state import ZERO_HASH, State
+from sccp.chain.state import ZERO_HASH, State, WitnessRecord
 from sccp.config import CHESS960_ASSET_ID, DEVNET, MAINNET, NetworkParams
 from sccp.errors import BlockValidationError
 from sccp.miner.block_builder import BlockBuilder
@@ -656,6 +656,10 @@ def test_witness_forfeit_payouts_split_the_subsidy_slice() -> None:
     ``time_forfeit`` proofs, and the integer-division remainder goes to the
     lowest-address witness so the credits sum to exactly the slice. With no
     time-forfeit proof, nobody is paid (docs/design/NO_BOND.md §6).
+
+    An address the claim names is paid only if it could have witnessed the
+    certificate's epoch (audit H-06), so a seat registered inside that epoch is
+    named in the receipt and paid nothing.
     """
     from types import SimpleNamespace
 
@@ -663,11 +667,20 @@ def test_witness_forfeit_payouts_split_the_subsidy_slice() -> None:
     assert params.witness_time_forfeit_share_bps == 1_000
     state = State(params=params, height=10, timestamps=[1_700_000_000])
     addresses = ["sccpt1-witness-a", "sccpt1-witness-b", "sccpt1-witness-c"]
+    for address in addresses[:2]:
+        state.witnesses[address] = WitnessRecord(public_key="ab" * 32, registered_at_height=0)
+    # The third seat is registered at height 10, which is inside the epoch the
+    # certificate names (devnet opens a new epoch every block).
+    assert state.current_epoch() == 10
+    state.witnesses[addresses[2]] = WitnessRecord(public_key="cd" * 32, registered_at_height=10)
     final = SimpleNamespace(witnesses=[SimpleNamespace(witness=address) for address in addresses])
     claim = SimpleNamespace(clock_evidence=SimpleNamespace(final=final))
     state.timeout_claims["claim"] = claim
     proof = SimpleNamespace(
-        termination="time_forfeit", timeout_claim_id="claim", clock_evidence=None
+        termination="time_forfeit",
+        timeout_claim_id="claim",
+        clock_evidence=None,
+        certificate=SimpleNamespace(epoch=10),
     )
     subsidy = params.subsidy
 
@@ -675,8 +688,8 @@ def test_witness_forfeit_payouts_split_the_subsidy_slice() -> None:
 
     slice_total = subsidy * params.witness_time_forfeit_share_bps // 10_000
     assert sum(payouts.values()) == slice_total
-    assert set(payouts) == set(addresses)
-    ordered = sorted(addresses)
+    assert set(payouts) == set(addresses[:2])
+    ordered = sorted(addresses[:2])
     each = slice_total // len(ordered)
     assert payouts[ordered[0]] == each + slice_total - each * len(ordered)
     for address in ordered[1:]:

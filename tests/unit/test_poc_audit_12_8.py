@@ -12,6 +12,9 @@ makes it a regression suite rather than a snapshot of the bug.
 * ``test_a_roster_player_is_not_a_witness_for_its_own_match`` -- **H-03**: the
   fold still makes both seats *epoch* witnesses; what changed is that evidence
   about a match is checked against the set minus those two.
+* ``test_a_witness_registered_inside_the_epoch_cannot_settle_it`` -- **H-06**: a
+  seat bought inside the epoch it signs for is not in that epoch's witness set,
+  so the puppet forgery from the 2026-12-08 audit cannot open a claim at all.
 * ``test_free_seats_do_not_outweigh_paid_honest_wins`` -- **H-05**: at the
   shipped ``finality_min_weight = 0`` a zero-win seat has weight 0, so 60 free
   seats neither finalise anything nor block the 3 honest seats from doing so.
@@ -29,11 +32,12 @@ from typing import Any
 
 import pytest
 
+from sccp.chain import block as block_module
 from sccp.chain import finality, timeout
 from sccp.chain.chain import Chain
 from sccp.chain.genesis import GenesisAllocation, build_genesis
 from sccp.chain.mempool import Mempool
-from sccp.chain.state import EpochRecord, State, WitnessRecord
+from sccp.chain.state import EpochRecord, State, WitnessRecord, epoch_start_height
 from sccp.chain.tx import (
     apply_transaction,
     onboarding_reserve_address,
@@ -146,13 +150,21 @@ def test_the_claimant_can_no_longer_witness_its_own_timeout_claim(
 
     claimant = _owner(signed_match, signed_match.certificate.white)
     account = signed_match.accounts[claimant]
+    certificate = signed_match.certificate
 
-    # 1. The claimant becomes a clock witness: fee only, no bond, no expiry.
+    # 1. The claimant becomes a clock witness: fee only, no bond, no expiry. It
+    #    registers before the certificate's epoch opened -- a seat bought inside
+    #    the epoch is refused outright by H-06's age rule, which
+    #    ``test_a_witness_registered_inside_the_epoch_cannot_settle_it`` pins --
+    #    so the only thing left standing between the claimant and the forgery is
+    #    H-03's seat filter.
+    assert certificate.epoch > 0
+    registered_at = 0
     before_balance = poc_state.account(account.address).balance
     registration = _signed_tx(
         account,
         Transaction(
-            network=signed_match.certificate.network,
+            network=certificate.network,
             type=TxType.REGISTER_WITNESS,
             sender=account.address,
             nonce=0,
@@ -160,11 +172,11 @@ def test_the_claimant_can_no_longer_witness_its_own_timeout_claim(
             payload={"public_key": account.keypair.public_key_hex},
         ),
     )
-    validate_transaction(registration, params, poc_state, height=HEIGHT)
-    apply_transaction(poc_state, registration, height=HEIGHT)
+    validate_transaction(registration, params, poc_state, height=registered_at)
+    apply_transaction(poc_state, registration, height=registered_at)
 
     # 2. The seat is a standing record in the epoch's witness set...
-    assert account.address in poc_state.active_witnesses(signed_match.certificate.epoch)
+    assert account.address in poc_state.active_witnesses(certificate.epoch)
     witness = poc_state.witnesses[account.address]
     assert set(WitnessRecord.__dataclass_fields__) == {"public_key", "registered_at_height"}
     assert witness.public_key == account.keypair.public_key_hex
@@ -238,6 +250,144 @@ def test_a_roster_player_is_not_a_witness_for_its_own_match(
     assert outsider in independent_witness_keys(
         poc_state.active_witnesses(certificate.epoch), certificate
     )
+
+
+def _puppet_flag(match: Any, keypair: HybridKeypair, address: str) -> ClockEvidence:
+    """The same lie as :func:`_self_witnessed_flag`, signed by a bought third party."""
+    certificate = match.certificate
+    receipt = sign_receipt(
+        FlagReceipt(
+            match_id=certificate.match_id,
+            ply=len(certificate.opening.moves) + 1,
+            seat=certificate.black,
+            received_at_ms=1_000_000,
+            white_ms=1_500_000,
+            black_ms=0,
+        ),
+        keypair,
+        network=certificate.network,
+        witness=address,
+    )
+    return build_clock_evidence(
+        network=certificate.network,
+        time_control=FIXED_TIME_CONTROL,
+        receipts=(),
+        final=receipt,
+        signers=((address, keypair),),
+    )
+
+
+def _claim_transaction(match: Any, params: NetworkParams, evidence: ClockEvidence) -> Transaction:
+    """A ``timeout_claim`` from the white seat carrying ``evidence``."""
+    certificate = match.certificate
+    account = match.accounts[_owner(match, certificate.white)]
+    last_move = _last_move(match)
+    return _signed_tx(
+        account,
+        Transaction(
+            network=certificate.network,
+            type=TxType.TIMEOUT_CLAIM,
+            sender=account.address,
+            nonce=0,
+            fee=params.min_fee,
+            payload={
+                "match_id": certificate.match_id,
+                "certificate": certificate.model_dump(mode="json", by_alias=True),
+                "last_move": move_payload(last_move) | {"signature": last_move.signature},
+                "clock_evidence": evidence.model_dump(mode="json", by_alias=True),
+                "public_key": account.keypair.public_key_hex,
+            },
+        ),
+    )
+
+
+def test_a_witness_registered_inside_the_epoch_cannot_settle_it(
+    signed_match: Any, poc_state: State
+) -> None:
+    """H-06: a seat bought inside the epoch is not a witness for that epoch.
+
+    The attack (``docs/audits/BUG_REPORT_12_8_26.md`` Appendix A.2) is a single
+    fee: a puppet registers a witness key in the claim's own block, signs a flag
+    receipt that zeroes the flagged seat's clock, and settles a game it never
+    won -- ``min_fee`` plus a transfer to the puppet against the
+    ``witness_time_forfeit_share_bps`` slice of the block subsidy it unlocks
+    (500 000 000 base units on devnet, versus ~4 000 for the forgery).
+    ``active_witnesses`` now counts only the seats that were already in the
+    ledger when the epoch opened, so the identical bundle is refused (a) and
+    passes (b) once the same key predates that epoch: the rule is the seat's age,
+    not the key's existence.
+    """
+    params = poc_state.params
+    certificate = signed_match.certificate
+    assert params.clock_witness_quorum == 1  # devnet/testnet default
+
+    puppet = hybrid_keypair_from_seed(b"\x09" * 32)
+    address = encode_address(puppet.public_key_bytes, params)
+    poc_state.ensure(address)
+    evidence = _puppet_flag(signed_match, puppet, address)
+    claim = _claim_transaction(signed_match, params, evidence)
+
+    # (a) Registered in the epoch's own opening block: the receipt's signer is
+    # not a witness for a match in that epoch, so the claim never opens.
+    inside = epoch_start_height(certificate.epoch, params)
+    assert inside <= HEIGHT
+    poc_state.witnesses[address] = WitnessRecord(
+        public_key=puppet.public_key_hex, registered_at_height=inside
+    )
+    assert address not in poc_state.active_witnesses(certificate.epoch)
+    with pytest.raises(TimeoutClaimError, match="witness verification"):
+        timeout.validate_claim(poc_state, claim, HEIGHT)
+    assert poc_state.timeout_claims == {}
+
+    # (b) A seat that predates the epoch is a witness for it, and the very same
+    # claim -- same receipt, same signatures, same key -- now settles.
+    poc_state.witnesses[address] = WitnessRecord(
+        public_key=puppet.public_key_hex, registered_at_height=inside - 1
+    )
+    assert address in poc_state.active_witnesses(certificate.epoch)
+    record = timeout.validate_claim(poc_state, claim, HEIGHT)
+    assert record.claimant == certificate.white
+
+
+def test_the_proof_path_reads_evidence_from_the_epoch_witness_set(
+    signed_match: Any, poc_state: State
+) -> None:
+    """H-06, verifier side: the proof path must not accept the wider key map.
+
+    ``ProofContext.public_keys`` is every key the chain trusts -- both players
+    included -- and clock evidence verified against it accepted a flag receipt
+    signed by an account that never had witness standing. The chain's proof
+    context now carries ``active_witnesses(certificate.epoch)`` separately, so a
+    seat registered inside the epoch is missing from the map the evidence is
+    checked against while it stays in the wider one.
+    """
+    certificate = signed_match.certificate
+    params = poc_state.params
+    poc_state.epochs[certificate.epoch] = EpochRecord(
+        epoch=certificate.epoch, beacon=signed_match.beacon, matchable=True
+    )
+    puppet = hybrid_keypair_from_seed(b"\x0a" * 32)
+    address = encode_address(puppet.public_key_bytes, params)
+    poc_state.ensure(address).public_key = puppet.public_key_hex
+    inside = epoch_start_height(certificate.epoch, params)
+    poc_state.witnesses[address] = WitnessRecord(
+        public_key=puppet.public_key_hex, registered_at_height=inside
+    )
+
+    context = block_module._proof_context(poc_state, params, certificate.epoch)
+
+    assert address in context.public_keys
+    assert address not in context.witnesses
+    assert context.witnesses == poc_state.active_witnesses(certificate.epoch)
+    # Both seats stay in the wider map: their own seat and result signatures are
+    # checked against it, while the evidence map is the witness set.
+    assert {certificate.white, certificate.black} <= set(context.public_keys)
+
+    poc_state.witnesses[address] = WitnessRecord(
+        public_key=puppet.public_key_hex, registered_at_height=inside - 1
+    )
+    aged = block_module._proof_context(poc_state, params, certificate.epoch)
+    assert aged.witnesses[address] == puppet.public_key_hex
 
 
 def _seat(params: NetworkParams, seed: bytes) -> tuple[str, str]:

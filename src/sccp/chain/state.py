@@ -948,6 +948,14 @@ class State:
     """
     minted_assets: dict[str, int] = field(default_factory=dict)
     """Total variant-token supply ever created, keyed by asset id."""
+    burned_assets: dict[str, int] = field(default_factory=dict)
+    """Total variant-token supply destroyed by slashes, keyed by asset id.
+
+    The token half of :attr:`burned`: a slashed seat forfeits its variant
+    coinbase as well as its native coinbase. It is a bookkeeping total committed
+    through the reduced account fields in ``state_root``, not a leaf of it, so an
+    older snapshot restores it as empty.
+    """
     pools: dict[str, Pool] = field(default_factory=dict)
     """``pool_id -> Pool`` for every DEX pair the chain has created."""
     htlcs: dict[str, HtlcRecord] = field(default_factory=dict)
@@ -999,11 +1007,8 @@ class State:
             raise StateError("minted supply must be non-negative")
         if self.burned < 0:
             raise StateError("burned supply must be non-negative")
-        for asset, amount in self.minted_assets.items():
-            if not isinstance(asset, str) or not asset:
-                raise StateError("minted_assets keys must be asset ids")
-            if not isinstance(amount, int) or isinstance(amount, bool) or amount < 0:
-                raise StateError("minted_assets amounts must be non-negative")
+        _checked_asset_totals(self.minted_assets, "minted_assets")
+        _checked_asset_totals(self.burned_assets, "burned_assets")
         for pool_id, pool in self.pools.items():
             if not isinstance(pool_id, str) or pool_id != pool.pool_id:
                 raise StateError("pools must be keyed by their pool id")
@@ -1196,15 +1201,23 @@ class State:
         is deterministic and epoch-stable; registered witnesses are standing
         (no expiry), so a lapsed lease can never empty this set again.
 
+        Standing means no expiry, not that a seat counts for every epoch: a
+        registration counts for ``epoch`` only if it was already in the ledger
+        when the epoch opened -- ``registered_at_height < epoch_start_height(epoch)``
+        -- so a seat bought *inside* the epoch whose match it signs for is worth
+        nothing there (audit H-06). The rule adds no parameter and no params-hash
+        term; genesis-state registrations (height 0) count from epoch 0.
+
         This is the *whole* set, which is what a node reports as coverage
         (``/v1/status``). Evidence about a match is checked against it minus the
         match's own two seats (:func:`sccp.protocol.clocks.independent_witness_keys`)
         -- a seat can never witness its own match (audit H-03).
         """
+        cutoff = max(epoch_start_height(epoch, self.params), 1)
         keys: dict[str, str] = {
             address: witness.public_key
             for address, witness in self.witnesses.items()
-            if witness.public_key
+            if witness.public_key and witness.registered_at_height < cutoff
         }
         record = self.epochs.get(epoch)
         if record is not None:
@@ -1662,6 +1675,11 @@ class State:
                 else {}
             ),
             **(
+                {"burned_assets": dict(sorted(self.burned_assets.items()))}
+                if self.burned_assets
+                else {}
+            ),
+            **(
                 {"pools": {pool_id: pool.as_dict() for pool_id, pool in sorted(self.pools.items())}}
                 if self.pools
                 else {}
@@ -1832,7 +1850,8 @@ class State:
             proof_counts=[_as_int(value, "proofs_settled") for value in proof_counts_raw],
             minted=_as_int(document.get("minted"), "minted"),
             burned=_as_int(document.get("burned", 0), "burned"),
-            minted_assets=_asset_totals(document.get("minted_assets")),
+            minted_assets=_asset_totals(document.get("minted_assets"), "minted_assets"),
+            burned_assets=_asset_totals(document.get("burned_assets"), "burned_assets"),
             pools=pools,
             htlcs=htlcs,
             swap_commits=swap_commits,
@@ -1868,6 +1887,7 @@ class State:
             timestamps=list(self.timestamps),
             proof_counts=list(self.proof_counts),
             minted_assets=dict(self.minted_assets),
+            burned_assets=dict(self.burned_assets),
             pools=_copy.deepcopy(self.pools),
             htlcs=_copy.deepcopy(self.htlcs),
             swap_commits=dict(self.swap_commits),
@@ -1884,20 +1904,25 @@ def _as_mapping(value: object, name: str) -> Mapping[str, object]:
     return value
 
 
-def _asset_totals(value: object) -> dict[str, int]:
+def _checked_asset_totals(value: Mapping[str, object], name: str) -> dict[str, int]:
+    """Validate ``asset id -> total`` entries and return them as ints."""
+    totals: dict[str, int] = {}
+    for asset, amount in value.items():
+        if not isinstance(asset, str) or not asset:
+            raise StateError(f"{name} keys must be asset ids")
+        if not isinstance(amount, int) or isinstance(amount, bool) or amount < 0:
+            raise StateError(f"{name} amounts must be non-negative integers")
+        totals[asset] = amount
+    return totals
+
+
+def _asset_totals(value: object, name: str) -> dict[str, int]:
     """Parse an optional ``asset id -> total`` map from a snapshot."""
     if value is None:
         return {}
     if not isinstance(value, Mapping):
-        raise StateError("minted_assets must be a mapping in a state snapshot")
-    totals: dict[str, int] = {}
-    for asset, amount in value.items():
-        if not isinstance(asset, str) or not asset:
-            raise StateError("minted_assets keys must be asset ids")
-        if not isinstance(amount, int) or isinstance(amount, bool) or amount < 0:
-            raise StateError("minted_assets amounts must be non-negative integers")
-        totals[asset] = amount
-    return totals
+        raise StateError(f"{name} must be a mapping in a state snapshot")
+    return _checked_asset_totals(value, name)
 
 
 __all__ = [
