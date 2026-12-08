@@ -7,11 +7,15 @@ not itemised here.
 
 ## [Unreleased]
 
+## [0.73.0] - 2026-12-08
+
 A premine-free chain can now start itself. This is a consensus change: it alters
-which blocks are valid at the top of the bootstrap window, so it must ship as its
-own version with a coordinated-upgrade note, and every genesis document is
+which blocks are valid at the top of the bootstrap window, so it ships as its own
+version, and it is a **coordinated upgrade** -- nodes on 0.72.0 compute a
+different `rules_hash`, so they refuse the regenerated genesis document and each
+other rather than forking at the window's edge. Every genesis document has been
 regenerated and re-pinned (mainnet `4dbbfd2f…`, testnet `c32caa5a…`, devnet
-`abef67ac…`).
+`abef67ac…`); mainnet still allocates nothing.
 
 ### Fixed
 

@@ -5,7 +5,7 @@
 | **Auditor** | Cline (AI-assisted review), steered and spot-checked by the project owner |
 | **Date** | 2026-12-08 |
 | **Target** | commit `6524f24` (branch `audit-12-7-26`), `sccp 0.72.0` |
-| **Status** | **GA-12-01 is fixed** in the working tree on 2026-12-08: `bootstrap_covers_maturity` stretches a premine-free network's proofless window past its first spendable coinbase (mainnet 79 → 101). §2.7 records the change, §12.5 the transcript; `tests/unit/test_coldstart.py` holds the from-genesis regression. GA-12-02 … GA-12-07 are open, and the verdicts below are otherwise unchanged. |
+| **Status** | **GA-12-01 is fixed** in the working tree on 2026-12-08 and ships as `sccp 0.73.0` -- a consensus change, so it is a coordinated upgrade: `bootstrap_covers_maturity` stretches a premine-free network's proofless window past its first spendable coinbase (mainnet 79 → 101) and rides in `rules_hash`. §2.7 records the change, §12.5 the transcript; `tests/unit/test_coldstart.py` holds the from-genesis regression. GA-12-02 … GA-12-07 are open, and the verdicts below are otherwise unchanged. |
 | **Scope** | The four goals in `README.md` §1 and every row of the capability matrix `README.md:133-152`, checked against `README.md`, `docs/design/**`, `docs/operations/**`, `src/sccp/**`, `genesis/**`, `deploy/**` and the two 2026-12-08 security audits |
 | **Out of scope** | A line-by-line cryptographic or EVM-contract audit; new economic modelling beyond `docs/design/ECONOMICS.md`; a live mainnet (none exists) |
 | **Method** | Read the goals and the design documents that qualify them; traced engine admission, relay roster sourcing, proof admission, the bootstrap/heartbeat rules, coinbase maturity, the onboarding reserve and fee split, finality weight, genesis allocations and the recovery playbook; grep sweeps; baseline unit tests; four standalone consensus probes (§2.3, §12) that mine a mainnet-shaped chain from genesis, three against `6524f24` and one against the fixed tree |
@@ -866,6 +866,7 @@ heartbeat tx admitted
 9 passed
 
 .venv/bin/python scripts/make_genesis.py --check      # exit 0, mainnet still allocates []
+.venv/bin/sccp --version                              # sccp 0.73.0 (protocol v1)
 .venv/bin/python -m ruff check src tests scripts deploy           # All checks passed!
 .venv/bin/python -m ruff format --check src tests scripts deploy  # 264 files already formatted
 .venv/bin/python -m mypy                              # Success: no issues found in 111 source files
