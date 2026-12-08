@@ -58,7 +58,7 @@ class NodeStatus(ProtocolModel):
     adopted chain has paid to miners.
     """
     burned: int = Field(default=0, ge=0)
-    """Native ZQWX destroyed by timeout and witness slashes.
+    """Native ZQWX destroyed by fee burns, timeout forfeitures and equivocation slashing.
 
     The field is informational accounting: the burn is already committed by the
     reduced balances in ``state_root``. A state restored from a snapshot written

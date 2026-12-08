@@ -166,7 +166,7 @@ export interface NodeStatus {
    * Older nodes omit this field; the UI falls back to `minted`.
    */
   minted_subsidy?: number;
-  /** Native ZQWX destroyed by timeout and witness slashes, when the node reports it. */
+  /** Native ZQWX destroyed by fee burns, timeout forfeitures and equivocation slashes. */
   burned?: number;
   /** Highest epoch-boundary block finalised by 2/3 finality-weight attestations. */
   finalized_height?: number;

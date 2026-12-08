@@ -369,7 +369,9 @@ stall slash and the clock-witness bond slash. It is persisted in snapshots and
 reported as `burned` by `/v1/status`, but it is deliberately not a `state_root`
 leaf: the reduced account balances already commit the burn, so adding the counter
 must not move the consensus root. A snapshot written before the field restores it
-as zero; a fresh replay from genesis counts every historical slash.
+as zero; a fresh replay from genesis counts every historical slash. The 0.70.0
+fee burn reuses this same counter, so `burned` also reflects the `fee_burn_bps`
+slice of each block's fees.
 
 ### 5.3 Transaction payloads
 

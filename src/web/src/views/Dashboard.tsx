@@ -94,7 +94,7 @@ export function Dashboard(): ReactNode {
         <StatCard
           label="Burned"
           value={status.data === undefined ? "-" : formatAmount(status.data.burned)}
-          hint="removed by miner timeout penalty"
+          hint="fee burns and slashes"
         />
       </View>
 
