@@ -5,6 +5,36 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
+## [0.70.0] - 2026-12-08
+
+Block fees can now be burned. A configurable slice of each block's fees is
+destroyed instead of paid to the miner, running alongside the onboarding reserve
+so a network can fund onboarding and remove fees from supply at the same time.
+
+### Added
+
+- **Fee burn.** `fee_burn_bps` of each block's fees is destroyed rather than paid
+  to the miner: the slice is credited to no account, so it leaves circulating
+  supply and is recorded in `State.burned` (the counter slashing already
+  maintains). It runs alongside the onboarding reserve, so testnet and mainnet
+  route 10% of each block's fees to the reserve and 10% to the burn, leaving the
+  miner the remaining 80% plus the subsidy; like the reserve it never mints.
+  `fee_burn_height` pins activation on a live chain, and
+  `onboarding_rebate_bps + fee_burn_bps` may not exceed 10000.
+
+### Changed
+
+- Testnet and mainnet enable `fee_burn_bps=1000`; devnet leaves it off so
+  existing fixtures stay stable. The rules hash and every network's genesis pin
+  move.
+
+### Tests
+
+- `test_recovery_controls.py` gains fee-burn cases (the slice is burned, the
+  reserve is still funded, and the coinbase nets both slices);
+  `test_deploy_bootstrap.py` follows the new coinbase. The genesis files are
+  regenerated.
+
 ## [0.69.0] - 2026-12-08
 
 Recovery controls so a chain whose miners all leave can be re-bootstrapped with
@@ -29,14 +59,6 @@ mints -- the reserve only recycles fees already paid.
   drained; the address is a well-formed blob no one holds a key for, so it is an
   escrow rather than a wallet. `onboarding_rebate_height` pins activation on a
   live chain.
-- **Fee burn.** `fee_burn_bps` of each block's fees is destroyed rather than paid
-  to the miner: the slice is credited to no account, so it leaves circulating
-  supply and is recorded in `State.burned` (the counter slashing already
-  maintains). It runs alongside the onboarding reserve, so testnet and mainnet
-  route 10% of each block's fees to the reserve and 10% to the burn, leaving the
-  miner the remaining 80% plus the subsidy; like the reserve it never mints.
-  `fee_burn_height` pins activation on a live chain, and
-  `onboarding_rebate_bps + fee_burn_bps` may not exceed 10000.
 - **`BlockHeader.proofs_settled`.** The header carries the proofs a block
   settled, validated against `len(block.proofs)`, so a light client replays the
   proof-aware retarget from headers alone.
@@ -50,9 +72,9 @@ mints -- the reserve only recycles fees already paid.
   `reveal` is valid in any epoch before its target rather than exactly `E-1`, so
   a stall cannot void a commitment.
 - Testnet and mainnet enable `availability_grace_epochs=2`,
-  `proof_starvation_retarget=True`, `onboarding_rebate_bps=1000` and
-  `fee_burn_bps=1000`; devnet leaves them off so existing fixtures stay stable.
-  The rules hash and every network's genesis pin move.
+  `proof_starvation_retarget=True` and `onboarding_rebate_bps=1000`; devnet
+  leaves them off so existing fixtures stay stable. The rules hash and every
+  network's genesis pin move.
 
 ### Tests
 
