@@ -314,10 +314,20 @@ What actually landed, and the choices among the open decisions above:
   the target, not just the stopgap: `State.active_witnesses(epoch)` is the
   registered witnesses unioned with the epoch's roster, so any available miner can
   clock-witness and there is no separate role. A dedicated `register_witness`
-  key still works and needs no bond.
-* **Weight function (open decision 2): `max(1, wins)`.** `eligible_weights` reads
-  `miner_stats.wins` (`finality_min_weight`, default 1), removing the
-  `min_bond == 0 -> 1` seat-count fallback.
+  key still works and needs no bond. The fold is an *epoch* fact, and a *match*
+  fact narrows it: neither seat of a certificate may witness that certificate's
+  evidence (``clocks.independent_witness_keys``), because a receipt is a statement
+  about the opponent's clock and the fold otherwise put both players in the set
+  that could prove it (`docs/audits/DEEPSEEK_AUDIT_12_8_26.md` H-03).
+* **Weight function (open decision 2): settled wins, with the floor at 0 on the
+  public networks.** `eligible_weights` reads `miner_stats.wins`
+  (`finality_min_weight`), removing the `min_bond == 0 -> 1` seat-count fallback.
+  The floor shipped at `1`, which *was* that fallback in disguise -- 60 zero-win
+  seats outvoted 3 miners with 10 wins each -- so `MAINNET` and `TESTNET` now set
+  `finality_min_weight = 0` and a seat that has won nothing carries no weight
+  (`docs/audits/DEEPSEEK_AUDIT_12_8_26.md` H-05). Devnet keeps `1` so its pinned
+  fixtures do not move; the parameter is `ge=0` so a network that wants the
+  tiny-roster bootstrap floor can still ask for it.
 * **Time-forfeit share (open decision 3): 10% (`witness_time_forfeit_share_bps =
   1000`), paid only to the settling witnesses.** No standing cut is routed to
   `active_witnesses` yet; that remains a possible follow-up if 24/7 witness

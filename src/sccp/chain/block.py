@@ -33,6 +33,12 @@ from sccp.chain.difficulty import (
     seal_valid,
 )
 from sccp.chain.finality import FinalityCheckpoint, apply_finality_set
+from sccp.chain.retention import (
+    EPOCH_COMMITMENT_RETENTION_EPOCHS,
+    TIMEOUT_CLAIM_RETENTION_WINDOWS,
+    prune_epoch_commitments,
+    prune_settled_timeout_claims,
+)
 from sccp.chain.state import (
     ZERO_HASH,
     EpochRecord,
@@ -1067,6 +1073,19 @@ def apply_block_body(
     # height, so the delete height is deterministic and every node derives the
     # same root; the delete itself is part of the root this block commits.
     work.reclaim_closed_htlcs(header.height, retention=HTLC_CLOSE_RETENTION_BLOCKS)
+    # The rewrite's per-claim and per-epoch records were write-only: a timeout
+    # claim nothing can name again, and the raw availability/reveal entries that
+    # one block already turned into an epoch record, stayed in every snapshot
+    # forever (audit L-07). Both sweeps read only the state and the block's
+    # height, so every node drops the same keys at the same height, and neither
+    # map is a leaf of ``state_root`` -- they change what a node remembers, not
+    # the root this block commits.
+    prune_settled_timeout_claims(
+        work,
+        header.height,
+        retention=TIMEOUT_CLAIM_RETENTION_WINDOWS * params.claim_window,
+    )
+    prune_epoch_commitments(work, header.height, retention_epochs=EPOCH_COMMITMENT_RETENTION_EPOCHS)
     # A chain that ran before the fee-coverage rule can carry an account whose
     # balance went negative, which no snapshot can represent. The upgrade height
     # is where every node forgets those debts instead of refusing to replay, and

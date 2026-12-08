@@ -78,10 +78,11 @@ class NodeStatus(ProtocolModel):
     witnesses: int = Field(default=0, ge=0)
     """Active clock witnesses in the current epoch.
 
-    A relay counts this against ``clock_witness_quorum`` before it pairs: a
-    match played below the quorum can produce a flag that no timeout claim can
-    settle. Nodes that predate the field report nothing, which a reader must
-    treat as *unknown* rather than zero.
+    A relay counts this against ``clock_witness_quorum`` (plus the two seats of
+    the match it is about to open, which may not witness it) before it pairs: a
+    match played below that can produce a flag that no timeout claim can settle.
+    Nodes that predate the field report nothing, which a reader must treat as
+    *unknown* rather than zero.
     """
     finalized_height: int = Field(default=0, ge=0)
     """Highest epoch-boundary block this node has finalised by attestation."""

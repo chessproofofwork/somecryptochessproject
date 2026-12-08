@@ -279,7 +279,7 @@ different weights never share a fingerprint. `sccp miner run
 --require-pinned-engine` is the policy enforcement point: it refuses to start
 unless the manifest knows the profile and every declared network matches its
 pin. Any further provenance (a repacked binary, a self-built engine) is outside
-this guarantee and is what the bond and pairing diversity price.
+this guarantee and is what the beacon-chosen pairing and the per-identity fees price.
 
 ## 6. Epoch beacon
 
@@ -395,7 +395,7 @@ candidates are paired from the front. An odd miner sits the round out.
   A later revision carried a per-miner opponent-cooldown window instead, and
   swapped a seat away from a recent opponent while another candidate existed.
   That is gone too: the window was one more input a relay and a block had to
-  agree on, and a rematch is cheaper to price with the bond than to forbid in
+  agree on, and a rematch is cheaper to leave to the market than to forbid in
   consensus (WHITEPAPER.md 10.5). Two miners the beacon draws together play,
   whether they played last epoch or not.
 - Verification recomputes the pairing from the roster it is handed and requires
@@ -514,7 +514,7 @@ The relay is untrusted. It derives the round from public data and stores
 signatures; it never signs a result. It does keep the clock: every session runs
 the control the variant token declares (see `time_control_for` in
 `sccp.protocol.clocks`), charged from the relay's own monotonic clock, and the
-receipts it issues are the evidence the chain's bonded claim lifecycle
+receipts it issues are the evidence the chain's timeout-claim lifecycle
 (section 10.4) settles.
 
 Timed sessions work like this:
@@ -618,8 +618,8 @@ is optional and opens one round at startup. `round_seconds` (or
 `--round-seconds`) is relay policy, not consensus: while the relay serves, a
 background loop sweeps the clocks and opens the next round once the interval has
 passed, up to `rounds_per_epoch`. The clock limits (`lag_grace_ms`,
-`timeout_dispute_window`, `clock_witness_quorum`) and bonds (`min_timeout_bond`,
-`clock_witness_bond`) come from the selected network, not the relay document.
+`timeout_dispute_window`, `clock_witness_quorum`) come from the selected network,
+not the relay document.
 `--witness-key` makes the relay sign its receipts. A miner given the matching
 `--relay-witness-key` (the witness's public key in hex) verifies those receipts
 locally before it builds a `timeout_claim`; without it the claim is refused
@@ -628,14 +628,16 @@ rather than guessed at.
 `require_witnesses` (default `true`) is also relay policy: a relay started with
 `--node` reads the node's `/v1/status` on every poll, and while the epoch's
 active clock-witness count is *known* to be below the network's
-`clock_witness_quorum` it refuses to open a round. A match played below the
-quorum can produce a flag that no `timeout_claim` can ever settle (step 1 of
-section 10.4 needs `clock_witness_quorum` witness signatures), so the seat that
-would lose on time gains by stalling — refusing to pair is the honest answer,
-and play resumes when coverage returns. An unknown count is not zero: nodes that
-predate the field, and relays that are not following a node, do not gate.
-`--allow-unwitnessed-rounds` (or `"require_witnesses": false`) is the devnet
-escape hatch, where no witness service runs at all.
+`clock_witness_quorum` **plus the match's own two seats** it refuses to open a
+round. A match played below that line can produce a flag that no `timeout_claim`
+can ever settle (step 1 of section 10.4 needs `clock_witness_quorum` signatures
+from witnesses that are not a seat of the match, and the two players are always in
+the epoch's witness set), so the seat that would lose on time gains by stalling —
+refusing to pair is the honest answer, and play resumes when coverage returns. An
+unknown count is not zero: nodes that predate the field, and relays that are not
+following a node, do not gate. `--allow-unwitnessed-rounds` (or
+`"require_witnesses": false`) is the devnet escape hatch, where no witness service
+runs at all.
 
 ### 8.5 Stream commitments
 
@@ -689,8 +691,14 @@ Each witness hybrid-signs `H("sccp/v1/commitment", {network, kind, match_id, ply
 root})`. `ply` is the number of plies the root commits to, so a checkpoint also
 pins the game's length. Verification is: the checkpoint names this network and
 match, `ply` matches the evidence, `root` recomputes from the evidence, and at
-least `clock_witness_quorum` *distinct registered* witnesses produced a valid
-hybrid signature over the payload.
+least `clock_witness_quorum` *distinct* witnesses produced a valid hybrid signature
+over the payload. **Neither seat of the match counts.** Witness duty is folded into
+the miner set, so both players are in the epoch's witness list by construction; a
+receipt is a statement about the opponent's clock, so `certificate.white` and
+`certificate.black` are removed from the witness map before any receipt or
+checkpoint signature is checked (`clocks.independent_witness_keys`). Seat *move*
+signatures are checked against the unfiltered map — the seat is the author there,
+not a witness.
 
 **Move evidence.** A refused-checkmate proof carries
 
@@ -739,7 +747,7 @@ Receipt leaves use the exact payload the witness signs:
 ```
 
 (`san` is absent on a flag leaf.) The chain-level `timeout_claim` validator
-recomputes `checkpoint.root` and verifies the quorum before it opens a bonded
+recomputes `checkpoint.root` and verifies the quorum before it opens a timeout-claim
 record, so a forged flag receipt cannot start a claim even if every per-ply
 Ed25519 signature on it is fake.
 
@@ -774,7 +782,7 @@ A proof wraps the co-signed transcript:
 `clock_evidence` is required for every `time_forfeit` and carries the time
 control, a window of witness-signed move receipts, the final flag receipt and the
 witness checkpoint over them (section 8.5). `timeout_claim_id` binds a
-single-signature proof to its bonded timeout claim; it is null for every other
+single-signature proof to its timeout claim; it is null for every other
 termination.
 `move_evidence` is the committed post-opening move stream plus its witness
 checkpoint for a single-signature `checkmate`. Both evidence fields must be absent
@@ -856,10 +864,10 @@ controls both seats and can produce a decisive game at any quality threshold.
 
 **The economics favour self-play, not fraud detection.** With `wins_required=3`
 over five rounds, an epoch mints `3 * subsidy`; one miner holding both seats
-collects all of it for two bonds, which is the same per-bond return as the median
-honest miner, better than any below-median miner, and variance-free. A bond that
-comes back when an accusation sticks, and pays no bounty, does not change that
-arithmetic.
+collects all of it with two registered seats (registration is bond-free), which is
+the same per-seat return as the median honest miner, better than any below-median
+miner, and variance-free. A quality layer with a refundable bond and no bounty
+did not change that arithmetic either.
 
 **The decidable faults were already elsewhere.** Forged signatures, illegal
 moves, a PGN that does not fold to `move_commitment`, a proof from an unseated
@@ -898,7 +906,7 @@ block body and on the wire. `src/sccp/chain/tx.py` is the only validator, and
 | Field | Type | Rule |
 | --- | --- | --- |
 | `network` | string | equals the chain's `network_id` |
-| `type` | string | one of the twelve values in 10.2 |
+| `type` | string | one of the nineteen values in 10.2 |
 | `from` | address | the sender; the Python attribute is `sender` |
 | `nonce` | int ≥ 0 | equals the sender's current nonce; a gap is a rejection |
 | `fee` | int ≥ 0 | at least `min_fee`, and covered by the sender's spendable balance; debited from that balance, never from a bond |
@@ -916,7 +924,7 @@ key and signature, nonce, fee, balance, type rules, size (`max_tx_bytes`).
 Blocks rerun the whole checklist from scratch, so a mempool bug cannot make an
 invalid block valid. Failures carry a stable reason: `schema`, `network`,
 `signature`, `nonce`, `balance`, `fee`, `type`, `size`, `duplicate`, `window`,
-`bond`, `registration`.
+`registration`.
 
 The list is the same; the pool adds one thing to it and hides nothing else. Before
 the newcomer is checked, the pool decides which queues it would drop to make room
@@ -934,7 +942,7 @@ transaction -- it would rebuild the same body on every poll and stop the chain.
 
 The fee is covered, never overdrawn. The balance rule lives in the validator and
 not in each type, because the applier debits the fee for every type it does not
-close a hash lock for: an `unregister`, `availability`, `reveal`,
+close a hash lock for: an `availability`, `reveal`,
 `remove_liquidity`, `timeout_dispute`, `slash_evidence` or `slash_equivocation`
 whose sender cannot pay is a `balance` rejection, exactly like a transfer's.
 `apply_transaction` repeats the check and raises rather than debit, so a caller
@@ -1083,10 +1091,11 @@ The lifecycle (implemented in `src/sccp/chain/timeout.py`) is:
    for that seat and a positive clock for the claimant, matches the certificate's
    `time_control`, and carries at least `clock_witness_quorum` signatures from
    seats that may witness the certificate's epoch (registered witnesses or the
-   epoch's roster miners, see 8.5). There is **no bond** (docs/design/NO_BOND.md
-   §6): the claim is gated by its fee and its witness quorum. The record gets
-   `deadline_height = height + timeout_dispute_window`. Only one claim per match
-   may be open.
+   epoch's roster miners, **minus the match's own two seats**, see 8.5). There is
+   **no bond** (docs/design/NO_BOND.md §6): the claim is gated by its fee and its
+   witness quorum. The record gets `deadline_height = height +
+   timeout_dispute_window`. Only one claim per match may be open, and the record is
+   pruned `2 x claim_window` blocks after it is finalised or disputed.
 2. `timeout_dispute` — from the **accused** seat only, at or before
    `deadline_height`, carrying a later signed move of its own (`ply >
    last_move.ply`). It cancels the claim and makes it unfinalisable.
@@ -1689,7 +1698,11 @@ names that same checkpoint and network; signers are distinct and on the
 checkpoint's roster; each signature verifies against the public key registered
 at that checkpoint. Weight is `max(finality_min_weight, miner_stats.wins)` for
 each eligible roster seat -- settled wins read from consensus state
-(docs/design/NO_BOND.md §4), so buying finality means buying wins, not capital. A set below
+(docs/design/NO_BOND.md §4), so buying finality means buying wins, not capital.
+`finality_min_weight` is `0` on `MAINNET` and `TESTNET`, so weight *is* settled
+wins and a seat that has won nothing contributes to neither side of the fraction;
+a roster whose seats have no wins cannot finalise at all. A floor above zero is a
+bootstrap allowance for a tiny roster, not the default. A set below
 
 ```text
 3 * attested_weight >= 2 * total_weight
@@ -2296,7 +2309,7 @@ inherits testnet and changes only what determinism needs:
 | `target_block_seconds` | 1 | no retargeting pressure |
 | `retarget_enabled` | false | fixed difficulty |
 | `wins_required` | 1 | one proof per block |
-| `min_bond` | 0 | faucet funding is enough to register |
+| `onboarding_rebate_bps`, `fee_burn_bps` | 0 | devnet leaves the onboarding reserve and fee burn off so fixtures stay stable |
 | `genesis_timestamp` | 1700000000 | fixed median-time-past start |
 | `genesis_hash` | pinned in `NetworkParams` | one chain for every run |
 | `drand_chain` | off (`None`) | a public beacon would make every devnet history depend on it |

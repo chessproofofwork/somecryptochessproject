@@ -257,6 +257,10 @@ using three consensus controls and one operational playbook. None mints a coin.
   `register` / `availability` / `reveal`. Because the fee is only recycled, never
   minted, total issuance is unchanged; and because a funded account always pays
   its own fee, the reserve cannot be drained by someone who could simply pay.
+  The sponsored fee is **capped at `min_fee`**: the reserve pays the onboarding
+  price, never an amount the newcomer names, so its exposure is
+  `reserve // min_fee` distinct free identities rather than whatever a single
+  transaction asks for (`docs/audits/DEEPSEEK_AUDIT_12_8_26.md` H-04).
   `onboarding_rebate_height` pins the rule to a coordinated-upgrade height on a
   live chain.
 

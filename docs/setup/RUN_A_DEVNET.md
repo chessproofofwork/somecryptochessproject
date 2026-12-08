@@ -9,7 +9,7 @@ quickly and deterministically (`DEVNET` in `src/sccp/config.py`):
 | --- | --- | --- |
 | Epoch length | 1 block | 5 blocks |
 | Wins required per block | 1 | 1 |
-| Miner bond | 0 coins | 10 coins |
+| Miner bond | none (bond-free) | none (bond-free) |
 | Difficulty retarget | off | every 10 blocks |
 | Genesis timestamp | fixed (`1_700_000_000`) | fixed |
 | Block subsidy | 50 coins | 50 coins |
@@ -17,7 +17,7 @@ quickly and deterministically (`DEVNET` in `src/sccp/config.py`):
 | Minimum fee | 0.00001 coins | 0.00001 coins |
 | Proof-bearing game length | 20 to 300 plies | 20 to 300 plies |
 
-Because epochs are one block long and the bond is zero, a devnet chain reaches a
+Because epochs are one block long and registration is bond-free, a devnet chain reaches a
 matchable roster in four blocks instead of twenty-three, and a proof settles one
 block after the game instead of five. Nothing on this network is worth anything,
 and devnet addresses (`sccpt1...`) are not valid on testnet or mainnet: the
@@ -61,7 +61,7 @@ sccp --version
 ```
 
 ```text
-sccp 0.70.0 (protocol v1)
+sccp 0.71.0 (protocol v1)
 ```
 
 `-e` keeps `src/sccp` in place, so an edit to the checkout is the code you run.
@@ -283,7 +283,7 @@ a settlement miner. What each part does:
   faucet key — both `testnet` and `devnet`. `--no-faucet` turns the HTTP
   endpoint off; both faucet routes then answer `404`. Section 7.
 - **`--mine`.** A devnet node is not a chess miner: it does not search for games
-  or own a bond. It settles proofs already in its mempool and, when the pool has
+  or hold a miner seat. It settles proofs already in its mempool and, when the pool has
   nothing to settle, emits a **heartbeat block**: a proof-less block carrying at
   most one ledger transaction and minting nothing. That is what lets a faucet
   grant or a transfer settle on a devnet with no miners at all:
@@ -401,7 +401,7 @@ CI gates, so run them before changing anything under `src/web`.
 | `#/` | Dashboard: height, tip, supply, recent blocks, the difficulty view |
 | `#/blocks`, `#/blocks/<height\|hash>` | Block list and one block, including its transactions and proofs |
 | `#/games`, `#/games/<game_hash>` | Games, with the board replay and the proof behind each one |
-| `#/accounts/<address>` | Balance, nonce, bond, registration and transaction history |
+| `#/accounts/<address>` | Balance, nonce, registration and transaction history |
 | `#/miners/<address>`, `#/ratings` | Per-miner detail and the Glicko-2 table |
 | `#/tokens/<reference>`, `#/wallet`, `#/dex`, `#/bridge` | Token record, in-tab wallet, DEX and bridge |
 
@@ -507,7 +507,7 @@ answered:
 ```
 
 Three balances, and they are not interchangeable: `spendable` is what a transfer
-can use, `bonded` is locked by a miner registration, and `immature` is coinbase —
+can use, `bonded` is the vestigial bond field (always `0` on the bond-free chain), and `immature` is coinbase —
 the 50-coin block subsidy matures after 20 blocks. An address that also mines
 shows all three: `total 400.00002000 (spendable 250.00000000, bonded 0.00000000,
 immature 150.00002000)` is three bootstrap subsidies plus two block fees still
@@ -700,7 +700,7 @@ Practical notes:
 ## 9. Run a miner on the devnet
 
 A miner is a keyfile, an engine and an availability commitment. On
-devnet the bond is zero and an epoch is one block, so the whole
+devnet registration is bond-free and an epoch is one block, so the whole
 register → commit → reveal → pair → play → settle cycle fits in a handful of
 blocks instead of a few minutes.
 
@@ -723,7 +723,7 @@ Use it as a regression test: the run is deterministic, and `--json` gives
 ### 9.2 You against a real engine miner, on a chain you keep
 
 [Section 3.1](#31-with-a-real-game-in-it-recommended) is the miner guide for
-most purposes: `play_miner --on-chain` runs a real `EngineMiner` (bond,
+most purposes: `play_miner --on-chain` runs a real `EngineMiner` (registration,
 availability, certificate, moves, result co-signature) in the same process as
 your seat, and mines the finished game's proof into `.devnet`. To make it a
 *strong* opponent:
@@ -785,11 +785,12 @@ clock flags are witnessed on chain; `--round-seconds` and `--open-round` add the
 round schedule. Passing `--network devnet` is not cosmetic: the config's network
 id and the flag must agree or the relay refuses to start. A devnet runs no
 witness service, so the relay's witness gate (it refuses to pair when the epoch
-has fewer clock witnesses than `clock_witness_quorum`) sees zero and stops:
+has fewer clock witnesses than `clock_witness_quorum` **plus the match's own two
+seats**) sees zero and stops:
 start a hand-written devnet relay with `--allow-unwitnessed-rounds`, which
 `deploy/setup_devnet_stack.py` already bakes into the `relay.json` it
 writes. The gate is a testnet/mainnet protection; a devnet flag that cannot be
-settled is a wasted game, not a lost bond.
+settled is a wasted game, not a lost stake.
 
 What is still missing for a *two-process* devnet match is the roster: pairing
 needs two miners whose availability was committed and revealed for that epoch,
@@ -872,9 +873,8 @@ fingerprint the miner later claims in its match certificates.
 Two more limits worth knowing: `--max-games` cannot exceed the epoch quota, which
 is `rounds_per_epoch` — 3 on devnet and testnet, 5 on mainnet — so
 `--max-games 4` is rejected with `max_games 4 exceeds the 3-game epoch quota`; and
-a registration is refused for a bond below `min_bond` (`register needs a bond of
-at least <min_bond>, got <bond>`), for an address banned until a later height, or
-for a balance that cannot cover the bond plus the fee.
+a registration is refused for an address banned until a later height, or
+for a balance that cannot cover the transaction fee.
 
 `sccp miner run` does not register anything: given `--nonce-secret` (or
 `--nonce-secret-file`) it commits and reveals availability by itself every epoch,

@@ -82,7 +82,8 @@ rest are mechanical.
 6. **Check the quorum inputs.** A heartbeat block still needs the relay to be
    chain-sourced (`--roster-source chain`), drand to answer, and
    `clock_witness_quorum` (3 on mainnet) met -- reference `witnesses`,
-   `register_witness` keys may be fee-only.
+   `register_witness` keys may be fee-only. Pairing needs two more than that,
+   because neither seat of a match may witness it: 5 active witnesses on mainnet.
 
 7. **Confirm recovery.** `/v1/status` shows a rising height, `/v1/difficulty`
    shows `wins_required` stepping down toward `k_min` while proofs are scarce, and

@@ -1,17 +1,17 @@
 # Next steps and improvement areas
 
-> Status: protocol v1 through release 0.70.0 is implemented -- the chain, the
+> Status: protocol v1 through release 0.71.0 is implemented -- the chain, the
 > relay, the engine miner, the hybrid wallet, the browser wallet and explorer,
 > variant assets, the native DEX and the HTLC bridge. This is a forward-looking
 > engineering document. It lists the work still needed, in priority order, and
 > the areas where the current implementation should be improved. Wire formats
 > and consensus rules are normative in [`PROTOCOL.md`](PROTOCOL.md); the
-> adversary analysis is in [`THREAT_MODEL.md`](THREAT_MODEL.md); every bond and
-> every slash is in [`BONDS.md`](BONDS.md); what a block costs is measured in
+> adversary analysis is in [`THREAT_MODEL.md`](THREAT_MODEL.md); the historical bond
+> and slash analysis is in [`BONDS.md`](BONDS.md); what a block costs is measured in
 > [`CAPACITY.md`](CAPACITY.md); the upgrade and rollback procedure is in
 > [`UPGRADE.md`](UPGRADE.md); the design the
-> release train followed is in [`BIG_PICTURE.md`](BIG_PICTURE.md); the bond and
-> reward analysis is in [`ECONOMICS.md`](ECONOMICS.md).
+> release train followed is in [`BIG_PICTURE.md`](BIG_PICTURE.md); the reward and
+> bond analysis is in [`ECONOMICS.md`](ECONOMICS.md).
 
 ---
 
@@ -156,10 +156,11 @@ and the measurement a long testnet run provides.
 
 ### 3.1 Protocol and consensus
 
-- **Finality.** Implemented in [`BONDS.md`](BONDS.md) 3: an epoch-boundary
-  checkpoint is attested by roster seats, 2/3 of bonded weight finalises it, a
-  node refuses to reorg below it, and a proven double-signature burns the whole
-  bonded balance (`chain/finality.py`, `BlockHeader.finality`,
+- **Finality.** Implemented (rationale in [`NO_BOND.md`](NO_BOND.md) §4): an
+  epoch-boundary checkpoint is attested by roster seats, 2/3 of win weight
+  finalises it, a node refuses to reorg below it, and a proven double-signature
+  forfeits the seat's unvested rewards and bans it (`chain/finality.py`,
+  `BlockHeader.finality`,
   `State.finalized_height`, `/v1/finality`, `/v1/status`). The build order was
   the one required here: attestations and the collection route existed before
   the header field. `reorg_depth` remains a separate confirmation-depth policy;
@@ -214,7 +215,7 @@ and the measurement a long testnet run provides.
   signature plus the matching board or clock evidence, while a resignation or a
   draw needs both seats, because those attest intent rather than a position
   (`protocol/transcript.py`). Nothing separates a fabricated resignation from a
-  real one: that is self-play, priced by the bond and by pairing diversity.
+  real one: that is self-play, priced by engine cost and per-identity fees.
 - **Engine provenance.** The certificate records the binary and the network
   digests the miner loaded, and `--require-pinned-engine` refuses to start on a
   mismatch with `data/engines.json`; but a miner reports its own check, so

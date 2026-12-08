@@ -83,7 +83,7 @@ The keyfile is bound to one network, and addresses are network-specific:
 
 | Network | Address prefix | Use |
 | --- | --- | --- |
-| `mainnet` | `sccp1...` | Real value; `min_bond` is 500 coins. |
+| `mainnet` | `sccp1...` | Real value; registration is bond-free. |
 | `testnet` | `sccpt1...` | Test network; faucet-funded. |
 | `devnet` | `sccpt1...` | In-process development network. |
 
@@ -294,7 +294,7 @@ sccpt1... 0.00000000 (spendable 0.00000000, bonded 0.00000000, immature 0.000000
 ```
 
 - **spendable** — coins a transfer can use now.
-- **bonded** — coins locked as a miner's registration bond.
+- **bonded** — a vestigial bond field, always `0` on the bond-free chain (kept for wire compatibility).
 - **immature** — mining rewards still inside `coinbase_maturity`.
 
 On `testnet` and `devnet` the genesis faucet can fund a fresh wallet:

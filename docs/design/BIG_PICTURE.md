@@ -1,6 +1,6 @@
 # The big picture: a wallet, a bridge and a DEX
 
-> **Status (tree at 0.70.0).** Implemented except for the optional `wETH`
+> **Status (tree at 0.71.0).** Implemented except for the optional `wETH`
 > federation and the items marked **not built**. The browser wallet (section 4),
 > variant assets (section 5), the native DEX (section 6) and the trustless
 > ETH<->SCCP HTLC bridge (section 7) are in the tree; the bridge contract is
@@ -348,7 +348,7 @@ class Account:
 `balance_of` / `asset_balance` and `credit` / `debit` keep the proof, fee and
 coinbase code at one call site per balance change instead of knowing about the
 map. The running total is `State.minted_assets`, a per-asset counter that genesis
-seeds with the premine and the coinbase adds to.
+seeds with any genesis allocation (none on mainnet) and the coinbase adds to.
 
 There is no per-asset `burned` counter, and the plan's invariant
 `sum(balance_of(a, asset)) + burned == minted <= max_supply` is not checked on
@@ -919,7 +919,7 @@ mainnet rather than testnet. Page-reload recovery is manual, not Playwright.
 ## 8. Release train
 
 The train below is history through 0.30.0, plus the milestones still open.
-`CHANGELOG.md` carries the itemised history from 0.31.0 to 0.70.0, where the
+`CHANGELOG.md` carries the itemised history from 0.31.0 to 0.71.0, where the
 patch cadence outgrew this table; the rows here remain the plan's original
 checkpoints.
 

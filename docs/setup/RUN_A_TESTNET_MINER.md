@@ -29,7 +29,7 @@ There are three ways to see a miner run:
 
 ## 1. What the miner does
 
-1. **Registers** on chain: locks a bond and publishes an engine label
+1. **Registers** on chain: publishes an engine label, bond-free and standing
    (`miner register`).
 2. **Commits availability** for a future epoch with a secret nonce
    (`miner availability`), then **reveals** the nonce one epoch later
@@ -37,7 +37,7 @@ There are three ways to see a miner run:
 3. **Polls the relay** for its assigned matches, joins its seat, plays with the
    engine under a real **10+0** clock, and signs its moves.
 4. **Co-signs the result** and turns the relay transcript into a `WinProof`.
-5. **Announces the proof** to a node (`--node`), plus a bonded `timeout_claim`
+5. **Announces the proof** to a node (`--node`), plus a `timeout_claim`
    when it won on the clock and the relay's receipts are signed by a witness it
    trusts. Claim submission is on by default: the miner signs the claim as a
    transaction, sends it to the node, and queues the matching `time_forfeit`
@@ -160,9 +160,9 @@ python deploy/bootstrap_testnet_stack.py \
 ```
 
 The bootstrap writes 19 blocks (`height 19`) and `stack/relay.json` for epoch 3.
-It funds each miner with 100 test coins, registers a 10-coin bond and commits
+It funds each miner with 100 test coins, registers it (bond-free) and commits
 availability for three games. It also funds the three clock witnesses, registers
-each with its 1-coin bond, and records their endpoints in `relay.json`; witness 1
+each (bond-free, fee only), and records their endpoints in `relay.json`; witness 1
 is the relay's own signing identity and witnesses 2 and 3 are the independent
 auditors. `--dry-run` builds the same chain in memory without touching the node.
 
@@ -214,19 +214,20 @@ matchmaker on 127.0.0.1:8646 for testnet epoch 3 (2 matches, round 0, witness sc
   overrides that interval (15 minutes); without a configured interval only the
   round named in `relay.json` (or `--round N`) is opened.
 - The relay also refuses to open a round while the epoch's clock witnesses are
-  below `clock_witness_quorum` (1 on testnet, 3 on mainnet): it reads `witnesses` from
-  `GET /v1/status` on every `--node` poll, and a match played short of the
-  quorum could never settle a flag on chain. `sccp node status` shows the same
+  below `clock_witness_quorum` **plus the match's own two seats** (so 3 on
+  testnet, 5 on mainnet): it reads `witnesses` from
+  `GET /v1/status` on every `--node` poll, and a match played short of that could
+  never settle a flag on chain, because neither player may witness its own match.
+  `sccp node status` shows the same
   number, and `sccp witness run` shows an independent witness going live. Pairing
-  resumes on its own when coverage returns while the bootstrap registrations still
-  cover the epoch; after `registration_epochs` no round opens until the stack is
-  reset (section 5.1). `--allow-unwitnessed-rounds` turns the gate off (devnet
-  only, where no witness service runs).
+  resumes on its own when coverage returns — registrations are standing and never
+  expire, so nothing needs renewing (section 5.1). `--allow-unwitnessed-rounds` turns
+  the gate off (devnet only, where no witness service runs).
 - `--witness-key ./stack/keys/witness-1.key` signs the clock receipts with the
   stack's first witness. Pass the same `--passphrase-file ./stack/passphrase` if
   you do not want the prompt. Without a witness key, receipts carry no signatures
   and cannot settle a timeout on chain. A claim only settles against a witness
-  that is registered and bonded on chain; the bootstrap registered witness 1, so
+  that is registered on chain; the bootstrap registered witness 1, so
   the stack is ready. A witness you create yourself registers a standing,
   bond-free seat (PROTOCOL section 10.2): `sccp witness register --key
   ./my-witness.key` costs only the fee, locks no capital and never expires, so
@@ -292,7 +293,7 @@ keyfile and `stack.json` records the same value, so
 **Timeout claims are submitted automatically.** When this miner wins on time, it
 signs a `timeout_claim` transaction and sends it to `--node` with the next free
 nonce (shared with availability/reveal, so the transactions cannot collide). The
-claim spends the network's `min_timeout_bond` from the miner's spendable balance
+claim spends only the network fee from the miner's spendable balance (a claim locks no bond)
 and needs at least one trusted `--relay-witness-key`; without a trusted witness
 the miner refuses the flag locally instead of signing an unverifiable claim.
 Once the node reports the claim in a block, the miner builds the matching
@@ -316,7 +317,7 @@ sccp --passphrase-file ./stack/passphrase miner run \
     --relay-witness-key <witness-public-key-hex> \
     --submit-timeout-claims
 
-# keep the locally verified claim in memory and never spend the bond
+# keep the locally verified claim in memory and never spend a fee
 sccp --passphrase-file ./stack/passphrase miner run \
     --network testnet \
     --key ./stack/keys/miner-1.key \
@@ -361,7 +362,7 @@ options while testing:
 | `--nonce-secret-file PATH` | Read that secret from a file instead of the command line. |
 | `--json` | Print one JSON summary instead of human lines; refusals appear under `refusals`. |
 | `--node URL` | Announce win proofs and submit timeout claims to a node (section 6). |
-| `--submit-timeout-claims/--no-submit-timeout-claims` | Sign and submit a bonded claim when this miner wins on time (default: on; needs `--node` and a trusted witness key). |
+| `--submit-timeout-claims/--no-submit-timeout-claims` | Sign and submit a timeout claim when this miner wins on time (default: on; needs `--node` and a trusted witness key). |
 | `--relay-witness-key HEX` | Trust a relay clock witness, so a flag can become a timeout claim. Repeatable. |
 
 Without `--iterations`, the process runs until you interrupt it. It never exits
@@ -432,7 +433,7 @@ sccp --passphrase-file alice.passphrase wallet new --network testnet --out alice
 sccp --network testnet faucet send --node http://127.0.0.1:8645 \
     --to <alice-address> --amount 20
 
-# 2. Register and lock the testnet bond. The engine string is the label the
+# 2. Register on chain (bond-free). The engine string is the label the
 #    certificate will carry; miner run prints the binary's real fingerprint.
 sccp --data-dir ./data --passphrase-file alice.passphrase miner register \
     --network testnet --key alice.key \
@@ -452,7 +453,7 @@ sccp --data-dir ./data --passphrase-file alice.passphrase miner run \
 The miner appears in `GET /v1/epochs/{e}` for the epoch its availability covers,
 and the relay admits it on its next poll of that epoch. No operator action is
 needed. `miner run` keeps refreshing availability every epoch, so the miner stays
-on later rosters as long as the registration bond covers them.
+on later rosters as long as it keeps committing availability.
 
 A static `relay.json` is still supported for a curated venue. In that mode the
 steps above are not enough: add the address, public key and engine label to the
@@ -499,8 +500,8 @@ signed receipts for <match-id>
   to verify Chess960 clocks. Without it only the built-in variants are known.
 - `--host` and `--port` choose where its bundle is served (default
   `127.0.0.1:8647`); `--poll-seconds` sets the relay poll interval.
-- It writes nothing to the chain. The bootstrap already registered this key with
-  a 1-coin bond; a witness you create yourself needs its own seat, which is
+- It writes nothing to the chain. The bootstrap already registered this key
+  (bond-free, fee only); a witness you create yourself needs its own seat, which is
   `sccp witness register --key ./stack/keys/witness-1.key`. That seat is standing
   and bond-free: it counts toward the relay's `clock_witness_quorum` for as long
   as it exists, so there is nothing to renew. If a reset chain ever loses it, the
@@ -525,9 +526,11 @@ sccp --passphrase-file ./stack/passphrase miner run \
 ```
 
 On mainnet, `clock_witness_quorum` is 3 rather than 1, so one fallback is not
-enough: run all three witnesses and pass every key. See
+enough: run all three witnesses and pass every key. Pairing needs two more active
+witnesses than the quorum, because neither seat of a match may witness it, so a
+mainnet epoch must show `witnesses >= 5`. See
 [`deploy/README.md`](../../deploy/README.md#clocks-and-witnesses) for the Compose
-wiring and [`PROTOCOL.md`](../design/PROTOCOL.md#104-bonded-timeout-settlement)
+wiring and [`PROTOCOL.md`](../design/PROTOCOL.md#104-timeout-settlement)
 for the exact claim rules.
 
 ---
@@ -536,7 +539,7 @@ for the exact claim rules.
 
 The relay can pair a roster entry without any chain state, but the network only
 treats an address as a matchable miner when the ledger says it is registered
-through the epoch, holds at least the minimum bond, and is not banned.
+through the epoch and is not banned.
 Registration is what turns a wallet into a miner identity on chain.
 
 You need a funded keyfile and the node's chain database:
@@ -545,8 +548,8 @@ You need a funded keyfile and the node's chain database:
 sccp --data-dir ./data node run --network testnet --port 8645
 ```
 
-The keyfile's **spendable** balance must cover the bond plus the fee. On testnet
-the minimum bond is 10 coins; on mainnet 500; on devnet 0.
+The keyfile's **spendable** balance must cover the transaction fee. Registration
+is bond-free on every network, so there is no minimum bond.
 
 ### 5.1 Register
 
@@ -655,7 +658,7 @@ you registered on; proofs carry the network id and are rejected on a mismatch.
 A timeout claim has the same node requirement plus a witness requirement: the
 miner only signs it after `--relay-witness-key` (or `--relay-witness-key-file`)
 lets it verify the flag receipt locally. If the claim transaction is rejected
-(balance below the bond plus fee, a bad nonce, or a node on another network) the
+(balance below the fee, a bad nonce, or a node on another network) the
 reason becomes a `refused:` line and the miner retries on later polls. Use
 `--no-submit-timeout-claims` when you want the old local-only claim behavior.
 
@@ -713,7 +716,7 @@ ok: N blocks replay to height N-1 (tip...)
 | `error: relay config needs a non-empty roster object` | Static mode: `relay.json` lost its roster. | Re-run `deploy/init_testnet_stack.py`, add entries, or use `--roster-source chain`. |
 | `error: --config is required unless --roster-source chain is selected` | No config and no chain mode. | Pass `--config relay.json`, or `--roster-source chain --node URL`. |
 | `error: --roster-source chain requires --node` | Chain mode without a node to read. | Add `--node http://127.0.0.1:8645`. |
-| `error: epoch N is not matchable yet` | The chain has not settled registrations, bonds and availability for that epoch. | Wait for the epoch's availability/reveal window; the relay does not admit an unready epoch. |
+| `error: epoch N is not matchable yet` | The chain has not settled registrations and availability for that epoch. | Wait for the epoch's availability/reveal window; the relay does not admit an unready epoch. |
 | `error: relay config needs a beacon object` | `relay.json` is missing the epoch beacon. | Regenerate the stack; the beacon must match the epoch. |
 | `error: relay roster entry ... needs an engine fingerprint` | A roster entry has no `engine`. | Add a printable engine label to the entry. |
 | `error: config is for 'testnet', but --network selected 'devnet'` | `--network` and the config disagree. | Drop `--network` or fix the config. |
@@ -730,23 +733,24 @@ usage.
 
 ## 9. Operational safety
 
-- **The bond is real.** Registration locks coins; slashing can take them. Read
-  [`THREAT_MODEL.md`](../design/THREAT_MODEL.md) before running a miner with value at
-  stake.
+- **Finality weight is real.** Registration is bond-free but does not expire; an
+  equivocating miner or a contradictory clock witness forfeits its unvested rewards
+  and resets its finality weight. Read [`THREAT_MODEL.md`](../design/THREAT_MODEL.md)
+  before running a miner whose reputation matters.
 - **Stack keys are public.** `deploy/init_testnet_stack.py` derives its keys from
   fixed seeds and publishes the passphrase. Never use them on mainnet.
 - **One process per keyfile.** Two miners signing with the same key race on
   nonces and confuse reputation.
 - **Trust only witnesses you know.** `--relay-witness-key` lets the miner build and
   submit a timeout claim from that witness's receipts. A wrong or malicious key
-  can make the claim unverifiable and cost the bond. The bond is debited from the
+  can make the claim unverifiable and waste the fee. The fee is debited from the
   miner's spendable balance when the claim is mined, not when it is signed.
 - **Protect the availability secret** until the reveal is in a block, and keep
   the keyfile passphrase in a mode-0600 file or the environment, as described in
   [`OPEN_A_WALLET.md`](../guides/OPEN_A_WALLET.md).
 - **Watch maturity.** Mining rewards are `immature` until `coinbase_maturity`
-  blocks pass (40 on testnet, 100 on mainnet); they cannot pay a bond before
-  then.
+  blocks pass (40 on testnet, 100 on mainnet); they cannot pay a transaction fee
+  before then.
 
 ---
 

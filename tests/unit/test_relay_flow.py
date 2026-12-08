@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from sccp.config import DEVNET
 from sccp.crypto.pq import hybrid_sign_domain
 from sccp.errors import RelayError
-from sccp.miner.matchmaker import Matchmaker, SessionStatus, create_app
+from sccp.miner.matchmaker import MATCH_SEATS, Matchmaker, SessionStatus, create_app
 from sccp.node.routes import create_app as create_node_app
 from sccp.protocol.models import GameResult, Transcript
 from sccp.protocol.transcript import (
@@ -330,7 +330,13 @@ def test_relay_config_document_opens_a_round(signed_match, tmp_path: Path) -> No
 
 
 def test_the_relay_refuses_to_pair_without_clock_witnesses(signed_match, tmp_path: Path) -> None:
-    """Below quorum a flag can never settle, so no round opens (PROTOCOL.md 8.4, 10.4)."""
+    """Coverage must clear the quorum *plus* the match's own two seats.
+
+    A roster seat is a witness of its epoch, but neither seat of a match may
+    witness that match (audit H-03), so the two witnesses a pairing consumes are
+    not available to it: the gate compares the reported count with
+    ``clock_witness_quorum + MATCH_SEATS`` (PROTOCOL.md 8.4, 10.4).
+    """
     document: dict[str, object] = {
         "network": signed_match.params.network_id,
         "beacon": signed_match.beacon.model_dump(mode="json"),
@@ -345,6 +351,7 @@ def test_the_relay_refuses_to_pair_without_clock_witnesses(signed_match, tmp_pat
         "timeout_seconds": 60,
     }
     quorum = signed_match.params.clock_witness_quorum
+    needed = quorum + MATCH_SEATS
     assert quorum >= 1
 
     unknown = Matchmaker.from_document(document, params=signed_match.params)
@@ -352,13 +359,16 @@ def test_the_relay_refuses_to_pair_without_clock_witnesses(signed_match, tmp_pat
     assert unknown.open_round(0), "an unknown count is not zero coverage"
 
     short = Matchmaker.from_document(document, params=signed_match.params)
-    assert short.set_witness_coverage(quorum - 1) is False
-    with pytest.raises(RelayError, match=f"needs {quorum}; refusing to pair"):
+    assert short.set_witness_coverage(needed - 1) is False
+    with pytest.raises(RelayError, match=f"needs {needed}; refusing to pair"):
         short.open_round(0)
     assert short.matches() == []
+    # The quorum alone is no longer enough: the match's two seats are in that
+    # count and cannot attest for each other (audit H-03).
+    assert short.set_witness_coverage(quorum) is (quorum >= needed)
 
     covered = Matchmaker.from_document(document, params=signed_match.params)
-    assert covered.set_witness_coverage(quorum) is True
+    assert covered.set_witness_coverage(needed) is True
     assert covered.open_round(0)
 
     devnet = Matchmaker.from_document(

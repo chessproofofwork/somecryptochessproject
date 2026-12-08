@@ -140,7 +140,8 @@ def matchmaker_run(
             "--allow-unwitnessed-rounds",
             help=(
                 "Pair even when the epoch has fewer clock witnesses than "
-                "clock_witness_quorum (devnet only: such flags cannot be settled)."
+                "clock_witness_quorum plus the match's two seats (devnet only: such "
+                "flags cannot be settled)."
             ),
         ),
     ] = False,
@@ -169,9 +170,11 @@ def matchmaker_run(
     ``/v1/epochs/{e}`` and keeps following it, so a miner that registers and
     covers an epoch with availability is admitted without an operator edit. The
     relay also counts that epoch's clock witnesses and refuses to pair while the
-    count is under ``clock_witness_quorum``, because a flag played there could
-    never be settled on chain; ``--allow-unwitnessed-rounds`` turns the check off
-    for a devnet that has no witness fleet.
+    count is under ``clock_witness_quorum`` plus the match's own two seats -- the
+    players are in that count and neither may witness its own match -- because a
+    flag played there could never be settled on chain;
+    ``--allow-unwitnessed-rounds`` turns the check off for a devnet that has no
+    witness fleet.
     """
     if sweep_seconds <= 0:
         _fail("--sweep-seconds must be positive", code=2)

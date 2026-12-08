@@ -2,7 +2,7 @@
 
 ## Chess as proof of work
 
-**Whitepaper for protocol v1 · reference implementation 0.70.0 · December 2026**
+**Whitepaper for protocol v1 · reference implementation 0.71.0 · December 2026**
 
 > **Scope.** This document explains how the current reference implementation
 > works end to end: identity, chess proofs, matchmaking, the ledger, consensus,
@@ -76,7 +76,7 @@ The result is a complete, testable prototype of a different proof-of-work
 economy, not a claim that chess is a verifiable delay function or that the
 system is mainnet-ready. Chess strength, opening choice and hardware make the
 cost model economic rather than cryptographic. Sybil resistance comes from
-registration bonds, pairing constraints, uniqueness rules and the cost of
+fee-only registration, pairing constraints, uniqueness rules and the cost of
 running two strong engines, not from a mathematical proof that two identities
 are independent.
 
@@ -155,7 +155,7 @@ requirement to run two strong engines; it does not claim to eliminate it.
   node can recompute the pairing from the beacon and roster, and every signed
   object is verified against registered keys.
 - **Settle stalls without the loser's cooperation.** A 10+0 clock, witness-
-  signed move receipts and a bonded timeout claim let a winner prove a flag.
+  signed move receipts and a timeout claim let a winner prove a flag.
 - **Keep the ledger conventional.** An account model, Ed25519 signatures,
   integer amounts, nonce ordering, Merkle commitments, a mempool, SQLite
   persistence and cumulative-work fork choice.
@@ -215,7 +215,7 @@ requirement to run two strong engines; it does not claim to eliminate it.
 | Wallet | Holds an encrypted Ed25519 or hybrid Ed25519 + ML-DSA-65 key, derives an address, builds and signs transactions | The user trusts their own keyfile and passphrase |
 | Miner | Registers, commits availability, plays engine moves, co-signs results, builds proofs and blocks | Other nodes verify every claim; an invalid miner only wastes its own work |
 | Matchmaker / relay | Derives matchup sessions, relays signed moves, runs the clock, stores transcripts and witness receipts | Not trusted for pairings, results or time; its output is recomputable or signed |
-| Clock witness | Signs move and flag receipts with a bonded key | Consensus checks a quorum and slashes equivocation; testnet uses one witness |
+| Clock witness | Signs move and flag receipts with a registered key | Consensus checks a quorum and bans equivocation; testnet uses one witness |
 | Full node | Validates and stores blocks, maintains mempool and peer state, serves the API | Peers revalidate everything; a bad node cannot make an invalid block valid |
 | Peer | Gossips transactions, proofs and blocks; serves blocks for pull-sync | Content-addressed ids and full validation; failures affect only peer score |
 | Faucet | Sends testnet/devnet coins from a published deterministic key | Test networks only; mainnet has no faucet |
@@ -230,7 +230,7 @@ requirement to run two strong engines; it does not claim to eliminate it.
 - **Chess rules are the library's.** Protocol v1 pins the `python-chess` 1.11
   behaviour line. Changing that library's PGN semantics is a consensus change.
 - **Clocks are observed, not derived.** The chain cannot see wall-clock time at
-  sub-second resolution. It relies on bonded witnesses for flags and verifies
+  sub-second resolution. It relies on registered witnesses for flags and verifies
   their arithmetic and signatures offline.
 - **Move quality is not part of the proof.** A structural proof is not a claim
   about how well the chess was played, and the chain does not attempt to judge
@@ -243,7 +243,7 @@ There are three parameter sets:
 | Network | Purpose | Address prefix | Genesis |
 | --- | --- | --- | --- |
 | `testnet` | Public, valueless integration network | `sccpt1...` | Pinned testnet genesis with a faucet allocation, a seeded ZQWX/C960 pool and a completed SCCP HTLC |
-| `mainnet` | Reserved production parameters | `sccp1...` | Pinned mainnet genesis with 6 basis points of ZQWX (12,600) in three 4,200 ZQWX bootstrap tranches |
+| `mainnet` | Reserved production parameters | `sccp1...` | Pinned mainnet genesis with no premine: every coin is a mined subsidy |
 | `devnet` | Deterministic in-process tests and demos | `sccpt1...` | Pinned deterministic genesis with a faucet allocation |
 
 The network id is inside transaction hashes, game hashes, certificates,
@@ -793,11 +793,10 @@ without changing identity.
 At the first block of epoch `e`, the parent state defines the roster. A miner is
 matchable when it:
 
-1. has an active registration through `e`;
-2. holds at least the minimum registration bond;
-3. posted a valid availability commitment for `e` within the lead window;
-4. revealed the nonce during epoch `e - 1`;
-5. is not banned at the epoch's opening height.
+1. has a standing, active registration;
+2. posted a valid availability commitment for `e` within the lead window;
+3. revealed the nonce during epoch `e - 1`;
+4. is not banned at the epoch's opening height.
 
 The roster is fixed when the epoch opens; quota exhaustion later in the epoch
 affects pairing, not membership.
@@ -930,8 +929,9 @@ proof-bearing blocks until enough miners participate. Testnet and devnet avoid
 this during development by running several local miners.
 
 The pairing rules reduce, but do not prove, independence. Two identities can
-still pair with each other if the beacon selects them. The bond and the cost of
-operating two engines are economic friction, not cryptographic separation.
+still pair with each other if the beacon selects them. The fee-paid registration
+and the cost of operating two engines are economic friction, not cryptographic
+separation.
 
 ### 10.5 Collusion signals: reported off chain, never acted on
 
@@ -945,8 +945,8 @@ is the section that explains why the design says so twice.
 The signals are derivable from what is already public:
 
 - **funder** — the sender of the first inbound `transfer` to an address that is
-  not the network's faucet. That is normally the top-up that paid the bond, so it
-  names the account that bought the identity. Faucet grants are excluded on
+  not the network's faucet. That is normally the top-up that funded the
+  registration fee, so it names the account that bought the identity. Faucet grants are excluded on
   purpose: on a testnet every account is funded by the same faucet, and counting
   it would make the whole roster look like one operator.
 - **subnet** and **asn** — where the operator says its miner runs, and which
@@ -954,7 +954,7 @@ The signals are derivable from what is already public:
   indexer that wants them collects them out of band, from the operator or from a
   relay's published config.
 
-A dashboard can put those beside a bonded identity and say "these four keys share
+A dashboard can put those beside a registered identity and say "these four keys share
 a funding wallet", which is a true and useful statement. What this design refuses
 to do is let that statement change who plays whom, because the pairing is what
 consensus recomputes. An earlier revision did exactly that: a node projected a
@@ -985,9 +985,9 @@ So pairing is the beacon's, and nothing else. Everything else is reportable:
 
 The honest description of what the protocol guarantees is therefore narrow:
 **pairing is unpredictable and verifiable**, not "self-play is forbidden". A
-split operator still meets itself whenever the beacon selects it. The bond and
-the cost of running two engines are economic friction, not cryptographic
-separation.
+split operator still meets itself whenever the beacon selects it. The fee-paid
+registration and the cost of running two engines are economic friction, not
+cryptographic separation.
 
 For contrast, everything the chain does commit is something it can re-derive from
 its own history: the beacon, the roster's addresses with their public keys, quotas
@@ -1084,11 +1084,11 @@ separate.
 The relay is the live clock, but it is not trusted as the final authority. For
 each accepted move it obtains a signed `MoveReceipt` from one or more witness
 keys. A receipt commits to the match, ply, seat, receipt kind, remaining clocks
-and receive time. Witness keys are registered on-chain with a bond.
+and receive time. Witness keys are registered on-chain, bond-free.
 
 A quorum of receipts is required for on-chain clock evidence. Mainnet reserves a
 quorum of three; testnet uses one so that local operation is practical. The
-witness bond is the collateral that can be slashed for equivocation. The relay
+key that equivocates can be removed from the quorum; there is no witness bond. The relay
 stores receipts in order and serves the bundle to either seat.
 
 ### 11.6 Ending a game
@@ -1143,7 +1143,7 @@ implemented, and the engine miner builds and locally verifies a timeout claim.
 `sccp miner run` submits that claim to `--node` by default, retries it through
 the shared availability nonce sequence, and queues the winner-signed proof that
 finalises it once the node reports the claim in a block. A flagged game
-therefore settles without operator intervention when a funded, bonded miner is
+therefore settles without operator intervention when a funded, registered miner is
 running; `--no-submit-timeout-claims` keeps the claim local for inspection.
 
 ### 11.8 Why the clock is not a consensus timestamp
@@ -1152,7 +1152,7 @@ Block time is coarse and miner-controlled within limits. Chess clocks need
 sub-second accounting. The protocol therefore treats clocks as *evidence*:
 witnesses attest to what they observed, the claim binds the evidence to signed
 moves, and the chain checks arithmetic and signatures. A malicious witness
-quorum can lie about a flag; bonds and slashing make that costly, and a larger
+quorum can lie about a flag; registration and bans make that costly, and a larger
 quorum makes collusion harder. The chain does not pretend that a block timestamp
 is a chess clock.
 
@@ -1307,7 +1307,7 @@ trusting a server-side database — the chart is the chain, grouped by epoch.
 
 State is an account map plus epoch, proof, match, timeout, witness, registration,
 pool and hash-lock indexes. An account holds spendable and immature native
-balance, spendable and immature per-asset balances, locked bond, next nonce and
+balance, spendable and immature per-asset balances, a vestigial bond (always zero), next nonce and
 registration metadata, including the chess variant it registered for. Amounts
 are integers; no float exists anywhere in the ledger.
 
@@ -1356,13 +1356,12 @@ type-specific violation. The mempool additionally rejects a transaction that is
 still valid on chain but already superseded in the pool. The chain validates
 again at inclusion time; the pool is not a trusted pre-validation.
 
-### 13.3 Registration and bonds
+### 13.3 Registration
 
-A miner registers with a bond of at least `min_bond` and an engine string, and is
-valid for the network's registration period. The bond is locked, not spent.
-Unregistering starts an unbonding period; the bond becomes withdrawable only after
-it matures. This makes identity cheap enough to test but expensive enough to
-mass-produce at mainnet parameters.
+A miner registers with an engine string and no bond, and the registration is
+standing: it does not expire and never needs renewing. The only cost is the
+transaction fee, so identity is cheap enough to test but every seat still has to
+keep winning games to earn ([`NO_BOND.md`](NO_BOND.md)).
 
 A registration carries no network location. An earlier revision required an
 `endpoint` string — a "where this miner can be reached" claim the chain stored and
@@ -1370,14 +1369,15 @@ never dialed — and it was removed in the revision that made pairing purely
 beacon-driven. It was harmless in isolation and corrosive in combination: the only
 thing that read it was an off-chain projection that let a relay steer a pairing,
 which is the pairing the chain then refused (sections 10.5 and 16.6), and in the
-meantime it published a permanent, enumerable address for every bonded identity.
+meantime it published a permanent, enumerable address for every registered identity.
 Where a miner runs is the relay's configuration and the operator's business. The
 engine string is the opposite case: a commitment the proofs are checked against,
 not an advertisement, and it stays.
 
-Clock witnesses register separately with `clock_witness_bond`. Their bond is
-the collateral for receipt equivocation. Testnet sets it low; mainnet raises it.
-Bonds are not a proof of personhood. They are a cost and a slashing target.
+Clock witnesses register separately, also bond-free, for only the transaction
+fee. A key that equivocates on a receipt can be removed from the quorum rather
+than slashed for a posted bond. Registration is not a proof of personhood; it is a
+standing, fee-only claim that keeps the key in the witness set.
 
 ### 13.4 Coinbase and maturity
 
@@ -1994,18 +1994,17 @@ A block's cost has three parts:
    capital. They make disposable identities expensive but do not make them
    impossible.
 
-The reward is the block subsidy plus fees. On mainnet the subsidy starts at 50
-coins and halves every 210,000 blocks, with a 21,000,000-coin cap. Genesis
-allocates 6 basis points of that cap (12,600 ZQWX) as three 4,200 ZQWX bootstrap
-tranches and no custom-token supply, so every C960 in existence is mined. Each
-tranche covers one initial standard-chess k=3 roster (2,150 ZQWX) and leaves
-2,050 for fees, top-ups and additional miners; the combined grant is not sized
-for full target throughput, so the roster is expected to grow from mined
-subsidies. The private keys are not in the repository; the manifest currently
-carries template addresses and hybrid public keys, and three custodians will
-replace them with their own public wallet data before launch. The custody and
-disbursement plan is in [`BOOTSTRAP.md`](BOOTSTRAP.md). Testnet and devnet rewards
-are valueless.
+The reward is the block subsidy plus net fees. On mainnet the subsidy starts at
+50 coins and halves every 210,000 blocks, with a 21,000,000-coin cap. Genesis
+allocates **nothing** at height 0: there is no premine and no custom-token
+supply, so every ZQWX and every C960 in existence is mined. A slice of each
+block's fees is routed to an **onboarding reserve** that pays a zero-balance
+account's first `register`/`availability`/`reveal` fees, and another slice is
+**burned**, so a miner can join without startup capital and fee money is recycled
+rather than minted. Because a network with no premine must still be able to
+re-seed itself after every miner leaves, the operations playbook is
+`docs/operations/REBOOTSTRAP.md`; the bond-free rationale is in
+[`NO_BOND.md`](NO_BOND.md). Testnet and devnet rewards are valueless.
 
 A stall is the one loss a seat can choose instead of playing on. It is
 **self-punishing** -- the flagged seat loses the game and earns nothing -- so
@@ -2028,7 +2027,7 @@ can produce a decisive game that passes every structural check, it earns a
 proof without competing against an independent miner. The protocol does **not**
 prevent this. It raises the cost and the chance of detection:
 
-- both seats must be registered and bonded;
+- both seats must be registered;
 - availability and reveals are public and consume epochs;
 - pairing is beacon-driven, so the operator cannot always choose its twin;
 - distinct opponents within a block, and unique game hashes and proof ids,
@@ -2038,9 +2037,9 @@ prevent this. It raises the cost and the chance of detection:
 - the winner must run an engine that can actually win the game.
 
 None of these proves that the two seats are independently controlled. A
-sufficiently rich operator can register many identities and accept the bond and
+sufficiently rich operator can register many identities and accept the fee and
 opportunity costs. The honest claim is that self-play is priced, not excluded.
-In per-bond terms the pair earns what a median honest miner earns, with no
+In per-seat terms the pair earns what a median honest miner earns, with no
 variance, and v1 has no mechanism that can tell a deliberately lost game from a
 badly played one; that is why the protocol does not pay anyone to adjudicate
 intent.
@@ -2049,17 +2048,18 @@ intent.
 
 Sybil resistance is economic, not cryptographic:
 
-- **Bonds.** Each miner and witness locks collateral. More identities means
-  more locked capital.
-- **Registration duration.** Identities cannot be created and discarded
-  instantly without cost.
+- **Engine cost.** A seat earns only when it wins, so each Sybil identity must
+  run an engine that actually plays; identity is bond-free, but a losing engine
+  earns nothing.
+- **Per-identity fees.** Every `register`, availability commit and reveal pays a
+  fee, so mass-producing identities still costs money even without a bond.
 - **The beacon.** Pairing is a pure function of the round's beacon and the
   roster, so an operator cannot pick an opponent; two identities one operator
   holds meet only when the draw says so, and a rematch the draw makes is played
   like any other. The chain stores no funding or hosting label, none steers a
   pair (`PROTOCOL.md` 7, `WHITEPAPER.md` 10.5), and no anti-rematch window
   survives either: separating a pair the beacon chose would be another input a
-  relay and a block have to agree on, for a saving the bond already prices.
+  relay and a block have to agree on, for a saving per-identity fees already price.
 - **Unique games.** A game can only be claimed once, so a fixed script cannot
   be replayed across many blocks.
 
@@ -2075,14 +2075,14 @@ claim otherwise.
 | Replay a famous game | Game hash uniqueness; certificate binding to seats and epoch | None if hashes are checked |
 | Claim someone else's win | Winner must equal block miner; seats and result signatures | None for a valid signature scheme |
 | Forge availability | Commit/reveal with chain-stored commitment; reveal window | Withholding still biases the entry set on a network without drand (devnet) |
-| Relay lies about a flag | Witness-signed receipts, quorum, bonds, slashing | A corrupted witness quorum can lie |
+| Relay lies about a flag | Witness-signed receipts, quorum, registration, bans | A corrupted witness quorum can lie |
 | Miner withholds a proof | Claim window; proof remains valid until expiry | Lost opportunity, not a safety break |
-| Long-range fork | A 2/3 bonded-weight epoch-boundary checkpoint is final and a conflicting branch is refused; equivocation burns the signer's bond | Below finality the tip is cumulative-work only, and a checkpoint needs a live roster quorum |
+| Long-range fork | A 2/3 win-weighted epoch-boundary checkpoint is final and a conflicting branch is refused; equivocation forfeits the signer's unvested rewards and bans it | Below finality the tip is cumulative-work only, and a checkpoint needs a live roster quorum |
 | Eclipse a node | A node names peers from several operators (`--peer`/`--peer-file`), warns when it has fewer than two, prefers a diversity heuristic for pairing, and caps untrusted table entries per host and subnet; seed discovery is opt-in and pinned to vetted addresses | Still no DHT and no automatic diversity enforcement in the table beyond the caps; an operator with one seed inherits that seed's liveness |
 | DoS the HTTP API | Validation before storage, size caps, peer bans | No auth, rate limiting or TLS |
 | Stolen wallet key | Passphrase-encrypted keyfile | Key compromise is identity compromise |
 | Quantum key recovery | One scheme: hybrid Ed25519 + ML-DSA-65 (6.5). Every account is a version-1 address over the full 32-byte digest, every spend carries both signatures, and certificates, results and evidence checkpoints are hybrid-signed | Breaking ML-DSA-65 is the only path; the scheme is younger than Ed25519 and its implementation surface is larger |
-| Weak engine / thrown game | Only a winner's proof is paid, so a bad engine loses and earns nothing | A colluding pair can trade legal wins; that is self-play, priced by the bond and pairing diversity |
+| Weak engine / thrown game | Only a winner's proof is paid, so a bad engine loses and earns nothing | A colluding pair can trade legal wins; that is self-play, priced by engine cost and per-identity fees |
 | Pool price manipulation (sandwich) | Every swap for a pool clears at one price per block, and `min_amount_out` cancels an order below its floor, so ordering inside the block buys nothing | A miner can still choose which orders to include and can trade around the block; the mempool is public (section 13.7) |
 | Fake bridge order or take | Both are hybrid-signed over canonical domain hashes and the book holds no funds; the counterparty verifies the ETH leg before moving its own coins, and a node with an Ethereum endpoint configured checks the receipt too and refuses a take it cannot confirm | A node without an endpoint relays a take it cannot disprove, and no consensus rule depends on a third-party RPC, so the maker must still read `getLock` itself before locking ZQWX |
 | Take flood or a take that outlives its swap | A take lapses with its ETH leg, is retired the moment a block claims or refunds its hash lock, and one keypair may hold at most `MAX_TAKES_PER_TAKER`; the book also caps its total at `MAX_TAKES` | A stuck take costs the maker time, not the order: it expires, and a settlement frees it sooner. Until then the order cannot be withdrawn |
@@ -2095,12 +2095,12 @@ final by attestation. A roster seat signs
 `H("sccp/v1/checkpoint", {network, height, block_hash})` for the block at an
 epoch end, where `block_hash` excludes the header's finality set. The
 attestations ride in a later block header; when the set reaches 2/3 of the
-eligible bonded weight, `State.finalized_height` advances and a node refuses to
+eligible win weight, `State.finalized_height` advances and a node refuses to
 adopt a heavier branch whose block at that height is different. Below the
 finalised checkpoint a deep reorg is still possible in principle if an attacker
-can produce more cumulative work, and a checkpoint with insufficient live bond
-weight simply lags. `slash_equivocation` burns the whole bonded balance of a
-seat that signs two different hashes for one height. `reorg_depth` remains a
+can produce more cumulative work, and a checkpoint with insufficient live win
+weight simply lags. `slash_equivocation` forfeits the seat's unvested rewards and
+bans it when it signs two different hashes for one height. `reorg_depth` remains a
 separate confirmation-depth policy; finality does not depend on it.
 
 ### 16.6 Privacy and anonymity
@@ -2108,7 +2108,7 @@ separate confirmation-depth policy; finality does not depend on it.
 There is none. Addresses are public keys, transactions are public, registration
 metadata may include an engine string, and matches reveal which miners played. A
 miner's address is linkable across epochs unless it rotates keys, and rotating
-keys costs new bonds and registration. The protocol is not a privacy system and
+keys costs a fresh registration and its fee. The protocol is not a privacy system and
 makes no confidentiality claim.
 
 A registration used to carry an `endpoint`, and that section is now a note on why
@@ -2117,7 +2117,7 @@ query enumerated every address in a roster, permanently, in the account leaf and
 the historic `register` transactions. It is gone (section 13.3). What a node still
 publishes about its own deployment it publishes in a relay config, which an
 operator can keep behind a proxy, a name or nothing at all. What none of that hides
-is the rest of the record — the key, the funder of the bond, the engine
+is the rest of the record — the key, the funding wallet, the engine
 fingerprint and the games themselves. Funding provenance in particular is derivable
 by anyone who reads transfers, which is exactly why it is reported rather than
 acted on (section 10.5).
@@ -2189,7 +2189,7 @@ strong chess. Do not describe a proof as "proof of honest play".
 | Constant-product DEX: pools, LP shares, swaps, reserves committed in `state_root` | Implemented |
 | ETH↔ZQWX bridge: consensus HTLCs, `EthHtlc` contract and Foundry tests, off-consensus order book, CLI and web flows | Implemented; the deployed ETH contract is operator configuration |
 | Browser wallet: hybrid ledger signing, certificates, bridge orders and takes | Implemented |
-| Finality: 2/3 bonded-weight epoch-boundary checkpoints, reorg refusal and `slash_equivocation` | Implemented; unaudited and not yet exercised on mainnet |
+| Finality: 2/3 win-weighted epoch-boundary checkpoints, reorg refusal and `slash_equivocation` | Implemented; unaudited and not yet exercised on mainnet |
 | GHCR image build and SSH testnet deploy workflow | Implemented |
 
 ### 17.2 Planned or incomplete
@@ -2348,7 +2348,7 @@ sccp --data-dir ./data miner reveal --network testnet \
 ```
 
 A missing reveal means the miner is not matchable and does not contribute to the
-beacon. The registration bond must be funded from spendable balance.
+beacon. Registration is bond-free; only the transaction fee comes from spendable balance.
 
 ### 18.6 Run the relay
 
@@ -2386,9 +2386,10 @@ protocol's own verifier and co-signs what it observed, serving its bundle on
 `GET /v1/matches/{match_id}/receipts`. The witness is read-only towards the
 relay: it cannot move a clock or a move, and a receipt the relay signed with no
 key at all is still co-signed and reported, because that attests to nothing on
-its own. Its key must be registered on chain with `register_witness`, which locks
-`clock_witness_bond` (1 testnet coin, 50 mainnet coins); only registered witness
-signatures count towards `clock_witness_quorum`. On mainnet, where the quorum is
+its own. Its key must be registered on chain with `register_witness`, which is
+bond-free (the transaction fee is the only cost); only registered witness
+signatures count towards `clock_witness_quorum`, and neither seat of the match
+counts, because a seat may not witness its own game. On mainnet, where the quorum is
 3, independent witnesses are what make a flag settleable without trusting the
 relay.
 
@@ -2511,7 +2512,7 @@ the engine-marked tests.
 | Term | Meaning |
 | --- | --- |
 | **Asset id** | A domain hash of a token's immutable identity: `H("sccp/v1/asset", {kind, ticket, decimals, ruleset})` for every custom token, including C960; derived rather than issued, and display names and tickers are not part of a token's identity |
-| **Availability** | A bonded commitment to be matchable in a future epoch |
+| **Availability** | A standing commitment to be matchable in a future epoch |
 | **Beacon** | Public epoch randomness derived from reveals (and optionally drand) |
 | **Block** | Header plus coinbase, transactions and win proofs |
 | **Bond** | Locked collateral for a miner or witness identity |
@@ -2537,9 +2538,9 @@ the engine-marked tests.
 | **Roster** | Miners with valid availability and reveals for an epoch |
 | **Seal** | Header hash work measured in leading zero bits |
 | **Self-play** | One operator controlling both seats of a match |
-| **Timeout claim** | Bonded assertion that an opponent's clock reached zero |
+| **Timeout claim** | Assertion that an opponent's clock reached zero |
 | **Transcript** | Certificate, signed moves, result, receipts and PGN |
-| **Witness** | Bonded key that signs clock receipts |
+| **Witness** | Registered key that signs clock receipts |
 | **Win proof** | Self-contained evidence that a miner won an eligible game |
 
 ---

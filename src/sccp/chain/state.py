@@ -1195,6 +1195,11 @@ class State:
         roster is the epoch snapshot stored when the epoch opened, so the answer
         is deterministic and epoch-stable; registered witnesses are standing
         (no expiry), so a lapsed lease can never empty this set again.
+
+        This is the *whole* set, which is what a node reports as coverage
+        (``/v1/status``). Evidence about a match is checked against it minus the
+        match's own two seats (:func:`sccp.protocol.clocks.independent_witness_keys`)
+        -- a seat can never witness its own match (audit H-03).
         """
         keys: dict[str, str] = {
             address: witness.public_key

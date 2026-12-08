@@ -149,8 +149,8 @@ and it can outlive the reason it was created.
    it, and prefer `gh auth refresh` over storing one.
 
 3. **The stack keys** — regenerate, re-fund and re-register the seats. There is no
-   in-place rotation: the bond belongs to the old key, so plan the move as a new
-   registration followed by a bond release, in that order.
+   in-place rotation: registration belongs to the old key, so plan the move as a new
+   registration from a freshly funded key.
 
 4. **The faucet key** — cannot be rotated without changing the network's genesis,
    by design. On a network with value, that is an argument for not having a

@@ -75,16 +75,15 @@ ssh sccp@proofofchess.com "curl -fsS http://127.0.0.1:8646/v1/matches | jq -r '.
 The deliberate time forfeit in the traffic fleet takes about ten minutes of play
 by design (`synthetic-miner-1` waits 36 s per move, so its 10+0 clock is gone
 after roughly seventeen of its own moves); a forfeit that never arrives means the
-witness quorum is not signing, so no bonded claim can be made. The relay must
+witness quorum is not signing, so no timeout claim can be made. The relay must
 report a `witness` address, not `null` — a relay without one signs no receipts
-and no timeout can ever be claimed. On a stack that has been up longer than
-`registration_epochs` (20 testnet epochs, roughly 50 minutes), the witnesses are
-no longer registered: `/v1/status` reports `witnesses: 0`, the four fixed seats
-have dropped out of the epoch roster, and the relay opens no rounds, so no game or
-proof can settle. Height still creeps forward on the drip's one-transaction
-heartbeat blocks, which is why a rising height is not evidence that matches are
-running. Seats are standing and bond-free (docs/design/NO_BOND.md §3), so they do
-not lapse; if `/v1/status` reports no witnesses the seat is *unregistered* (a reset
+and no timeout can ever be claimed. If the four fixed witness seats are missing,
+`/v1/status` reports `witnesses: 0`, the seats are absent from the epoch roster,
+and the relay opens no rounds, so no game or proof can settle. Height still creeps
+forward on the drip's one-transaction heartbeat blocks, which is why a rising
+height is not evidence that matches are running. Seats are standing and bond-free
+(docs/design/NO_BOND.md §3), so they do not lapse; if `/v1/status` reports no
+witnesses the seat is *unregistered* (a reset
 chain or a key that was never posted), which is a keeper problem first:
 `docker compose ps keeper`, then `docker compose logs keeper`. The chain accepts a
 registration from outside the stack too: `sccp miner register --engine ...` and
@@ -107,7 +106,7 @@ reason is the diagnosis:
 | Log line | Means |
 | --- | --- |
 | `stale` / `superseded` | the miner announced after another proof settled the block; harmless, and it retries |
-| `not registered` / `bond` | the seat's key in `stack` no longer matches the registration the chain holds, or the bootstrap registration expired after `registration_epochs` (20 testnet epochs) |
+| `not registered` / `bond` | the seat's key in `stack` no longer matches the registration the chain holds (a registration is standing and never expires, docs/design/NO_BOND.md §3), so re-register the key; the `bond` token is only the vestigial zero bond field |
 | `bad signature` / `invalid` | the miner and the relay disagree on the certificate — usually a mixed image |
 | nothing at all | the node is not mining: check it was started with `--mine` |
 
@@ -219,7 +218,7 @@ shows the old height with a moving API is a proxy cache, not a chain.
 ## What makes it worse
 
 - `docker compose down -v` "to get mining going": that is a chain reset, and it
-  destroys `stack` too. Every seat loses its bond and every reader's history is
+  destroys `stack` too. Every seat loses its registration and every reader's history is
   gone.
 - lowering `wins_required` or the target in the store to unstick an epoch — the
   next honest node rejects the chain from that block on;

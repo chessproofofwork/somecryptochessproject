@@ -1,8 +1,8 @@
 # Testnet operations runbook
 
-> **Bond-free (current).** The chain is bond-free and a seat no longer has a
-> lease: `min_bond`, `clock_witness_bond` and `min_timeout_bond` are zero on every
-> shipped network and nothing must be *renewed* (docs/design/NO_BOND.md). Any
+> **Bond-free (current).** The chain is bond-free: there is no `min_bond`, no
+> `clock_witness_bond` and no `min_timeout_bond` on any shipped network, and
+> nothing must be *renewed* (docs/design/NO_BOND.md). Any
 > guidance below about renewing leases, topping up a bond below a floor, or a
 > witness seat lapsing is **historical**: the keeper now only needs to keep
 > availability and reveals flowing, and clock-witness duty is folded into the
@@ -445,7 +445,7 @@ reveals alone, so a beacon this node produces is not drand-attested.
 
 Three witnesses are registered in the bootstrap chain: the relay itself
 (`witness-1`) and two independent services (`witness-2` on 8647, `witness-3` on
-8648). All three bond one coin and record the same hybrid key files in
+8648). All three are registered bond-free and record the same hybrid key files in
 `/stack/keys/witness-*.key`/`.pub`.
 
 ```bash
@@ -475,10 +475,13 @@ What each piece does:
 Race and reporting:
 
 - **the relay refuses to open a round** with a message like `epoch 12 has 0
-  active clock witness(es) and needs 1; refusing to pair` on testnet (`needs 3`
-  on mainnet). That is the pairing gate, not a bug: a flag signed by fewer
-  witnesses than `clock_witness_quorum` can never settle a `timeout_claim`, so
-  the relay stops instead of producing unplayable games. `curl -fsS
+  active clock witness(es) and needs 3; refusing to pair` on testnet (`needs 5`
+  on mainnet). That is the pairing gate, not a bug: the requirement is
+  `clock_witness_quorum` *plus the match's own two seats* -- both players are in
+  the epoch's witness set and neither may witness its own match -- so a flag
+  signed by fewer independent witnesses than `clock_witness_quorum` can never
+  settle a `timeout_claim`, and the relay stops instead of producing unplayable
+  games. `curl -fsS
   http://127.0.0.1:8645/v1/status | jq .witnesses` shows the count it is reading.
   Bring a witness back (`docker compose up -d witness-2 witness-3`), and the next
   poll opens the round by itself while its on-chain registration still exists.
@@ -508,7 +511,7 @@ Race and reporting:
 The deliberate time forfeit comes from the extra fleet: `synthetic-miner-1`
 waits 36 seconds before every move, so a 10+0 clock runs out after about
 seventeen of its own moves. Do not expect a flag before roughly ten minutes
-after the match starts. When it happens the opponent files a bonded claim and
+after the match starts. When it happens the opponent files a timeout claim and
 the node settles it; check with:
 
 ```bash
