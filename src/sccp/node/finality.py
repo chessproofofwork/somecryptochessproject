@@ -12,8 +12,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from sccp.chain.block import checkpoint_hash
-from sccp.chain.chain import Chain
+from sccp.chain.chain import Chain, StoredBlock
 from sccp.chain.finality import FinalityCheckpoint, checkpoint_height_for_tip, eligible_weights
+from sccp.chain.state import State, epoch_of
 from sccp.config import NetworkParams
 
 ROSTERLESS_LIMIT = 4096
@@ -43,7 +44,7 @@ class CheckpointWalker:
     the event loop starved, the health check timed out, and the supervisor
     restarted a node whose only work was walking the same boundaries again.
 
-    Two caches keep that from happening, and both are caches of a *pure function
+    Three caches keep that from happening, and all are caches of a *pure function
     of the branch*:
 
     * :attr:`_cached_tip` -- the answer for the tip it was computed at. Only a
@@ -52,6 +53,22 @@ class CheckpointWalker:
       by ``(height, block_hash)``. A later walk skips their replay and judges
       only what is new to it; the block hash makes a reorg a key that was never
       judged, so a replaced block is replayed rather than trusted.
+    * :attr:`_settled` -- the boundary the walk last settled on, with the
+      checkpoint it produced. A tip that moves inside an epoch does not move the
+      boundary, so the replay behind the answer is not made again -- see
+      :meth:`_settle`.
+
+    Between them the caches answer a walk the node has already made, but none of
+    them answers the *first* one: a restart empties them, and that walk still has
+    to decide every boundary above the finalized height. It decides them from the
+    epoch record instead of from a replay -- see :meth:`_can_have_roster` -- so
+    even a cold walk over a stretch of rosterless boundaries costs a dict lookup
+    per epoch rather than a replay per epoch. The stretch is the common case, not
+    the corner: availability is committed two epochs ahead, so a bootstrap
+    window, a fleet that stopped revealing and a chain stalled at a boundary all
+    leave the recent boundaries rosterless, and the deeper the walk goes the
+    longer each replay takes. A cold walk that eats the health check's budget is
+    a restart that empties the caches again.
     """
 
     chain: Chain
@@ -60,6 +77,9 @@ class CheckpointWalker:
     _cached: FinalityCheckpoint | None = field(default=None, repr=False, compare=False)
     _rosterless: dict[tuple[int, str], bool] = field(
         default_factory=dict, repr=False, compare=False
+    )
+    _settled: tuple[int, str, FinalityCheckpoint] | None = field(
+        default=None, repr=False, compare=False
     )
 
     def latest(self) -> FinalityCheckpoint | None:
@@ -74,24 +94,79 @@ class CheckpointWalker:
 
     def _walk(self) -> FinalityCheckpoint | None:
         """One walk back over the boundaries this node has not judged yet."""
+        state = self.chain.state
         height = checkpoint_height_for_tip(self.chain.height, self.params)
-        while height is not None and height > self.chain.state.finalized_height:
+        while height is not None and height > state.finalized_height:
             stored = self.chain.block_at_height(height)
             if stored is not None:
                 key = (height, stored.block_hash)
                 if key not in self._rosterless:
-                    state = self.chain.state_of(stored)
-                    if eligible_weights(state, height):
-                        return FinalityCheckpoint(
-                            height=height,
-                            block_hash=checkpoint_hash(stored.header),
-                            state=state,
-                        )
-                    self._remember_rosterless(key)
+                    if not self._can_have_roster(state, height):
+                        # Proven rosterless by the epoch record alone: the
+                        # replay would re-derive the same empty answer.
+                        self._remember_rosterless(key)
+                    else:
+                        checkpoint = self._settle(stored, height)
+                        if checkpoint is not None:
+                            return checkpoint
+                        self._remember_rosterless(key)
             height -= self.params.epoch_length
             if height < 0:
                 break
         return None
+
+    def _settle(self, stored: StoredBlock, height: int) -> FinalityCheckpoint | None:
+        """The checkpoint at ``stored``, or ``None`` if its roster cannot attest.
+
+        Settling is a replay, because the checkpoint carries the state the
+        boundary produced and that state is what weighs the roster. The answer
+        changes only when the *boundary* does, and a tip that moves inside an
+        epoch leaves the boundary where it was, so the last one is kept: across a
+        stretch of rosterless boundaries the walk settles on the same old
+        checkpoint every block, and replaying it once per block is a cost that
+        grows with the chain exactly like the walk it replaced. A reorg replaces
+        the block, and with it the key, so a checkpoint from the branch this node
+        used to be on is never served.
+        """
+        settled = self._settled
+        if settled is not None and settled[0] == height and settled[1] == stored.block_hash:
+            return settled[2]
+        boundary = self.chain.state_of(stored)
+        if not eligible_weights(boundary, height):
+            return None
+        checkpoint = FinalityCheckpoint(
+            height=height,
+            block_hash=checkpoint_hash(stored.header),
+            state=boundary,
+        )
+        self._settled = (height, stored.block_hash, checkpoint)
+        return checkpoint
+
+    def _can_have_roster(self, state: State, height: int) -> bool:
+        """Whether the boundary at ``height`` could have a roster, without replaying it.
+
+        :func:`sccp.chain.finality.eligible_weights` starts from the epoch
+        record's roster and returns nothing unless that record is *matchable*,
+        so a boundary whose epoch record is missing or unmatched is rosterless in
+        **every** state that contains it -- including the one a replay would
+        build. Both fields are written once, when the epoch opens, and never
+        rewritten (``ended_at_height`` is the record's only mutable field), so
+        the tip's copy of the record answers for the boundary and saves the
+        replay that would have proved it.
+
+        A walk back over a stretch of unmatched epochs -- the bootstrap window
+        above all, but also any epoch the fleet left without availability -- then
+        costs one dict lookup per epoch instead of one replay per epoch, which is
+        what keeps the *first* walk after a restart affordable.
+
+        It is a necessary condition, not the decision: an epoch whose record is
+        matchable may still have no eligible seat once its own state is read
+        (every seat banned since, or the roster emptied by a reorg), so the
+        boundary is replayed and :func:`~sccp.chain.finality.eligible_weights`
+        still settles it there.
+        """
+        record = state.epochs.get(epoch_of(height, self.params))
+        return record is not None and record.matchable
 
     def _remember_rosterless(self, key: tuple[int, str]) -> None:
         """Note that a boundary has no eligible roster, keeping the note small.

@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from sccp.chain.block import block_hash, checkpoint_hash
+from sccp.chain.block import block_hash, bootstrap_end_height, checkpoint_hash
 from sccp.chain.chain import Chain
 from sccp.chain.finality import (
     FinalityCheckpoint,
@@ -64,8 +64,10 @@ def _mine(
     transaction: Transaction | None = None,
     proof: Any = None,
     timestamp: int | None = None,
+    pool: Mempool | None = None,
 ) -> Any:
-    pool = Mempool(params=chain.params, tip_state=chain.state, book=chain.book)
+    if pool is None:
+        pool = Mempool(params=chain.params, tip_state=chain.state, book=chain.book)
     if transaction is not None:
         pool.add_transaction(transaction)
     if proof is not None:
@@ -451,7 +453,7 @@ def test_one_third_is_not_a_quorum_and_two_thirds_is() -> None:
     assert threshold_reached(2, 3) is True
 
 
-def test_a_walk_over_rosterless_boundaries_is_not_repeated_on_every_poll(
+def test_a_walk_over_unmatched_epochs_replays_nothing_and_is_not_repeated(
     protocol_params: NetworkParams,
     protocol_book: OpeningBook,
     monkeypatch: pytest.MonkeyPatch,
@@ -467,9 +469,14 @@ def test_a_walk_over_rosterless_boundaries_is_not_repeated_on_every_poll(
     event loop starved, the health check timed out and the supervisor restarted
     a node that was only ever walking the same boundaries again.
 
-    The answer is a property of the branch, so it is kept until the tip moves,
-    and a boundary already judged to have no roster is not replayed at all. Both
-    are asserted here by counting the replays themselves.
+    Two things are asserted here, because they answer two different walks. The
+    *first* walk after a restart finds the caches empty, so it may not pay a
+    replay to learn what the epoch record already says: an epoch that never
+    opened a matchable roster is rosterless in every state it has, and the walk
+    reads that from the tip instead of deriving it again. Every walk after it
+    is answered by the branch it was computed on, and a boundary already judged
+    to have no roster is not replayed at all. Both are asserted here by counting
+    the replays themselves.
     """
     params = NetworkParams.model_validate({**protocol_params.model_dump(), "epoch_length": 5})
     genesis_block, genesis_state = load_test_genesis(GENESIS_DIR / "devnet.json", params)
@@ -512,7 +519,7 @@ def test_a_walk_over_rosterless_boundaries_is_not_repeated_on_every_poll(
     )
 
     assert service.latest_finality_checkpoint() is None
-    assert replayed == [19, 14, 9, 4], "the walk did not judge every boundary back to genesis"
+    assert replayed == [], "an epoch that never opened a roster is judged without a replay"
     assert len(walked) == 1
 
     replayed.clear()
@@ -528,8 +535,158 @@ def test_a_walk_over_rosterless_boundaries_is_not_repeated_on_every_poll(
 
     replayed.clear()
     assert service.latest_finality_checkpoint() is None
-    assert replayed == [24], "only the boundary this node had not judged is replayed"
+    assert replayed == [], "the boundary the node had not judged needs no replay either"
     assert len(walked) == 2, "a new block must be walked exactly once"
+
+
+def test_a_rosterless_stretch_does_not_replay_the_settled_boundary_per_block(
+    protocol_params: NetworkParams,
+    protocol_book: OpeningBook,
+    protocol_accounts: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The checkpoint stops moving before the tip does, and must stop costing too.
+
+    A fleet that stops committing availability leaves the recent boundaries
+    rosterless, so the walk settles on an old checkpoint and keeps settling on it
+    while the tip climbs. That boundary is the same one every block, but the tip
+    it is looked up from is new every block, so the replay behind the answer is
+    paid again every block -- the walk's cost, moved from the first poll to every
+    poll after it, and growing with the chain exactly as before. The state a
+    boundary produced is a property of the branch, so it is kept and a block that
+    lands inside the epoch is answered from it.
+    """
+    params = NetworkParams.model_validate({**protocol_params.model_dump(), "epoch_length": 5})
+    genesis_block, genesis_state = load_test_genesis(GENESIS_DIR / "devnet.json", params)
+    chain = Chain(
+        params=params,
+        genesis_block=genesis_block,
+        genesis_state=genesis_state,
+        book=protocol_book,
+    )
+    faucet = faucet_keypair("devnet")
+    miner = protocol_accounts["carol"].keypair
+    seats = {"alice": "11" * 32, "bob": "22" * 32}
+    alice = encode_address(protocol_accounts["alice"].keypair.public_key_bytes, params)
+
+    # Fund and register both seats at once: nothing can be matched before
+    # registration, and inside the bootstrap window a block still carries a
+    # whole epoch's worth of transactions.
+    pool = Mempool(params=params, tip_state=chain.state, book=chain.book)
+    for name in seats:
+        keypair = protocol_accounts[name].keypair
+        funded = encode_address(keypair.public_key_bytes, params)
+        pool.add_transaction(
+            WalletService(params, pool.projection).build_transfer(faucet, funded, 10 * COINS)
+        )
+        pool.add_transaction(
+            WalletService(params, pool.projection).build_register(keypair, engine="mock-v1")
+        )
+    _mine(chain, miner, pool=pool)
+
+    # A healthy fleet: commit availability and reveal once per epoch, which is
+    # once per target epoch and so never a conflicting duplicate. Availability
+    # names the epoch two ahead and the reveal the one after the next, so each
+    # of the commits below opens the epoch it covers with a roster. This is also
+    # the last stretch where a block may carry more than one transaction: past
+    # the bootstrap window this miner has no proof, so its blocks are heartbeats
+    # with a one-transaction body.
+    while chain.height + 1 < bootstrap_end_height(params):
+        pool = Mempool(params=params, tip_state=chain.state, book=chain.book)
+        if (chain.height + 1) % params.epoch_length == 0:
+            epoch = epoch_of(chain.height + 1, params)
+            for name, secret in seats.items():
+                keypair = protocol_accounts[name].keypair
+                pool.add_transaction(
+                    WalletService(params, pool.projection).build_availability(
+                        keypair, nonce_secret=secret, max_games=params.rounds_per_epoch
+                    )
+                )
+                # A reveal may only name an epoch with a commitment behind it,
+                # and the first epochs have none yet.
+                if protocol_accounts[name].address in pool.projection.availability.get(
+                    epoch + 1, {}
+                ):
+                    pool.add_transaction(
+                        WalletService(params, pool.projection).build_reveal(
+                            keypair, secret, epoch=epoch + 1
+                        )
+                    )
+        if pool.pending_transaction_count == 0:
+            pool.add_transaction(_transfer(chain, faucet, alice))
+        _mine(chain, miner, pool=pool)
+
+    # The fleet goes quiet. No availability is committed, so every boundary
+    # after the last epoch it covered has nobody to attest it.
+    for _ in range(4 * params.epoch_length):
+        _mine(chain, miner, transaction=_transfer(chain, faucet, alice))
+    rostered = max(epoch for epoch, record in chain.state.epochs.items() if record.matchable)
+    assert rostered >= params.availability_lead, "the fleet never opened a roster"
+    assert chain.state.epochs[rostered + 1].matchable is False
+    assert chain.state.current_epoch() - rostered >= 2, "the walk must cross rosterless boundaries"
+    assert chain.state.finalized_height == 0
+
+    replayed: list[int] = []
+    walk_one_boundary = Chain.state_of
+
+    def counting(self: Chain, stored: Any, *args: Any, **kwargs: Any) -> Any:
+        replayed.append(stored.height)
+        return walk_one_boundary(self, stored, *args, **kwargs)
+
+    monkeypatch.setattr(Chain, "state_of", counting)
+    service = NodeService(
+        params=params,
+        chain=chain,
+        mempool=Mempool(params=params, tip_state=chain.state, book=chain.book),
+    )
+
+    checkpoint = service.latest_finality_checkpoint()
+    assert checkpoint is not None, "the walk did not reach the last rostered boundary"
+    assert checkpoint.height == epoch_end_height(rostered, params)
+    assert replayed == [checkpoint.height], "settling replays the boundary it settles on"
+
+    for _ in range(3):
+        # Blocks inside (or past) the quiet stretch: the newest rostered
+        # boundary has not moved, so the answer and its state are still good.
+        _mine(chain, miner, transaction=_transfer(chain, faucet, alice))
+        replayed.clear()
+        assert service.latest_finality_checkpoint() == checkpoint
+        assert replayed == [], "a block replayed a settled boundary it did not move"
+
+
+def test_a_matchable_boundary_is_replayed_once_and_then_remembered(
+    live_chain: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The shortcut rules epochs *out*; the checkpoint's own boundary is still read.
+
+    The epoch record proves a rosterless boundary without a replay, but it cannot
+    weigh a roster: the weights come from ``miner_stats`` in the state the
+    boundary produced, so the boundary the walk settles on is replayed. That
+    replay is the walk's irreducible cost and the reason the answer is memoised,
+    so it is asserted to happen once per boundary rather than once per poll.
+    """
+    chain = live_chain.chain
+    replayed: list[int] = []
+    walk_one_boundary = Chain.state_of
+
+    def counting(self: Chain, stored: Any, *args: Any, **kwargs: Any) -> Any:
+        replayed.append(stored.height)
+        return walk_one_boundary(self, stored, *args, **kwargs)
+
+    monkeypatch.setattr(Chain, "state_of", counting)
+    service = NodeService(
+        params=chain.params,
+        chain=chain,
+        mempool=Mempool(params=chain.params, tip_state=chain.state, book=chain.book),
+    )
+
+    checkpoint = service.latest_finality_checkpoint()
+    assert checkpoint is not None
+    assert replayed == [checkpoint.height], "the settled boundary is replayed exactly once"
+
+    replayed.clear()
+    assert service.latest_finality_checkpoint() == checkpoint
+    assert replayed == [], "a poll on the same tip replays nothing"
 
 
 def test_a_new_block_invalidates_the_cached_checkpoint(
