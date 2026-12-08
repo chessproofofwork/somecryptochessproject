@@ -303,9 +303,7 @@ class BlockBuilder:
         )
         # Mirror ``connect_block``: a slice of the fees is burned (credited to no
         # account, recorded in ``burned``) rather than paid to the miner.
-        burn_share = (
-            fees * params.fee_burn_bps // 10_000 if params.fee_burn_active(height) else 0
-        )
+        burn_share = fees * params.fee_burn_bps // 10_000 if params.fee_burn_active(height) else 0
         value = subsidy - witness_slice + fees - reserve_share - burn_share
         coinbase = make_coinbase(
             miner,

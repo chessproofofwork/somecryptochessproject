@@ -258,9 +258,7 @@ def test_a_block_burns_a_slice_of_its_fees() -> None:
         params, block.header.height, proofs=block.proofs, minted=genesis_state.minted
     )
     assert block.coinbase is not None
-    assert (
-        block.coinbase.payload["amount"] == subsidy + transfer.fee - reserve_share - burn_share
-    )
+    assert block.coinbase.payload["amount"] == subsidy + transfer.fee - reserve_share - burn_share
 
 
 def test_fee_burn_respects_its_activation_height() -> None:
