@@ -382,7 +382,7 @@ Anvil (chain id `31337`), testnet to Sepolia (`11155111`) and mainnet to Ethereu
 
 ## 5. Repository layout
 
-Every module below ships in the 0.71.0 tree. Comments name the module's main
+Every module below ships in the 0.72.0 tree. Comments name the module's main
 responsibility rather than a construction phase.
 
 ```text
@@ -469,7 +469,8 @@ responsibility rather than a construction phase.
 │   │                             # pairing, transcripts, verification and
 │   │                             # commitments
 │   ├── chain/                    # tx, blocks, state, mempool, fork choice,
-│   │                             # storage, difficulty, timeouts, genesis
+│   │                             # storage, difficulty, timeouts, slashing,
+│   │                             # genesis
 │   ├── node/                     # FastAPI app, gossip, services, faucet,
 │   │                             # drand feed, proof settler (routes in node/api/)
 │   ├── miner/                    # matchmaker/relay, block builder, engine miner

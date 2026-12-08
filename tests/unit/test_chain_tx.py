@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from sccp.chain.state import State
+from sccp.chain.state import State, epoch_of
 from sccp.chain.tx import (
     TxFailure,
     apply_transaction,
@@ -370,13 +370,21 @@ def test_update_registration_needs_a_registration(
 def test_register_witness_is_standing_and_costs_only_the_fee(
     ledger: State, protocol_accounts: Mapping[str, Any]
 ) -> None:
-    """A witness seat counts toward quorum for as long as the record exists."""
+    """A witness seat counts toward quorum from the next epoch, for the fee only.
+
+    Standing means no expiry, not that the seat counts retroactively: it must
+    already be in the ledger when an epoch opens, so the epoch of the
+    registration's own block is the one epoch it cannot serve (audit H-06).
+    """
     alice = protocol_accounts["alice"]
     wallet = _wallet(ledger)
     first = wallet.build_register_witness(alice.keypair)
     _check(first, ledger)
     apply_transaction(ledger, first, height=HEIGHT)
-    assert set(ledger.active_witnesses(0)) == {alice.address}
+    assert ledger.witnesses[alice.address].registered_at_height == HEIGHT
+    registered = epoch_of(HEIGHT, ledger.params)
+    assert set(ledger.active_witnesses(registered)) == set()
+    assert set(ledger.active_witnesses(registered + 1)) == {alice.address}
     assert set(ledger.active_witnesses(10**9)) == {alice.address}
     assert "bond" not in first.payload
 

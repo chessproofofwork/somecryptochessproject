@@ -5,6 +5,67 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
+## [0.72.0] - 2026-12-08
+
+Two findings from the 2026-12-08 logic/consensus audit
+(`docs/audits/BUG_REPORT_12_8_26.md`): a clock-witness quorum anyone could buy,
+and a slash that took the native coinbase but left the token one to vest.
+Consensus rules change for both, so this is a coordinated upgrade: blocks that
+relied on a mid-epoch witness registration, or on a slashed seat's
+`immature_assets` queue, no longer validate.
+
+### Fixed
+
+- **A witness seat must predate the epoch it signs for (H-06).**
+  `State.active_witnesses` counted every standing registration for every epoch,
+  and `register_witness` costs one `min_fee` with no bond, no win and no history.
+  A claimant could therefore buy the quorum that certified its own
+  `time_forfeit` win -- one fee per puppet against the 10% subsidy slice the
+  settling block pays the witnesses -- and the claim path accepted it because
+  nothing looked at *when* the seat was bought. The set now counts a
+  registration only if `registered_at_height < epoch_start_height(epoch)`, which
+  is already derivable from the params and needs no new field in the rules hash;
+  roster members qualify by construction, because the roster is the epoch's
+  opening snapshot. Genesis-state registrations count from epoch 0.
+- **Clock evidence is verified against the witness set, not against every key
+  (H-06).** `ProofContext.public_keys` -- the wider map that certifies the
+  players' seat and result signatures -- was also what `verify_win_proof` used
+  for `clock_evidence` and move evidence, so a key with no witness standing at
+  all still verified a flag receipt on the proof path. `ProofContext` now
+  carries `witnesses` separately (the chain passes the age-gated set; a light
+  client that knows only the roster keeps the old fallback).
+- **The witness slice pays only seats that could witness the epoch (H-06).**
+  `witness_forfeit_payouts` paid every address a claim named, so the block a
+  forged claim settled reimbursed the seat bought to forge it. Payouts are now
+  intersected with the proof epoch's witness set.
+- **A slash forfeits the token coinbase too (M-08).** `apply_slash`
+  (clock-witness equivocation) and `apply_equivocation` (finality) emptied
+  `Account.immature` and `Account.coinbase_queue` and stopped, leaving
+  `Account.immature_assets` and `Account.asset_coinbase_queue` intact: the seat
+  kept every unit of a variant-token reward and `release_matured` handed it over
+  as spendable, transferable tokens while it served its `ban_blocks` sentence.
+  Both appliers now call `chain/slashing.py:forfeit_pending_rewards`, which
+  empties both ledgers, and the burn is recorded in the new
+  `State.burned_assets` (the token half of `State.burned`, snapshot-persisted,
+  not a leaf of `state_root`).
+
+### Changed
+
+- `State.burned_assets` joins `State.minted_assets` in snapshots, is validated
+  on construction and restored from older snapshots as empty.
+- The rules above are enforced in one place each: `active_witnesses` for the age
+  gate (the claim path, the proof context, the witness payouts and the
+  `/v1/status` coverage count all read it), and `chain/slashing.py` for the
+  forfeit, so the two appliers cannot drift apart again.
+  `docs/design/PROTOCOL.md` §8.4/§10.4 and `docs/design/NO_BOND.md` §3/§5 state
+  both rules.
+- Regression tests: `test_poc_audit_12_8.py` (a puppet registered inside the
+  match's own epoch is refused, the same bundle settles once the seat predates
+  it, and the proof context carries the gated set), `test_chain_block.py`
+  (ineligible witnesses are not paid), `test_chain_timeout.py` and
+  `test_chain_finality.py` (both coinbase ledgers forfeited, nothing vests during
+  the ban), `test_chain_tx.py` (a registration counts from the next epoch).
+
 ## [0.71.0] - 2026-12-08
 
 The node stops replaying epoch boundaries it has already judged. A status poll

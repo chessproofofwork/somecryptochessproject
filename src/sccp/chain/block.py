@@ -412,6 +412,12 @@ def witness_forfeit_payouts(
     same reason the old stall slash was deterministic. Witnesses are read from
     the finalised claim's ``clock_evidence.final.witnesses``; a proof that names no
     claim (or a block with no time-forfeit) pays nobody.
+
+    A named address is paid only when it could have witnessed the epoch the
+    proof's certificate belongs to (:meth:`State.active_witnesses`, which applies
+    the age rule and the roster fold). Paying every address a claim names would
+    reimburse a seat bought inside that epoch for the very block it helped forge
+    (audit H-06).
     """
     if subsidy <= 0:
         return {}
@@ -432,7 +438,12 @@ def witness_forfeit_payouts(
         evidence = claim.clock_evidence if claim is not None else proof.clock_evidence
         if evidence is None:
             continue
-        witnesses.update(signature.witness for signature in evidence.final.witnesses)
+        eligible = work.active_witnesses(proof.certificate.epoch)
+        witnesses.update(
+            signature.witness
+            for signature in evidence.final.witnesses
+            if signature.witness in eligible
+        )
     if not witnesses:
         return {}
     ordered = sorted(witnesses)
@@ -725,6 +736,11 @@ def _proof_context(
             for address, member in record.roster.items()
         },
         public_keys=work.public_keys(),
+        # Seat and result signatures are checked against every key the chain
+        # trusts, but the clock evidence is a witness statement: it must come
+        # from the seats that could witness this epoch, which is the roster plus
+        # the registrations that predate it (audit H-06).
+        witnesses=work.active_witnesses(record_epoch),
         book=book,
         quotas=record.quotas,
         availability=record.availability,

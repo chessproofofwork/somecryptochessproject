@@ -283,6 +283,9 @@ def test_finality_equivocation_forfeits_pending_rewards_and_resets_weight(
     alice_account = state.ensure(alice.address)
     alice_account.immature = 10 * COINS
     alice_account.coinbase_queue = [(1, 10 * COINS)]
+    # The token leg is unvested earnings too (audit M-08).
+    alice_account.immature_assets["c960"] = 10 * COINS
+    alice_account.asset_coinbase_queue = [(1, 10 * COINS, "c960")]
     state.stats(alice.address).wins = 7
     immature = alice_account.immature
     faucet = live_chain.faucet
@@ -306,9 +309,12 @@ def test_finality_equivocation_forfeits_pending_rewards_and_resets_weight(
     account = state.account(alice.address)
     assert account.immature == 0
     assert account.coinbase_queue == []
+    assert account.immature_assets == {}
+    assert account.asset_coinbase_queue == []
     assert state.stats(alice.address).wins == 0
     assert account.banned_until == 4 + chain.params.ban_blocks
     assert state.burned == burned + immature
+    assert state.burned_assets == {"c960": 10 * COINS}
     assert alice.address not in state.witnesses
 
     same = sign_attestation(

@@ -50,10 +50,22 @@ def timeout_state(protocol_params: NetworkParams, protocol_accounts: Mapping[str
 
 
 def test_active_witnesses_are_standing_and_need_no_bond(timeout_state: State) -> None:
-    """A witness is standing: active at any epoch (NO_BOND §3)."""
+    """A witness is standing: active at any epoch after the one it registered in.
+
+    Standing means no expiry, not that a seat counts for every epoch: a seat must
+    already be in the ledger when the epoch opens, so a registration at height 0
+    counts for epoch 0 (genesis precedes it) and for every later epoch, while the
+    epoch of the registration's own block is the last one it cannot serve.
+    """
     address = next(iter(timeout_state.witnesses))
     assert set(timeout_state.active_witnesses(0)) == {address}
     assert set(timeout_state.active_witnesses(1_000_000)) == {address}
+    timeout_state.witnesses[address] = WitnessRecord(
+        public_key=timeout_state.witnesses[address].public_key,
+        registered_at_height=HEIGHT,
+    )
+    assert address not in timeout_state.active_witnesses(timeout_state.current_epoch())
+    assert address in timeout_state.active_witnesses(timeout_state.current_epoch() + 1)
 
 
 def _owner(match: Any, address: str) -> str:
@@ -448,6 +460,11 @@ def test_an_equivocating_witness_forfeits_its_unvested_earnings(
     # A slash without a bond burns what the seat has not yet vested.
     timeout_state.account(address).immature = 5 * COINS
     timeout_state.account(address).coinbase_queue.append((HEIGHT, 5 * COINS))
+    # A variant coinbase is unvested earnings too, so the slash takes the token
+    # ledger as well: leaving it behind let ``release_matured`` hand the seat
+    # spendable tokens while it served its ban (audit M-08).
+    timeout_state.account(address).immature_assets["c960"] = 5 * COINS
+    timeout_state.account(address).asset_coinbase_queue.append((HEIGHT, 5 * COINS, "c960"))
     burned_before = timeout_state.burned
     tx = _slash_tx(signed_match, _receipts(signed_match))
     validate_transaction(tx, timeout_state.params, timeout_state, height=HEIGHT)
@@ -456,8 +473,16 @@ def test_an_equivocating_witness_forfeits_its_unvested_earnings(
     assert address not in timeout_state.witnesses
     assert timeout_state.account(address).immature == 0
     assert timeout_state.account(address).coinbase_queue == []
+    assert timeout_state.account(address).immature_assets == {}
+    assert timeout_state.account(address).asset_coinbase_queue == []
     assert timeout_state.account(address).banned_until == HEIGHT + DEVNET.ban_blocks
     assert timeout_state.burned == burned_before + 5 * COINS
+    assert timeout_state.burned_assets == {"c960": 5 * COINS}
+
+    # Nothing vests while the ban runs: the token queue is gone, not deferred.
+    mature = HEIGHT + DEVNET.coinbase_maturity
+    assert timeout_state.release_matured(mature) == 0
+    assert timeout_state.account(address).assets.get("c960", 0) == 0
 
 
 def test_slash_needs_two_different_receipts_from_a_registered_witness(

@@ -28,6 +28,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import NoReturn
 
+from sccp.chain.slashing import forfeit_pending_rewards
 from sccp.chain.state import State, TimeoutClaimRecord
 from sccp.crypto.keys import verify_domain
 from sccp.crypto.pq import ed25519_public_key
@@ -378,18 +379,18 @@ def apply_slash(state: State, tx: Transaction, height: int) -> None:
 
     There is no bond to burn (docs/design/NO_BOND.md §5): the seat forfeits its
     unvested coinbase earnings, its finality weight (``miner_stats.wins``) resets
-    to zero, and it is banned for ``ban_blocks``.
+    to zero, and it is banned for ``ban_blocks``. "Its unvested earnings" means
+    *both* coinbase ledgers -- the native subsidy and any variant coinbase the
+    seat has mined but not yet vested -- so a slashed witness cannot keep a token
+    queue that vests while it sits out the ban (audit M-08).
     """
     address, _key = validate_slash(state, tx, height)
+    forfeit_pending_rewards(state, address)
     account = state.ensure(address)
-    forfeited = account.immature
-    account.immature = 0
-    account.coinbase_queue.clear()
     stats = state.miner_stats.get(address)
     if stats is not None:
         stats.wins = 0
     account.banned_until = max(account.banned_until, height + state.params.ban_blocks)
-    state.burned += forfeited
     state.witnesses.pop(address, None)
 
 
