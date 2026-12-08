@@ -5,6 +5,47 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
+## [0.71.0] - 2026-12-08
+
+The node stops replaying epoch boundaries it has already judged. A status poll
+asked for the latest finality checkpoint, and the walk that answers it went back
+over every rosterless boundary above the finalized height, replaying each one to
+find out it had no roster: 46 replays and 5.4 seconds of CPU per poll on testnet
+at height 233, on a timer, with no traffic. The event loop starved, `/v1/status`
+timed out, and the supervisor restarted a node whose only work was walking the
+same boundaries again.
+
+### Fixed
+
+- **The cold walk reads the epoch record instead of replaying the boundary.**
+  `eligible_weights()` starts from the boundary epoch's record and returns
+  nothing unless that record is matchable, and the record's roster fields are
+  written once when the epoch opens. An unmatched or missing record therefore
+  proves the boundary rosterless in every state that contains it, so
+  `CheckpointWalker._can_have_roster()` settles it from the tip's copy of the
+  record -- one dict lookup per epoch rather than one replay per epoch. This is
+  the part that survives a restart, when the caches are empty.
+- **The settled boundary is remembered across polls.** `_settle()` memoises the
+  boundary the walk last settled on, keyed by `(height, block_hash)`. A tip that
+  moves inside an epoch does not move the boundary, so the replay behind the
+  answer is not made again; a reorg replaces the block and with it the key, so a
+  checkpoint from the abandoned branch is never served.
+
+### Changed
+
+- On a 250-block chain with 50 boundaries and rosters only through epoch 4, a
+  cold walk drops from 46 replays / 7078 ms to 1 replay / 33 ms, and the walks
+  that follow a new tip drop from 1 replay each to none. No consensus rule, wire
+  format or state root changes; the fix is confined to `src/sccp/node/finality.py`.
+
+### Tests
+
+- `test_chain_finality.py` gains a rosterless-stretch test (the first walk
+  replays exactly the settled boundary, later blocks replay nothing), a
+  matchable-boundary test (replayed once, then remembered) and an
+  unmatched-epochs test (nothing replayed, nothing repeated). Removing the memo
+  fails the new test.
+
 ## [0.70.0] - 2026-12-08
 
 Block fees can now be burned. A configurable slice of each block's fees is
