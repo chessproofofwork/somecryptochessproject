@@ -35,6 +35,14 @@ price model for ZQWX; a token with no market has no price to model.
 | `rounds_per_epoch` | 3 | 5 |
 | `epoch_length` (blocks) | 5 | 20 |
 | `coinbase_maturity` (blocks) | 40 | 100 |
+| `bootstrap_end_height` (last proofless block) | 19 | 101 |
+
+The last row is the bootstrap window (WHITEPAPER §5.2): the blocks that pay the
+subsidy without carrying a proof. Mainnet's window is the maturity floor rather
+than the epoch bound, because the coin credited at height 1 is spendable only at
+101 and a premine-free chain cannot pay a fee before that -- so its first 101
+blocks mint 5,050 ZQWX without a proof, and the first fee-paying heartbeat block
+is 102. Testnet and devnet allocate a faucet at genesis and keep the epoch bound.
 
 The mainnet schedule sums to exactly the cap, which is why the two numbers were
 chosen together: `50 × 210,000 × 2 = 21,000,000`. Each halving halves the

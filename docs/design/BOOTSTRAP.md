@@ -237,6 +237,24 @@ The superseded policy above assumed a genesis grant. With the premine removed,
 a chain whose miners all leave is restarted by people who already hold coins,
 using three consensus controls and one operational playbook. None mints a coin.
 
+- **A bootstrap window that reaches the first spendable coin
+  (`bootstrap_covers_maturity`).** The window is what lets a chain start with no
+  premine at all, and it has to outlast `coinbase_maturity`, not just the epoch
+  schedule. A roster is built from `register` / `availability` / `reveal`
+  transactions, every transaction pays a fee, and the only balance a premine-free
+  chain can pay one with is a coinbase older than `coinbase_maturity`. The first
+  coinbase is credited at height 1 and spendable at `1 + coinbase_maturity`, so
+  mainnet's window ends at 101 (its 79-block epoch bound plus 21 blocks) and its
+  first 101 blocks mint 5,050 ZQWX prooflessly. With the epoch bound alone the
+  chain would owe three proofs at height 80, no account on it could buy the
+  transactions that produce one, and the reserve would stay empty too, because it
+  only ever receives a slice of fees already paid
+  (`docs/audits/GOAL_ALIGNMENT_12_8_26.md` GA-12-01). Testnet and devnet allocate
+  the faucet at genesis, so a fee is payable from height 0 and they keep the
+  epoch bound; the parameter is what records the difference, and
+  `tests/unit/test_coldstart.py` fails if a network with no genesis allocation
+  sets it aside.
+
 - **Proof-aware retarget (`proof_starvation_retarget`).** Difficulty normally
   reads only block spacing, so a chain kept alive by heartbeat blocks at the
   target cadence looks "on schedule" and `wins_required` never falls. A 2-3 seat

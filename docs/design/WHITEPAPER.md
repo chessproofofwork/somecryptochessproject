@@ -282,7 +282,8 @@ proof-bearing block is in epoch 4.
 The chain encodes that fact as:
 
 ```text
-bootstrap_end_height = epoch_end(first_matchable_epoch + 1)
+bootstrap_end_height = max(epoch_end(first_matchable_epoch + 1),
+                           coinbase_maturity + 1)   if bootstrap_covers_maturity
 required_proofs(h)   = 0                      if h <= bootstrap_end_height
                        wins_required          otherwise
 ```
@@ -292,6 +293,19 @@ extended by a miner, and every node computes the same value. During bootstrap,
 miners do normal hash sealing and may include transactions, but no chess proof
 is required. This lets the faucet, registrations, availability commits and
 reveals enter the ledger before the first match can be claimed.
+
+The second term of the maximum is the one that matters on a chain with no
+premine. A roster is built from `register`, `availability` and `reveal`
+transactions; every transaction pays a fee; and the only balance such a chain can
+pay one with is a coinbase older than `coinbase_maturity`. The first coinbase is
+credited at height 1 and is spendable at `1 + coinbase_maturity`, so on mainnet
+the first spendable ZQWX appears at height 101 while the epoch schedule alone
+would stop the exemption at 79: 21 blocks that owe three proofs, at a height
+where nobody on the chain can afford the transactions that produce one. Mainnet
+therefore runs a 101-block window and mints 5,050 ZQWX prooflessly rather than
+3,950. Testnet and devnet allocate a faucet at genesis, so a fee is payable from
+height 0 and they keep the epoch bound (19 and 3); `bootstrap_covers_maturity` is
+the parameter that records which of the two a network is.
 
 Past the boundary a block owes `wins_required` proofs, with one strictly
 unprofitable exception: a block may carry **zero** proofs if it carries

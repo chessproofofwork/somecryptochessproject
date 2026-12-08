@@ -109,10 +109,14 @@ matchmaking protocol, the proof format, the anti-collusion rules and the chain.
   the seed list, explorer origin, clock-witness quorum and drand each add an
   operator or external trust edge. Mainnet genesis allocates nothing: there is
   no premine and no custodian to hold one, so every coin is a mined subsidy. A
-  new miner can still join a fresh chain with no premine, because a slice of each
+  new miner can still join a chain with no premine, because a slice of each
   block's fees funds an onboarding reserve that pays a zero-balance account's
   first `register`/`availability`/`reveal` fees (fee money is recycled, never
-  minted). The rationale is [`NO_BOND.md`](docs/design/NO_BOND.md); the superseded
+  minted). That reserve funds identity 2 onwards: it only receives fees somebody
+  already paid, so the very first miner is paid by the bootstrap window instead,
+  which on mainnet runs to height 101 -- the height its own first coinbase
+  matures at -- before any block owes a proof. The rationale is
+  [`NO_BOND.md`](docs/design/NO_BOND.md); the superseded
   premine policy is kept for history in
   [`BOOTSTRAP.md`](docs/design/BOOTSTRAP.md).
 - **A candidate long-term asset, not a proven one.** Supply is capped at
@@ -361,7 +365,10 @@ is bond-free and never expires, a miner needs no startup capital beyond
 transaction fees, and a slice of each block's fees funds an **onboarding
 reserve** (`onboarding_rebate_bps`, 10% on testnet and mainnet) that pays a
 zero-balance account's first `register`/`availability`/`reveal` fees - recycling
-fees, never minting. A further slice is **burned** (`fee_burn_bps`, 10%), so both
+fees, never minting. The reserve onboards identity 2 onwards; the first miner is
+funded by the bootstrap window itself, which on mainnet runs to height 101 so
+that its first coinbase has matured before any block owes a proof. A further
+slice is **burned** (`fee_burn_bps`, 10%), so both
 networks route 10% to the reserve and 10% to the burn and leave the miner the
 remaining 80% of fees plus the subsidy. How a network with no premine re-seeds
 itself after every miner leaves is in

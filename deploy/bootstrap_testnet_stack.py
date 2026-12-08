@@ -38,7 +38,7 @@ from typing import Any, Final
 
 import httpx
 
-from sccp.chain.block import expected_drand_round
+from sccp.chain.block import bootstrap_end_height, expected_drand_round
 from sccp.chain.genesis import faucet_keypair, zero_address
 from sccp.chain.mempool import Mempool
 from sccp.chain.state import epoch_start_height, first_matchable_epoch
@@ -451,7 +451,22 @@ def build_chain(
     ``seat_addresses`` are the traffic container's role miners (see
     :func:`seat_addresses_for`): funding them in block 1 means seating them needs
     no faucet transaction at run time.
+
+    The scripted chain stops at the last block of ``BOOTSTRAP_EPOCH``, which is
+    what the relay config below assumes, so it requires a network whose proof
+    requirement starts exactly there. That is testnet and devnet, both of which
+    fund the genesis faucet and therefore keep the epoch-schedule-only window; a
+    network that funds nobody at genesis stretches its window to
+    ``coinbase_maturity + 1`` instead (``bootstrap_covers_maturity``) and cannot be
+    handed over at the first matchable epoch, because the chain has to keep mining
+    until its own first coin is spendable.
     """
+    if bootstrap_end_height(params) != BOOTSTRAP_HEIGHT:
+        raise BootstrapError(
+            f"this scripted bootstrap stops at {BOOTSTRAP_HEIGHT} (the last block of "
+            f"epoch {BOOTSTRAP_EPOCH}) but {params.network_id} owes proofs from "
+            f"{bootstrap_end_height(params) + 1}; its genesis has to fund the fees it spends"
+        )
     service = NodeService.open(params)
     faucet = faucet_keypair(params.network_id)
     blocks: list[Block] = []

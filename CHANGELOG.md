@@ -5,6 +5,38 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
+## [Unreleased]
+
+A premine-free chain can now start itself. This is a consensus change: it alters
+which blocks are valid at the top of the bootstrap window, so it must ship as its
+own version with a coordinated-upgrade note, and every genesis document is
+regenerated and re-pinned (mainnet `4dbbfd2f…`, testnet `c32caa5a…`, devnet
+`abef67ac…`).
+
+### Fixed
+
+- **The bootstrap window now reaches the first spendable coinbase (GA-12-01).**
+  `bootstrap_end_height` was the end of the first realizable matchable epoch --
+  height 79 on mainnet -- while the first coinbase a chain mints (credited at
+  height 1) only becomes spendable at `1 + coinbase_maturity`, which is 101 there.
+  Blocks 80-100 therefore owed three proofs at a height where no account could pay
+  the fee of the `register`/`availability`/`reveal` transactions that build a
+  roster, and the onboarding reserve could not help, because it only ever receives
+  a slice of fees already paid. A network whose genesis allocates nothing -- and
+  mainnet allocates nothing -- stopped 21 blocks short of its own first coin, so
+  "every coin is a mined subsidy" had no launch path
+  (`docs/audits/GOAL_ALIGNMENT_12_8_26.md` §2). The window is now
+  `max(epoch bound, coinbase_maturity + 1)` when the new `bootstrap_covers_maturity`
+  parameter is set, which is the mainnet default: heights 1-101 mint the subsidy
+  prooflessly (5,050 ZQWX rather than 3,950), the coin from height 1 is spendable
+  at 101, and the first `register` lands in block 102 as a one-transaction
+  heartbeat. Testnet and devnet set the parameter to `False` -- both fund the
+  public faucet at genesis, so a fee is payable from height 0 and both deploy
+  stacks hand over at the first matchable epoch -- and a regression test fails if
+  any network with an empty genesis allocation sets it aside
+  (`tests/unit/test_coldstart.py`, audit probe
+  `docs/audits/probes/coldstart_after_fix.py`).
+
 ## [0.72.0] - 2026-12-08
 
 Two findings from the 2026-12-08 logic/consensus audit

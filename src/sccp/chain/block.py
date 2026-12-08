@@ -317,10 +317,28 @@ def bootstrap_end_height(params: NetworkParams) -> int:
     "The protocol stalls rather than lowering ``k``" (plan 5.10) is about roster
     depth; it cannot mean a chain that can never leave genesis.
 
+    The roster bound is not the only thing a fresh chain owes, though. A
+    transaction -- including the ``register``/``availability``/``reveal`` that
+    build that first roster -- has to pay a fee, and the only balance a chain
+    with no premine can pay one with is a coinbase older than
+    ``coinbase_maturity``. The first coinbase a chain mints is credited at height
+    1, so the first spendable unit exists at ``1 + coinbase_maturity``; on
+    mainnet the roster bound above stops at 79 and that height is 101. Blocks
+    80-100 would therefore owe three proofs at a height where nobody can buy the
+    transactions that make one, and the chain would stop 21 blocks short of its
+    own first coin (GA-12-01 in docs/audits/GOAL_ALIGNMENT_12_8_26.md). When
+    ``bootstrap_covers_maturity`` is set the window reaches the first spendable
+    coinbase, which is also why the heartbeat exists above it: one fee-paying
+    transaction per block is enough to carry the ledger from there until the
+    first roster can win a game.
+
     The exemption is a pure function of the parameters and height, so every node
     derives the same answer and no miner can extend it.
     """
-    return epoch_end_height(first_matchable_epoch(params) + 1, params)
+    scheduled = epoch_end_height(first_matchable_epoch(params) + 1, params)
+    if not params.bootstrap_covers_maturity:
+        return scheduled
+    return max(scheduled, params.coinbase_maturity + 1)
 
 
 def required_proofs(params: NetworkParams, height: int, wins_required: int) -> int:
