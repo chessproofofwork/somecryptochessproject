@@ -1,8 +1,8 @@
 # Testnet operations runbook
 
-> **Bond-free (current).** The chain is bond-free and a seat no longer has a
-> lease: `min_bond`, `clock_witness_bond` and `min_timeout_bond` are zero on every
-> shipped network and nothing must be *renewed* (docs/design/NO_BOND.md). Any
+> **Bond-free (current).** The chain is bond-free: there is no `min_bond`, no
+> `clock_witness_bond` and no `min_timeout_bond` on any shipped network, and
+> nothing must be *renewed* (docs/design/NO_BOND.md). Any
 > guidance below about renewing leases, topping up a bond below a floor, or a
 > witness seat lapsing is **historical**: the keeper now only needs to keep
 > availability and reveals flowing, and clock-witness duty is folded into the
@@ -445,7 +445,7 @@ reveals alone, so a beacon this node produces is not drand-attested.
 
 Three witnesses are registered in the bootstrap chain: the relay itself
 (`witness-1`) and two independent services (`witness-2` on 8647, `witness-3` on
-8648). All three bond one coin and record the same hybrid key files in
+8648). All three are registered bond-free and record the same hybrid key files in
 `/stack/keys/witness-*.key`/`.pub`.
 
 ```bash
@@ -508,7 +508,7 @@ Race and reporting:
 The deliberate time forfeit comes from the extra fleet: `synthetic-miner-1`
 waits 36 seconds before every move, so a 10+0 clock runs out after about
 seventeen of its own moves. Do not expect a flag before roughly ten minutes
-after the match starts. When it happens the opponent files a bonded claim and
+after the match starts. When it happens the opponent files a timeout claim and
 the node settles it; check with:
 
 ```bash

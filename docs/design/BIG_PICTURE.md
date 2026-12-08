@@ -348,7 +348,7 @@ class Account:
 `balance_of` / `asset_balance` and `credit` / `debit` keep the proof, fee and
 coinbase code at one call site per balance change instead of knowing about the
 map. The running total is `State.minted_assets`, a per-asset counter that genesis
-seeds with the premine and the coinbase adds to.
+seeds with any genesis allocation (none on mainnet) and the coinbase adds to.
 
 There is no per-asset `burned` counter, and the plan's invariant
 `sum(balance_of(a, asset)) + burned == minted <= max_supply` is not checked on

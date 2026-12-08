@@ -43,14 +43,14 @@ reward.
 > authoritative (a move's `clock_ms` is display data, never trusted), each
 > accepted move is charged to the mover and answered with a signed receipt, and a
 > clock that reaches zero auto-flags the match even if the losing seat never
-> answers. Those receipts are exactly the evidence a bonded `timeout_claim`
+> answers. Those receipts are exactly the evidence a `timeout_claim`
 > settles on chain (`src/sccp/protocol/clocks.py`, `src/sccp/chain/timeout.py`):
 > the winner pulls `GET /v1/matches/{match_id}/receipts`, verifies it against the
 > relay's witness key it was configured with, and the miner refuses to build a
 > claim it cannot reproduce. `sccp matchmaker run --witness-key` signs the
 > receipts, `--round-seconds` adds the opt-in round scheduler, and
 > `sccp miner run --relay-witness-key --node` trusts that witness and submits
-> the bonded claim by default; `--no-submit-timeout-claims` keeps it local. The
+> the claim by default; `--no-submit-timeout-claims` keeps it local. The
 > formats are normative in
 > [`docs/design/PROTOCOL.md`](docs/design/PROTOCOL.md) section 8.4 and 10.4. The
 > ledger rules, clock evidence, local claim verification and automatic claim
@@ -102,22 +102,23 @@ matchmaking protocol, the proof format, the anti-collusion rules and the chain.
   never pruned by the node. Draws are not proofs, are not committed to the
   chain and do not affect ratings. "Well played" is not a consensus property,
   and the archive is only as permanent as the chain's finality: a 2/3
-  bonded-weight checkpoint is not reorged, but an unfinalised tip can be.
+  win-weighted checkpoint is not reorged, but an unfinalised tip can be.
 - **Non-custodial settlement with decentralized validation.** User keys, the
   DEX and the HTLC bridge have no operator custodian, and any full node can
   validate the public record. The deployment is not completely decentralized:
   the seed list, explorer origin, clock-witness quorum and drand each add an
-  operator or external trust edge. Mainnet genesis allocates 6 bps of ZQWX
-  (12,600 ZQWX) as three 4,200 ZQWX bootstrap tranches for three people: the
-  operator and two prospective custodians. The entries currently in the manifest
-  are template keys, not final custody; before launch each custodian will create
-  their own wallet and share only its address and public key, then the manifest
-  and genesis hash will be regenerated. The distribution policy is public in
-  [`BOOTSTRAP.md`](docs/design/BOOTSTRAP.md), but it is not consensus-enforced.
+  operator or external trust edge. Mainnet genesis allocates nothing: there is
+  no premine and no custodian to hold one, so every coin is a mined subsidy. A
+  new miner can still join a fresh chain with no premine, because a slice of each
+  block's fees funds an onboarding reserve that pays a zero-balance account's
+  first `register`/`availability`/`reveal` fees (fee money is recycled, never
+  minted). The rationale is [`NO_BOND.md`](docs/design/NO_BOND.md); the superseded
+  premine policy is kept for history in
+  [`BOOTSTRAP.md`](docs/design/BOOTSTRAP.md).
 - **A candidate long-term asset, not a proven one.** Supply is capped at
   21,000,000 ZQWX and issued on a predictable halving schedule; keys are hybrid
   Ed25519 + ML-DSA-65 with no classical fallback; consensus rules replay from
-  the chain, and a 2/3 bonded-weight checkpoint is final. It is unaudited and
+  the chain, and a 2/3 win-weighted checkpoint is final. It is unaudited and
   has never run on mainnet, so long-term safety remains a research hypothesis.
 
 ### Capability matrix
@@ -133,11 +134,11 @@ out of scope. "Shipped" does not mean audited or mainnet-proven.
 | 1 | Same rules, not same hardware | **Shipped** | Beacon-derived pairing, colour and opening ([pairing.py](src/sccp/protocol/pairing.py)); engine identity, search limit and hardware are not observed |
 | 1 | Wins are the only paid claim | **Shipped** | `build_win_proof` requires a decisive PGN ([transcript.py](src/sccp/protocol/transcript.py)); only proofs enter a block ([block.py](src/sccp/chain/block.py)); [test_pgn_valid.py](tests/unit/test_pgn_valid.py) |
 | 1 | Permissionless relay admission | **Shipped** | `matchmaker run --roster-source chain --node URL` bootstraps from `/v1/epochs/{e}` and follows later epochs ([epoch_follower.py](src/sccp/miner/epoch_follower.py), [test_epoch_follower.py](tests/unit/test_epoch_follower.py)); a static `relay.json` remains a curated fallback |
-| 1 | Sybil or collusion resistance is cryptographic | **Not planned** | Self-play remains possible; registration bonds and the beacon-chosen pairing raise its cost ([BONDS.md §1-2](docs/design/BONDS.md), [README.md §3.3](README.md#33-self-play-sybils-and-collusion)), and no quality or collusion proof exists |
+| 1 | Sybil or collusion resistance is cryptographic | **Not planned** | Self-play remains possible; the beacon-chosen pairing, the per-identity availability/reveal fees and the win-weighted finality make it costly but not cryptographic ([NO_BOND.md §4-6](docs/design/NO_BOND.md), [README.md §3.3](README.md#33-self-play-sybils-and-collusion)), and no quality or collusion proof exists |
 | 2 | Decisive games are archived | **Shipped** | Proof-bearing blocks retain PGNs and the exporter reads them ([block.py](src/sccp/chain/block.py), [test_export_block_games.py](tests/unit/test_export_block_games.py)) |
 | 2 | Draws are archived or attested | **Not planned** | Draws never become proofs (`require_win=True`, [transcript.py](src/sccp/protocol/transcript.py)); no draw attestation is planned |
 | 2 | Game quality is a consensus property | **Not planned** | Move quality is not checked ([PROTOCOL.md §9.2](docs/design/PROTOCOL.md#92-why-quality-is-not-arbitrated-on-chain)); "well played" is an off-chain judgement |
-| 2 | The archive is permanent | **Partial** | Block bodies are not pruned and a 2/3 bonded-weight checkpoint cannot be reorged ([BONDS.md §3](docs/design/BONDS.md), [test_chain_finality.py](tests/unit/test_chain_finality.py)); testnet resets still drop games and mainnet has never run |
+| 2 | The archive is permanent | **Partial** | Block bodies are not pruned and a 2/3 win-weighted checkpoint cannot be reorged ([NO_BOND.md §4](docs/design/NO_BOND.md), [test_chain_finality.py](tests/unit/test_chain_finality.py)); testnet resets still drop games and mainnet has never run |
 | 4 | A finalised block cannot be reorged | **Shipped** | Epoch-boundary attestations ride in a later header; `State.finalized_height` is in `state_root`, `/v1/status` reports it, and `Chain` refuses a conflicting heavier branch ([finality.py](src/sccp/chain/finality.py), [test_chain_finality.py](tests/unit/test_chain_finality.py)) |
 | 3 | User keys and funds are non-custodial | **Shipped** | Keyfiles are client-side and the node never signs for a user ([keys.py](src/sccp/crypto/keys.py), [test_keys.py](tests/unit/test_keys.py)) |
 | 3 | The DEX and bridge have no custodian | **Shipped** | Pool rules are consensus code and the ETH leg is an ownerless HTLC ([dex.py](src/sccp/chain/dex.py), [EthHtlc.sol](contracts/EthHtlc.sol), [test_dex.py](tests/unit/test_dex.py), [test_bridge_eth.py](tests/unit/test_bridge_eth.py)) |
@@ -147,7 +148,7 @@ out of scope. "Shipped" does not mean audited or mainnet-proven.
 | 4 | Supply is capped and issuance is predictable | **Shipped** | `21,000,000` cap and halving schedule in [config.py](src/sccp/config.py); [test_chain_block.py](tests/unit/test_chain_block.py) |
 | 4 | Keys are post-quantum hybrids with no fallback | **Shipped** | Version-1 addresses require Ed25519 + ML-DSA-65 ([keys.py](src/sccp/crypto/keys.py), [test_pq.py](tests/unit/test_pq.py)) |
 | 4 | Consensus is verifiable from the chain | **Shipped** | Blocks, proofs, transactions, DEX and timeouts replay from the public record ([verification.py](src/sccp/protocol/verification.py), [test_chain_block.py](tests/unit/test_chain_block.py)) |
-| 4 | Checkpoint finality exists | **Shipped** | 2/3 bonded-weight attestations finalise an epoch boundary; `slash_equivocation` burns a contradictory signer, and `Chain` refuses a conflicting reorg ([finality.py](src/sccp/chain/finality.py), [test_chain_finality.py](tests/unit/test_chain_finality.py)) |
+| 4 | Checkpoint finality exists | **Shipped** | 2/3 win-weighted attestations finalise an epoch boundary; `slash_equivocation` burns a contradictory signer's unvested rewards and resets its weight, and `Chain` refuses a conflicting reorg ([finality.py](src/sccp/chain/finality.py), [test_chain_finality.py](tests/unit/test_chain_finality.py)) |
 | 4 | The asset is audited and mainnet-proven | **Partial** | Mainnet parameters and genesis exist, but no mainnet has launched and no external audit has closed; testnet coins are worthless |
 
 ### What this is
@@ -185,8 +186,9 @@ cannot invent a pairing, change an opening, forge a move or fabricate a result
 without the resulting proof failing verification. A clock witness is a narrow
 exception: it is trusted to report the clock, not to choose pairings or
 outcomes. A timeout claim needs `clock_witness_quorum` matching signatures, and
-`register_witness` bonds the key so conflicting receipts can be slashed;
-`sccp witness run` adds independent witnesses beside the relay's own key.
+`register_witness` records the key so conflicting receipts can be slashed (the
+signer is banned and forfeits its unvested rewards); `sccp witness run` adds
+independent witnesses beside the relay's own key.
 
 ---
 
@@ -199,8 +201,8 @@ sequenceDiagram
     participant B as Miner B (engine)
     participant N as Full nodes
 
-    A->>N: RegisterMiner(bond, endpoint, engine fingerprint)
-    B->>N: RegisterMiner(bond, endpoint, engine fingerprint)
+    A->>N: RegisterMiner(endpoint, engine fingerprint)
+    B->>N: RegisterMiner(endpoint, engine fingerprint)
     A->>N: Availability(epoch e, commit = H(nonce))
     B->>N: Availability(epoch e, commit = H(nonce))
     Note over N: Beacon B_e = H(prev block hash, valid reveals, drand)
@@ -215,7 +217,7 @@ sequenceDiagram
     Note over A: Repeat until A holds k wins from distinct opponents
     A->>N: Block(k proofs, transactions, seal)
     N->>N: Verify signatures, pairing, PGN legality, uniqueness, claim window
-    N->>N: Award subsidy + fees to A (coinbase, mature after N blocks)
+    N->>N: Award subsidy + net fees to A (coinbase, mature after N blocks)
 ```
 
 ### 3.1 Unique games
@@ -257,10 +259,11 @@ Self-play is the central economic attack: a miner that controls both seats alway
 wins. The project does not pretend to solve Sybil resistance cryptographically;
 it uses layered economic and structural defences:
 
-1. **Registration bonds.** Each identity locks a bond larger than the expected
-   value of a claim. A proven stall or contradictory clock receipts are
-   slashable (`docs/design/BONDS.md` §1-2); there is no quality or collusion
-   fraud proof.
+1. **Standing identities, not capital bonds.** Registration is bond-free and
+   never expires, so an identity keeps paying availability/reveal fees and must
+   settle real wins to gain finality weight; contradictory clock receipts and
+   equivocation forfeit unvested rewards and reset that weight
+   (`docs/design/NO_BOND.md` §4-6). There is no quality or collusion fraud proof.
 2. **Pairing.** The beacon picks the pairing and nothing else moves it. Two
    identities that share a `/24` prefix, an ASN or a funding account meet
    whenever the draw says so, and a rematch is played like any other game.
@@ -268,7 +271,7 @@ it uses layered economic and structural defences:
    ([WHITEPAPER §10.5](docs/design/WHITEPAPER.md#105-collusion-signals-why-funder-subnet-and-asn-stay-off-the-chain)).
 3. **Co-signatures.** The loser must sign the finished transcript to complete a
    proof. Refusing leaves the game without a valid proof; there is no separate
-   match bond, and a liveness failure is not slashed.
+   match stake, and a liveness failure is not slashed.
 4. **Win-only payment.** The subsidy is paid to the winner of a valid proof, so
    a deliberately weak engine loses and earns nothing. The protocol does not try
    to inspect move quality: "lost on purpose" and "lost badly" are the same
@@ -278,7 +281,7 @@ it uses layered economic and structural defences:
 The honest summary: chess PoW proves that *a strong engine played a legal,
 previously unseen game against another signing identity*. It does not
 cryptographically prove that the two identities are independent. The gap is
-closed by cost and bonding, not by mathematics.
+closed by cost and pairing diversity, not by mathematics.
 
 ### 3.4 A legal PGN is not proof of work
 
@@ -288,7 +291,7 @@ work. A valid proof therefore also requires:
 - a **match certificate** signed by both seats, binding the game to a pairing and
   opening that the beacon actually produced;
 - a **decisive result**: checkmate, or a resignation accepted as written;
-- registration, bond and claim-window checks.
+- registration and claim-window checks.
 
 Nothing in that list asks how well the moves were played. That is deliberate:
 see [§9.2](docs/design/PROTOCOL.md#92-why-quality-is-not-arbitrated-on-chain).
@@ -331,15 +334,15 @@ hash and signature, so testnet transactions and proofs are invalid on mainnet.
 | Header seal difficulty | 0 bits | 16 bits (retargeted) |
 | Block subsidy | 50 coins | 50 coins, halves every 210,000 blocks |
 | Max supply | none (test coins) | 21,000,000 ZQWX; C960's custom-token cap is 21,000,000 |
-| Genesis allocation | 1,000,000 ZQWX faucet, a 5 ZQWX/5 C960 demo pool and a completed 1-ZQWX HTLC | 6 bps ZQWX (12,600): three 2-bps (4,200) bootstrap tranches; no token allocation |
+| Genesis allocation | 1,000,000 ZQWX faucet, a 5 ZQWX/5 C960 demo pool and a completed 1-ZQWX HTLC | none: no premine and no token allocation |
 | Coinbase maturity | 40 blocks | 100 blocks |
-| Registration bond | 10 coins | 500 coins |
-| Registration validity | 20 epochs | 30 epochs |
+| Registration | bond-free, standing (never expires) | bond-free, standing (never expires) |
 | Claim window | 128 blocks | 144 blocks |
 | Timeout dispute window | 4 blocks | 6 blocks |
-| Timeout claim bond | 1 coin | 10 coins |
-| Unbonding delay | 100 blocks | 1,000 blocks |
-| Clock witness bond / quorum | 1 coin / 1 signature | 50 coins / 3 signatures |
+| Timeout claim | witness signature quorum, no bond | witness signature quorum, no bond |
+| Equivocation ban (`ban_blocks`) | 100 blocks | 1,000 blocks |
+| Clock-witness signature quorum | 1 signature | 3 signatures |
+| Fee routing | 10% onboarding reserve, 10% burned, rest to the miner | 10% onboarding reserve, 10% burned, rest to the miner |
 | Game length | 20-300 plies | 30-400 plies |
 | Engines allowed | any UCI engine, incl. mock | any UCI engine; Stockfish is the default reference engine; `--require-pinned-engine` is optional hardening |
 | Move-quality arbitration | none | none (see [`PROTOCOL.md` §9.2](docs/design/PROTOCOL.md#92-why-quality-is-not-arbitrated-on-chain)) |
@@ -350,21 +353,18 @@ hash and signature, so testnet transactions and proofs are invalid on mainnet.
 All values above are provisional and live in `src/sccp/config.py`.
 
 Mainnet is planned to launch with **standard-chess mining first**. Genesis
-allocates 6 bps of ZQWX (12,600 ZQWX) as three 2-bps (4,200 ZQWX) bootstrap
-tranches for three people: the operator and two prospective custodians. Each
-tranche can fund one initial k=3 roster - four miners at the 500 ZQWX
-registration bond plus three clock witnesses at the 50 ZQWX witness bond - for
-2,150 ZQWX, leaving 2,050 for transaction fees, slashed-bond top-ups and
-additional miners. The combined grant is a bootstrap budget, not enough to fund
-full target throughput at k=3; the roster is expected to grow from mined
-subsidies and fees. The current `.secrets` keyfiles and the addresses in the
-manifest are **template keys**, not final custody. Before launch, each custodian
-will create a dedicated mainnet wallet and share only the address and hybrid
-public key; the operator will replace the three manifest entries, regenerate
-`genesis/mainnet.json`, update the pinned hash and retire the template keys.
-Never send or commit a keyfile, passphrase, seed or mnemonic. The policy, handoff
-procedure and disbursement/renunciation rules are in
-[`docs/design/BOOTSTRAP.md`](docs/design/BOOTSTRAP.md).
+allocates **nothing**: there is no premine and no custodian, so every ZQWX and
+C960 is a mined subsidy (the superseded three-tranche policy is kept for history
+in [`docs/design/BOOTSTRAP.md`](docs/design/BOOTSTRAP.md)). Because registration
+is bond-free and never expires, a miner needs no startup capital beyond
+transaction fees, and a slice of each block's fees funds an **onboarding
+reserve** (`onboarding_rebate_bps`, 10% on testnet and mainnet) that pays a
+zero-balance account's first `register`/`availability`/`reveal` fees - recycling
+fees, never minting. A further slice is **burned** (`fee_burn_bps`, 10%), so both
+networks route 10% to the reserve and 10% to the burn and leave the miner the
+remaining 80% of fees plus the subsidy. How a network with no premine re-seeds
+itself after every miner leaves is in
+[`docs/operations/REBOOTSTRAP.md`](docs/operations/REBOOTSTRAP.md).
 
 C960 is registered at genesis as an ordinary custom token with ticket `0960`
 and no allocation, so C960 remains mined-only. Mainnet has no premine of any
@@ -402,9 +402,9 @@ responsibility rather than a construction phase.
 │   │   ├── PROTOCOL.md               # normative wire formats and consensus rules
 │   │   ├── WHITEPAPER.md             # the implementation end to end, in prose
 │   │   ├── BIG_PICTURE.md            # wallet, bridge, DEX and variant-token design
-│   │   ├── BOOTSTRAP.md              # genesis tranches, custody and faucet plan
+│   │   ├── BOOTSTRAP.md              # historical: superseded premine/tranche policy
 │   │   ├── THREAT_MODEL.md           # adversary model and residual risk
-│   │   ├── ECONOMICS.md              # issuance, bonds, reward variance, attack cost
+│   │   ├── ECONOMICS.md              # issuance, fee routing, reward variance, attack cost
 │   │   └── IMPLEMENTATION_PLAN.md    # next steps and improvement areas
 │   ├── guides/                       # use the CLI, the wallet and the web app
 │   │   ├── INSTALL.md                # install, node URL, network flag, keyfile rules
@@ -553,7 +553,7 @@ sccp verify proof proof.json --context context.json --network testnet
 sccp devnet up --miners 4 --blocks 10 --engines mock
 
 # Run an independent clock witness beside the relay's own witness key. The
-# stack bootstrap registers three bonded witnesses; this one audits the relay
+# stack bootstrap registers three clock witnesses; this one audits the relay
 # and serves a co-signed bundle that `sccp miner run --witness-url` can use when
 # the relay cannot produce one.
 sccp --passphrase-file ./stack/passphrase witness run --network testnet \
@@ -593,7 +593,7 @@ sccp --data-dir ./data miner reveal --network testnet \
 
 # Run an engine miner against a relay (repeat for bob.key, with another engine).
 # --relay-witness-key is the relay's witness public key (hex): with it the miner
-# verifies the relay's clock receipts and submits a flag it wins as a bonded
+# verifies the relay's clock receipts and submits a flag it wins as a
 # timeout_claim to --node (the default; use --no-submit-timeout-claims to keep the
 # claim local). --nonce-secret-file makes the miner commit and reveal its own
 # availability each epoch, so the roster keeps growing without a manual
@@ -705,7 +705,7 @@ beacon, so a different seed is a different opening; `--engine-seed` makes a
 given mock opponent replay the same moves.
 
 `--on-chain` bootstraps its own chain in process: `devnet` by default (one-block,
-one-second epochs, zero bond), or `testnet` with `--network testnet`, which is the
+one-second epochs), or `testnet` with `--network testnet`, which is the
 same game on the shared chain's parameters and a much longer wait between epochs.
 The first run bootstraps `--chain-dir` (default
 `./data-play`); later runs **resume that chain** at its next epoch, and
@@ -761,22 +761,24 @@ The prioritized list, acceptance criteria and improvement areas are in
   randomness and hardware. The cost model is economic, not cryptographic.
 - **Legality is cheap.** A legal PGN can be fabricated in microseconds. The
   security comes from co-signed match certificates, beacon-derived pairings and
-  bonds - in that order.
+  the win-weighted finality - in that order.
 - **Move quality is not checked at all.** A proof is valid if the game replays;
   how well it was played never enters validation. A bad engine prices itself out
-  by losing, and no bond or panel is asked to judge intent.
-- **Sybil resistance is economic.** Bonds and the beacon-chosen pairing raise the
-  cost of self-play; they do not make it impossible. The funder/subnet/ASN
+  by losing, and no panel is asked to judge intent.
+- **Sybil resistance is economic.** The beacon-chosen pairing, the per-identity
+  availability/reveal fees and the win-weighted finality raise the cost of
+  self-play; they do not make it impossible. The funder/subnet/ASN
   clustering signals are reportable off chain and are deliberately never chain
   state, and nothing in consensus steers a pair away from a rematch
   ([WHITEPAPER §10.5](docs/design/WHITEPAPER.md#105-collusion-signals-why-funder-subnet-and-asn-stay-off-the-chain)).
-- **Finality is a bond-weighted checkpoint, not a signature by one operator.**
+- **Finality is a win-weighted checkpoint, not a signature by one operator.**
   An epoch-boundary block becomes final once roster seats holding 2/3 of the
-  eligible bonded weight attest to it; the chain refuses a conflicting heavier
-  branch below that height, and contradictory attestations burn the signer's
-  bond. Liveness still depends on enough bond weight attesting: a small or
-  offline roster reports a lag and waits. The mechanism is unaudited and has not
-  run on mainnet.
+  eligible weight attest to it, where a seat's weight is `max(1, wins)` - the
+  games it has actually settled, not capital it once locked; the chain refuses a
+  conflicting heavier branch below that height, and contradictory attestations
+  burn the signer's unvested rewards and reset its weight. Liveness still depends
+  on enough weight attesting: a small or offline roster reports a lag and waits.
+  The mechanism is unaudited and has not run on mainnet.
 - **Reward variance is high.** Draws earn nothing, so a miner wins maybe one
   game in five against a peer; individual miners may wait a long time between
   payouts, and pooling is an open question.
@@ -909,7 +911,7 @@ coinbase, ordinary transactions and exactly `wins_required` win proofs; their
 adopts the heaviest chain by cumulative work, returning orphaned payloads to the
 mempool on a reorg. SQLite storage keeps canonical block JSON plus periodic
 snapshots, and a restart replays from the last snapshot rather than trusting it.
-Bonded `timeout_claim`/`timeout_dispute` settlement and clock-witness slashing
+`timeout_claim`/`timeout_dispute` settlement and clock-witness slashing
 live in `src/sccp/chain/timeout.py`; genesis documents in `genesis/*.json` are
 regenerated by `scripts/make_genesis.py`. Wire formats are in
 [`docs/design/PROTOCOL.md`](docs/design/PROTOCOL.md).
