@@ -36,6 +36,7 @@ export function Dashboard(): ReactNode {
   const tip = blocks.data?.blocks[0];
   const tokens = registry.tokens;
   const network = status.data?.network ?? null;
+  const reserve = status.data?.onboarding_reserve_balance;
 
   return (
     <>
@@ -95,6 +96,11 @@ export function Dashboard(): ReactNode {
           label="Burned"
           value={status.data === undefined ? "-" : formatAmount(status.data.burned)}
           hint="fee burns and slashes"
+        />
+        <StatCard
+          label="Reserve"
+          value={reserve === undefined ? "-" : formatAmount(reserve)}
+          hint="onboarding fee escrow"
         />
       </View>
 

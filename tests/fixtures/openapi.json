@@ -2335,6 +2335,11 @@
             "minLength": 1,
             "type": "string"
           },
+          "onboarding_reserve_balance": {
+            "default": 0,
+            "minimum": 0.0,
+            "type": "integer"
+          },
           "peers": {
             "minimum": 0.0,
             "type": "integer"

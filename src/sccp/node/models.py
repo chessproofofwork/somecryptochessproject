@@ -65,6 +65,15 @@ class NodeStatus(ProtocolModel):
     before the counter existed reports zero until the burns that follow are
     applied.
     """
+    onboarding_reserve_balance: int = Field(default=0, ge=0)
+    """Native ZQWX held by the protocol-owned onboarding reserve account.
+
+    A slice of each block's fees (``onboarding_rebate_bps``) accumulates here to
+    pay the fees of new miners' first transactions. It is an ordinary account
+    leaf, so its balance is already committed by ``state_root``; the field is
+    reported for observability only. A network that routes no fees to the
+    reserve, and a node that predates the field, both report zero.
+    """
     minted_assets: dict[str, int] = Field(default_factory=dict)
     witnesses: int = Field(default=0, ge=0)
     """Active clock witnesses in the current epoch.
