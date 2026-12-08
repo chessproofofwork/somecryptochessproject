@@ -475,10 +475,13 @@ What each piece does:
 Race and reporting:
 
 - **the relay refuses to open a round** with a message like `epoch 12 has 0
-  active clock witness(es) and needs 1; refusing to pair` on testnet (`needs 3`
-  on mainnet). That is the pairing gate, not a bug: a flag signed by fewer
-  witnesses than `clock_witness_quorum` can never settle a `timeout_claim`, so
-  the relay stops instead of producing unplayable games. `curl -fsS
+  active clock witness(es) and needs 3; refusing to pair` on testnet (`needs 5`
+  on mainnet). That is the pairing gate, not a bug: the requirement is
+  `clock_witness_quorum` *plus the match's own two seats* -- both players are in
+  the epoch's witness set and neither may witness its own match -- so a flag
+  signed by fewer independent witnesses than `clock_witness_quorum` can never
+  settle a `timeout_claim`, and the relay stops instead of producing unplayable
+  games. `curl -fsS
   http://127.0.0.1:8645/v1/status | jq .witnesses` shows the count it is reading.
   Bring a witness back (`docker compose up -d witness-2 witness-3`), and the next
   poll opens the round by itself while its on-chain registration still exists.

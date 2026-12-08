@@ -2388,7 +2388,8 @@ relay: it cannot move a clock or a move, and a receipt the relay signed with no
 key at all is still co-signed and reported, because that attests to nothing on
 its own. Its key must be registered on chain with `register_witness`, which is
 bond-free (the transaction fee is the only cost); only registered witness
-signatures count towards `clock_witness_quorum`. On mainnet, where the quorum is
+signatures count towards `clock_witness_quorum`, and neither seat of the match
+counts, because a seat may not witness its own game. On mainnet, where the quorum is
 3, independent witnesses are what make a flag settleable without trusting the
 relay.
 

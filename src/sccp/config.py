@@ -555,10 +555,22 @@ class NetworkParams(BaseModel):
     """
     dex_fee_bps: int = Field(default=30, ge=0, le=1_000)
     """Constant-product swap fee, in basis points, paid to liquidity providers."""
-    finality_min_weight: int = Field(default=1, ge=1)
-    """Smallest finality weight any eligible seat carries, so a checkpoint with a
-    single-win (or zero-win) miner still functions on a tiny roster
-    (docs/design/NO_BOND.md §4). Weight is ``max(finality_min_weight, wins)``."""
+    finality_min_weight: int = Field(default=1, ge=0)
+    """Smallest finality weight any eligible seat carries; ``0`` means wins only.
+
+    Weight is ``max(finality_min_weight, wins)`` (docs/design/NO_BOND.md §4). A
+    floor of ``1`` gives every free identity one vote, which is exactly the
+    zero-bond seat-count quorum the bond-free design set out to remove: 60
+    zero-win seats outvote 3 honest miners with 10 wins each (audit H-05). The
+    public networks therefore run ``0``, so weight is settled wins and nothing
+    else and a checkpoint attests only as far as its seats have actually won. A
+    roster whose seats have no wins at all cannot finalise anything --
+    ``threshold_reached`` returns ``False`` for a zero total -- which is the safe
+    direction: finality is an optimisation on top of settlement, never a
+    prerequisite for it. The field stays ``ge=0`` rather than ``gt=0`` so the
+    floor can also be set for a tiny bootstrap roster instead of being applied
+    unconditionally. Devnet keeps ``1`` so its pinned fixtures are unchanged.
+    """
 
     # Clocks and timeout settlement
     lag_grace_ms: int = Field(default=250, ge=0, le=1_000)
@@ -821,6 +833,9 @@ TESTNET: Final = NetworkParams(
     timeout_dispute_window=4,
     witness_time_forfeit_share_bps=1_000,
     clock_witness_quorum=1,
+    # Weight is settled wins and nothing else: a floor of 1 would give every free
+    # identity one vote and hand a 2/3 quorum to 60 zero-win seats (audit H-05).
+    finality_min_weight=0,
     min_plies=20,
     max_plies=300,
     nodes_per_move=50_000,
@@ -842,7 +857,7 @@ TESTNET: Final = NetworkParams(
     max_block_bytes=1_048_576,
     max_pgn_bytes=262_144,
     max_tx_bytes=131_072,
-    genesis_hash="3f71353d0b84c8ee7b57833230ae31ba298afb6089835ccdba970243138d21fe",
+    genesis_hash="480d15f3cff020913e6477880edbc7f6da2590b6506eab52e4679869f09db683",
 )
 
 MAINNET: Final = NetworkParams(
@@ -872,6 +887,9 @@ MAINNET: Final = NetworkParams(
     timeout_dispute_window=6,
     witness_time_forfeit_share_bps=1_000,
     clock_witness_quorum=3,
+    # Wins only, for the reason spelled out on TESTNET (audit H-05); mainnet's
+    # three-witness quorum does not make a seat-count finality weight safe.
+    finality_min_weight=0,
     min_plies=30,
     max_plies=400,
     nodes_per_move=250_000,
@@ -882,7 +900,7 @@ MAINNET: Final = NetworkParams(
     max_block_bytes=1_048_576,
     max_pgn_bytes=262_144,
     max_tx_bytes=131_072,
-    genesis_hash="aa1581f5d6e9080074dcddf6ca91f35942a076add05cd12821c20cd1466de630",
+    genesis_hash="24f654de13471442d82b316dea34dce84f450f5eca8393e04b985d82d9dfb92c",
 )
 
 DEVNET: Final = NetworkParams.model_validate(
@@ -902,6 +920,9 @@ DEVNET: Final = NetworkParams.model_validate(
         "onboarding_rebate_height": None,
         "fee_burn_bps": 0,
         "fee_burn_height": None,
+        # The public networks run a finality floor of 0 (audit H-05); devnet keeps
+        # 1 so its pinned genesis and block fixtures stay byte-identical.
+        "finality_min_weight": 1,
         "wins_required": 1,
         "k_min": 1,
         # Devnet is its own deterministic network; pin the windows so changing

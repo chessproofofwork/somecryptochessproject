@@ -128,10 +128,16 @@ def eligible_weights(state: State, height: int) -> dict[str, int]:
     eligible roster (docs/design/NO_BOND.md §4). A seat's weight is the games it
     has actually won, read from consensus state (``miner_stats[wins]``), not the
     capital it once locked, so buying finality means buying *wins* -- the same
-    skill-and-compute cost honest mining pays. ``finality_min_weight`` keeps a
-    checkpoint with a fresh, zero-win miner able to attest on a tiny roster; it is
-    **not** the old zero-bond seat-count fallback, which let a fleet
-    of free identities buy a 2/3 quorum (the Sybil hole this replaces).
+    skill-and-compute cost honest mining pays.
+
+    The floor is ``0`` on the public networks: at ``1`` every zero-win seat
+    carries a vote, which *is* the zero-bond seat-count fallback that let a fleet
+    of free identities buy a 2/3 quorum (audit H-05). With the floor at ``0`` a
+    seat that has won nothing contributes nothing to either side of the fraction,
+    and a roster of only zero-win seats cannot finalise at all --
+    :func:`threshold_reached` refuses a zero total. A zero-weight seat stays in
+    the map, so an attestation from one is a valid but worthless signature rather
+    than a distinct error class.
     """
     epoch, roster = _checkpoint_roster(state, height)
     weights: dict[str, int] = {}

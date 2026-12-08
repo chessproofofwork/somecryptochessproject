@@ -109,6 +109,15 @@ STORE_FORMAT = 2
 TIMED_SESSIONS = True
 """The relay always runs timed sessions; the flag is here for documentation."""
 
+MATCH_SEATS = 2
+"""Seats in a match, and therefore witnesses the epoch count cannot lend it.
+
+Both seats of a match are on the epoch roster, and the roster is part of the
+epoch's witness set (:meth:`sccp.chain.state.State.active_witnesses`), but neither
+seat may witness its own match (``clocks.independent_witness_keys``, audit H-03).
+The coverage gate therefore needs the reported count *plus* these two.
+"""
+
 
 def relay_monotonic_ms() -> int:
     """The relay's authoritative millisecond clock (injected in tests).
@@ -957,28 +966,40 @@ class Matchmaker:
             return self._witness_coverage_ok_locked()
 
     def _witness_coverage_ok_locked(self) -> bool:
-        """Whether the epoch has enough clock witnesses to settle a flag."""
+        """Whether the epoch has enough clock witnesses to settle a flag.
+
+        The count the node reports is every active witness of the epoch
+        (:meth:`sccp.chain.state.State.active_witnesses`), and that set is the
+        registered witnesses unioned with the epoch roster -- so both seats of any
+        match this relay opens are already inside it, while neither of them may
+        witness its own match (audit H-03). Two of the reported witnesses are
+        therefore unusable for the match that needs them, which is why the gate
+        reserves :data:`MATCH_SEATS` instead of comparing the raw count.
+        """
         if not self.require_witnesses:
             return True
         if self.witness_coverage is None:
             return True
-        return self.witness_coverage >= self.params.clock_witness_quorum
+        return self.witness_coverage >= self.params.clock_witness_quorum + MATCH_SEATS
 
     def _require_witness_coverage_locked(self) -> None:
         """Refuse to pair an epoch whose witness set cannot settle a flag.
 
-        Below ``clock_witness_quorum`` a flag receipt can never be verified by a
-        ``timeout_claim``, so a stall in this epoch is unsettleable: the game is
-        one whose loss cannot reach the chain, and a seat that loses on the board
-        gains by stalling. Refusing to open the round is the honest answer --
-        play resumes when coverage returns.
+        Below the quorum *plus* the match's own two seats a flag receipt can never
+        be verified by a ``timeout_claim`` -- neither player may witness its own
+        match, and the rest of the set is too small to supply the quorum (audit
+        H-03). A stall in such an epoch is unsettleable: the game is one whose
+        loss cannot reach the chain, and a seat that loses on the board gains by
+        stalling. Refusing to open the round is the honest answer -- play resumes
+        when coverage returns.
         """
         if self._witness_coverage_ok_locked():
             return
         assert self.witness_coverage is not None  # the gate allows None
+        needed = self.params.clock_witness_quorum + MATCH_SEATS
         raise RelayError(
             f"epoch {self.beacon.epoch} has {self.witness_coverage} active clock "
-            f"witness(es) and needs {self.params.clock_witness_quorum}; refusing to pair"
+            f"witness(es) and needs {needed}; refusing to pair"
         )
 
     def open_round(self, round_number: int) -> list[MatchView]:

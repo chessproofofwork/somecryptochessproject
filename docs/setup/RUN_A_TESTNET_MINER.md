@@ -214,9 +214,11 @@ matchmaker on 127.0.0.1:8646 for testnet epoch 3 (2 matches, round 0, witness sc
   overrides that interval (15 minutes); without a configured interval only the
   round named in `relay.json` (or `--round N`) is opened.
 - The relay also refuses to open a round while the epoch's clock witnesses are
-  below `clock_witness_quorum` (1 on testnet, 3 on mainnet): it reads `witnesses` from
-  `GET /v1/status` on every `--node` poll, and a match played short of the
-  quorum could never settle a flag on chain. `sccp node status` shows the same
+  below `clock_witness_quorum` **plus the match's own two seats** (so 3 on
+  testnet, 5 on mainnet): it reads `witnesses` from
+  `GET /v1/status` on every `--node` poll, and a match played short of that could
+  never settle a flag on chain, because neither player may witness its own match.
+  `sccp node status` shows the same
   number, and `sccp witness run` shows an independent witness going live. Pairing
   resumes on its own when coverage returns — registrations are standing and never
   expire, so nothing needs renewing (section 5.1). `--allow-unwitnessed-rounds` turns
@@ -524,7 +526,9 @@ sccp --passphrase-file ./stack/passphrase miner run \
 ```
 
 On mainnet, `clock_witness_quorum` is 3 rather than 1, so one fallback is not
-enough: run all three witnesses and pass every key. See
+enough: run all three witnesses and pass every key. Pairing needs two more active
+witnesses than the quorum, because neither seat of a match may witness it, so a
+mainnet epoch must show `witnesses >= 5`. See
 [`deploy/README.md`](../../deploy/README.md#clocks-and-witnesses) for the Compose
 wiring and [`PROTOCOL.md`](../design/PROTOCOL.md#104-timeout-settlement)
 for the exact claim rules.

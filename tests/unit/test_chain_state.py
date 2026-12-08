@@ -6,6 +6,7 @@ from collections.abc import Sequence
 
 import pytest
 
+from sccp.chain import retention
 from sccp.chain.state import (
     Account,
     HtlcRecord,
@@ -549,3 +550,64 @@ def test_a_leaf_added_behind_the_dirty_set_still_reaches_the_root() -> None:
     record = _token_record()
     state.tokens[record.name] = record
     assert state.state_root() == _cold_root(state)
+
+
+def _epoch_state(epoch_length: int) -> State:
+    """A state with availability and a reveal committed for epochs 0, 1 and 2."""
+    params = DEVNET.model_copy(update={"epoch_length": epoch_length})
+    state = State(params=params, height=epoch_length * 2, timestamps=[1_700_000_000])
+    for epoch in (0, 1, 2):
+        state.availability[epoch] = {
+            ALICE: Availability(
+                network=params.network_id,
+                miner=ALICE,
+                epoch=epoch,
+                max_games=3,
+                commitment="ab" * 32,
+            )
+        }
+        state.reveals[epoch] = {ALICE: "cd" * 32}
+    return state
+
+
+def test_epoch_commitments_are_pruned_once_their_epoch_has_opened() -> None:
+    """L-07: raw availability/reveal entries die with the epoch that consumed them.
+
+    ``open_epoch`` is the only reader: it turns these entries into the epoch's
+    roster, quotas and beacon, and every later reader uses that record. One epoch
+    of retention keeps the entries for the epoch that is opening now.
+    """
+    state = _epoch_state(epoch_length=5)
+    assert set(state.availability) == {0, 1, 2}
+
+    # Height 10 is epoch 2 with a retention of one: epochs 0 and 1 are dead.
+    assert retention.prune_epoch_commitments(state, 10, retention_epochs=1) == 2
+    assert set(state.availability) == {2}
+    assert set(state.reveals) == {2}
+
+    # Nothing else to do at the same height, and one more epoch retires epoch 2.
+    assert retention.prune_epoch_commitments(state, 10, retention_epochs=1) == 0
+    assert retention.prune_epoch_commitments(state, 15, retention_epochs=1) == 1
+    assert state.availability == {}
+    assert state.reveals == {}
+
+    with pytest.raises(StateError):
+        retention.prune_epoch_commitments(state, 15, retention_epochs=0)
+
+
+def test_the_pruning_sweeps_agree_across_nodes_and_change_no_root() -> None:
+    """L-07: the sweeps are a function of state and height, and not of the root."""
+    params = DEVNET.model_copy(update={"epoch_length": 5})
+    state = _epoch_state(epoch_length=5)
+    state.ensure(ALICE).balance = 10  # a real leaf, so the root is not the empty tree
+    twin = State.from_snapshot(params, state.snapshot())
+    root = state.state_root()
+    assert twin.state_root() == root
+
+    assert retention.prune_epoch_commitments(state, 20, retention_epochs=1) == 3
+    assert retention.prune_epoch_commitments(twin, 20, retention_epochs=1) == 3
+    assert state.snapshot() == twin.snapshot()
+
+    # Neither map is a leaf of ``state_root``: the sweep changes what a node
+    # remembers, not the root its blocks commit, which is what makes it safe.
+    assert state.state_root() == root

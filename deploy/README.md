@@ -322,9 +322,12 @@ observation-only alternative.
 
 The relay also counts them: started with `--node`, it reads `witnesses` from the
 node's `/v1/status` on every poll and refuses to open a round while the epoch's
-active witness count is below the network's `clock_witness_quorum` (1 on
-testnet, 3 on mainnet). A flag that fewer witnesses signed can never settle a `timeout_claim`,
-so the round would only produce games whose losses cannot reach the chain. This
+active witness count is below the network's `clock_witness_quorum` **plus the
+match's own two seats** (so 3 on testnet and 5 on mainnet). The two players are
+always in that count and neither may witness its own match, so the gate reserves
+them. A flag that fewer independent witnesses signed can never settle a
+`timeout_claim`, so the round would only produce games whose losses cannot reach
+the chain. This
 stack registers all three witnesses in the bootstrap, so the gate is satisfied
 while their registrations cover the epoch (20 testnet epochs). The `keeper`
 service renews them (and the four fixed miners) five epochs before each lease

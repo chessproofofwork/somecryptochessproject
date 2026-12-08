@@ -9,6 +9,7 @@
 | **Out of scope** | `src/web/**`, `deploy/**`, `contracts/EthHtlc.sol`, chess-engine move quality, and the *level* of the subsidy/reward/slice parameters (their accounting and consensus effects are checked, their economics are not) |
 | **Method** | `git diff f184d4b..HEAD -- src` (47 files, +988/−1105) to enumerate what the rewrite changed; line-by-line review of every `validate_*`/`apply_*` pair the diff touched; the witness fold and the finality weight function traced to every consumer (`chain/timeout.py`, `protocol/verification.py`, `node/finality.py`); the fee split in `apply_block_body` traced against the coinbase rule; four executable reproductions in `tests/unit/test_poc_audit_12_8.py`; remediation re-test of the 2026-12-03 and 2026-12-06 findings; `ruff check`, `ruff format --check`, `mypy src`, full `pytest` |
 | **Baseline** | `ruff check src tests` → `All checks passed!`; `ruff format --check src tests` → `238 files already formatted`; `mypy src` → `Success: no issues found in 109 source files`; `pytest -q` → **1888 tests, 0 failures, 0 errors** (`--junitxml` tally, 57.4 s of test time; `pyproject.toml:103` deselects the `engine`/`adversarial`/`slow`/`network`/`container` markers by default) |
+| **Status** | All four findings below were fixed in the follow-up commit §6 asked for, before genesis. §1–§7 are the audit as written (against `7a9b67a`); **§8 records what landed**, including one place where this analysis was wrong. |
 
 This is the fourth pass in the series (2026-11-28, 11-29, 12-03, 12-06). The chain
 under review is the **bond-free** one: `b2a26d9` removed every bond and every
@@ -40,7 +41,8 @@ node accepts, which is why they matter most *now* — mainnet has not launched, 
 edits are a hard fork, and only H-05's fix also moves the `rules_hash` digest itself
 (`rules_hash` hashes `NetworkParams`, `config.py:953-961`; the other two change the
 acceptance predicate without changing a parameter, which is *worse*, not better — see
-§6).
+§6). **All three, and the L-07 cleanup, have since been fixed in the single
+pre-genesis commit §6 specifies; §8 is the record.**
 
 The ledger arithmetic itself is unchanged and still sound: the C-01 class (a fee
 debited without proof) is closed, the DEX clearing auction and the proof verifier
@@ -194,7 +196,7 @@ time can always cancel the claim — the damage lands on exactly the population 
 mechanism exists to settle (the absent seat), except that here the flag never
 happened.
 
-**Recommended fix (not applied).** Independence has to be enforced where the
+**Recommended fix (applied in §8).** Independence has to be enforced where the
 receipt is verified, per match:
 
 * add a state helper `witnesses_for(epoch, exclude=(white, black))` returning
@@ -283,7 +285,7 @@ creation. As a chain-level accounting matter the coinbase amount is
 and is computed correctly, so no monetary invariant is broken — the theft is
 *policy*, not arithmetic, which is why the C-01 checks do not catch it.
 
-**Recommended fix (not applied).** A sponsorship is a payment of the *floor*, not of
+**Recommended fix (applied in §8).** A sponsorship is a payment of the *floor*, not of
 whatever the newcomer asks for. In `_onboarding_sponsored` add
 
 ```python
@@ -365,7 +367,7 @@ The attacker does not need to hold the roster: `availability_lead` is 2 epochs
 drop the seats afterwards; the weights are read from the *checkpoint's* roster
 (`_checkpoint_roster`, `finality.py:115-121`), not from a live set.
 
-**Recommended fix (not applied).** Make the floor expressible as zero and use it:
+**Recommended fix (applied in §8).** Make the floor expressible as zero and use it:
 
 * relax the field to `Field(default=1, ge=0)` so the parameter can be set
   (`config.py:558`), and set `finality_min_weight = 0` for `MAINNET`/`TESTNET`;
@@ -411,7 +413,7 @@ that make it worth recording are:
   `block.py:1069`), so the absence here is an inconsistency rather than a
   deliberate choice.
 
-**Recommended shape (not applied).** A retention constant per record class, pruned
+**Recommended shape (applied in §8, except the epoch records).** A retention constant per record class, pruned
 in `apply_block_body` the way `reclaim_closed_htlcs` already is: `timeout_claims`
 and `reveals` are only readable until `timeout_window`/`dispute_window` past their
 epoch; `availability` is only read for the epoch it targets; `epochs` is read by
@@ -549,10 +551,12 @@ written as assertions that currently pass and will have to be inverted by the fi
 
 Nothing was changed in `src/` by this pass: the three High findings are consensus
 rules, and a rule change belongs in a reviewed commit of its own, not in an audit
-commit. The order below is the order of risk, and all of it is cheap *now* in a way
-it will never be again — the chain is unlaunched, so `docs/design/UPGRADE.md` needs
-one note and the rules move once, whereas after launch the same change is a hard
-fork with a coordination window.
+commit. **All four steps have since been applied in exactly that follow-up commit;
+see §8 for what landed, what moved in `rules_hash`, and the one place where this
+analysis was wrong.** The order below is the order of risk, and all of it is cheap
+*now* in a way it will never be again — the chain is unlaunched, so
+`docs/design/UPGRADE.md` needs one note and the rules move once, whereas after
+launch the same change is a hard fork with a coordination window.
 
 1. **H-04 (onboarding drain) — smallest change, largest immediate loss.** Cap the
    sponsored fee at the floor in `_onboarding_sponsored` (`tx.py:271-288`) and in
@@ -594,20 +598,143 @@ fixes; §7 names them.
 
 ## 7. Reproduction appendix
 
-All four live in `tests/unit/test_poc_audit_12_8.py` and are run by the default
-`pytest` invocation.
+All of them live in `tests/unit/test_poc_audit_12_8.py` and are run by the default
+`pytest` invocation. The names and assertions below are the ones the audit shipped;
+§8.5 lists what each became once the fix landed.
 
-| PoC | Finding | What it drives through consensus code |
+| PoC | Finding | What it drove through consensus code |
 | --- | --- | --- |
 | `test_the_claimant_can_witness_its_own_timeout_claim` | H-03 | Registers the claimant as a witness, builds a `FlagReceipt` naming its opponent at `0` ms plus the hybrid checkpoint signed by the claimant alone, and pushes the `TIMEOUT_CLAIM` through `validate_transaction` and `timeout.validate_claim`. |
 | `test_a_roster_player_is_already_a_witness_for_its_own_match` | H-03 | Shows `State.active_witnesses(epoch)` already contains both seats of the match, so the registration in the test above is optional — the fold is the whole vulnerability. |
 | `test_free_seats_outweigh_paid_honest_wins` | H-05 | Builds one epoch roster of 3 honest 10-win seats and 60 zero-win attacker seats, then asserts the attacker alone clears the 2/3 threshold (60/90) while the honest seats alone do not (30/90). |
 | `test_a_zero_balance_newcomer_drains_the_onboarding_reserve` | H-04 | Seeds the reserve in the genesis state, has a zero-balance account send a sponsored `REGISTER` naming `fee = reserve.balance`, mines one block, and asserts the reserve is reduced to its 10% rebate (`reserve_before // 10`) while the miner's immature balance grew by ≥ 80% of the reserve. |
 
-Each test asserts the *current* (vulnerable) outcome, so it passes today and fails —
-loudly and at the exact rule — once the fix lands. That is the intended direction:
-the fix commits invert the assertions rather than delete the tests.
+Each test asserted the *current* (vulnerable) outcome, so it passed before the fix
+and failed — loudly and at the exact rule — as soon as the fix landed. That is the
+direction §6 asked for: the fix commit inverted the assertions rather than deleting
+the tests.
 
 ---
 
-*End of audit. Next pass should start from the four PoCs and the §6 order.*
+## 8. Remediation landed
+
+One follow-up commit applied all four §6 steps together, before genesis, because
+steps 1 and 4 change which blocks are valid without moving `rules_hash` — the
+combination §6 calls dangerous. Nothing about the findings themselves changed: they
+were consensus rules, and the rules moved once.
+
+### 8.1 H-03 — a match's seats cannot witness their own evidence
+
+`clocks.independent_witness_keys(public_keys, certificate)` is the single filter,
+applied *inside* `verify_clock_evidence` and `verify_move_evidence`, so the flag
+receipt, the clock checkpoint, every per-ply receipt and the refused-checkmate
+checkpoint all verify against the witness set minus `{certificate.white,
+certificate.black}`. Seat *move* signatures are still checked against the
+unfiltered map: the seat is the author there, not a witness.
+
+* `timeout._match_witnesses` (the `timeout_claim` path) uses the same helper, so
+  the chain and the proof verifier cannot drift on which seats count.
+* The relay gate moved with it: `Matchmaker._witness_coverage_ok_locked` now
+  requires `clock_witness_quorum + MATCH_SEATS`, because the two seats a pairing
+  consumes are inside the epoch's reported witness count and are unusable for that
+  match.
+* `State.active_witnesses` is unchanged and still the whole epoch set: the fold is
+  what lets a small network settle a flag at all, and the filter is about a
+  *match*, not about an epoch.
+
+Regression suite: `test_the_claimant_can_no_longer_witness_its_own_timeout_claim`
+(the forgery now dies at "flag receipt fails witness verification"),
+`test_a_roster_player_is_not_a_witness_for_its_own_match`, and
+`test_the_relay_refuses_to_pair_without_clock_witnesses` (the `quorum + 2` rule).
+
+### 8.2 H-04 — a sponsored fee is the floor, not the sender's number
+
+`_onboarding_sponsored` returns `False` when `tx.fee > params.min_fee`, so a
+sponsored onboarding transaction costs exactly `min_fee` out of the reserve. The
+validator and the applier call that one predicate — the mirror §6 asked for is the
+shared predicate itself, not a second copy of the rule — and an oversized sponsored
+fee now simply fails the ordinary balance check. The reserve's exposure is
+`reserve // min_fee` distinct free identities, and gifting them still buys no
+finality weight at §8.3.
+
+Regression suite: `test_a_zero_balance_newcomer_cannot_drain_the_onboarding_reserve`
+(rejected by both the validator and the applier, reserve untouched) and
+`test_a_newcomer_can_still_be_sponsored_at_min_fee` (onboarding still works, the
+reserve moves by exactly `min_fee` less the rebate).
+
+### 8.3 H-05 — finality weight is settled wins
+
+`finality_min_weight` is now `Field(default=1, ge=0)`; `TESTNET` and `MAINNET` set
+it to `0`, so weight is `miner_stats.wins` and nothing else. A roster of zero-win
+seats cannot finalise (`threshold_reached` refuses a zero total) and a fleet of free
+seats contributes `0` to both sides of the fraction. `DEVNET` pins `1` so its pinned
+genesis and block fixtures stay byte-identical; the field's default stays `1` for a
+network that wants the tiny-roster bootstrap floor.
+
+This is the one step that **moves `rules_hash`**: both public genesis documents and
+the two `genesis_hash` pins in `config.py` were regenerated in the same change
+(`python scripts/make_genesis.py`; devnet's hash is unchanged, which is the check
+that its fixtures did not move).
+
+Regression suite: `test_free_seats_do_not_outweigh_paid_honest_wins`, which asserts
+the fixed arithmetic on `MAINNET` **and** reproduces the old 60/90 attack by
+lowering the floor to `1` on the same roster.
+
+### 8.4 L-07 — the write-only records are swept, with one correction
+
+`src/sccp/chain/retention.py` holds the two sweeps, wired into `apply_block_body`
+beside the HTLC reclaim:
+
+| Sweep | Retention | What it drops |
+| --- | --- | --- |
+| `prune_settled_timeout_claims` | `TIMEOUT_CLAIM_RETENTION_WINDOWS` x `claim_window` (2x) | claims that are disputed or finalised and buried past every block that could still name them |
+| `prune_epoch_commitments` | `EPOCH_COMMITMENT_RETENTION_EPOCHS` (1 epoch) | raw `availability`/`reveals` entries for an epoch that already opened and turned them into its roster |
+
+An **open** claim is never pruned: it is the record that stops a second claim for
+the same match. `epochs` is **not** pruned, and this is where §3.4 was wrong twice:
+
+* **The records are not trie leaves.** §3.4 said `epochs`, `availability`,
+  `reveals`, `witnesses` and `timeout_claims` are "serialised into the state trie
+  (`state.py:1624-1646`), so every leaf is permanent". They are serialised into the
+  *snapshot*; `State.leaf_count` counts accounts, pools, hash locks, swap
+  commitments, tokens and the finalised checkpoint and nothing else. A sweep
+  therefore cannot move `state_root` — it changes what a node remembers. That
+  shrinks step 4's blast radius (there is no root divergence to reason about)
+  without removing the reason to land it in the same pre-genesis change: two nodes
+  that disagree about whether a pruned record exists still disagree about whether a
+  *later* block that reads it is valid.
+* **No retention window exists for `epochs`.** A checkpoint at any past epoch
+  boundary can still be attested, and `verify_attestations` reads that epoch's
+  roster, so an epoch record is read arbitrarily far in the future; pruning one
+  would make a block that used to be valid invalid. That needs a new consensus
+  window (and a `rules_hash` move), not a cleanup, so it stays open here on
+  purpose. The growth keeps the shape §3.4 priced it at: one record per epoch,
+  never per block.
+
+Regression suite: `test_a_resolved_claim_is_pruned_but_an_open_one_never_is`,
+`test_epoch_commitments_are_pruned_once_their_epoch_has_opened` and
+`test_the_pruning_sweeps_agree_across_nodes_and_change_no_root` (two nodes given the
+same state and height prune the same keys, and the root does not move).
+
+### 8.5 The four PoCs, before and after
+
+| Audit-era test | Now | What the inverted test asserts |
+| --- | --- | --- |
+| `test_the_claimant_can_witness_its_own_timeout_claim` | `test_the_claimant_can_no_longer_witness_its_own_timeout_claim` | the self-witnessed claim is refused ("flag receipt fails witness verification") by both `timeout.validate_claim` and `validate_transaction`, and no record opens |
+| `test_a_roster_player_is_already_a_witness_for_its_own_match` | `test_a_roster_player_is_not_a_witness_for_its_own_match` | the fold still contains both seats, `independent_witness_keys` removes exactly them, and a third roster seat is still an independent witness |
+| `test_free_seats_outweigh_paid_honest_wins` | `test_free_seats_do_not_outweigh_paid_honest_wins` | on mainnet the attacker holds weight 0 and the honest 30/30 finalises; a zero-win roster cannot finalise; the same roster on a floor of `1` still shows the 60/90 attack |
+| `test_a_zero_balance_newcomer_drains_the_onboarding_reserve` | `test_a_zero_balance_newcomer_cannot_drain_the_onboarding_reserve` and `test_a_newcomer_can_still_be_sponsored_at_min_fee` | the oversized sponsored fee is refused by the validator and the applier with the reserve untouched, while a `min_fee` sponsorship still onboards the newcomer |
+
+### 8.6 What the change cost, and what is still open
+
+* **Verification:** the full suite is green with every PoC inverted — **1892 tests,
+  0 failures, 0 errors** (58.2 s of test time), up from the 1888 the audit measured;
+  `ruff check src tests`, `ruff format --check src tests` (239 files), `mypy src`
+  (110 files) and `scripts/make_genesis.py --check` are all clean.
+* **Still open, deliberately:** pruning `epochs` (§8.4); a `max_fee` concept for
+  ordinary transactions (§2.2); and the witness *service* may still sign a match it
+  is playing in — harmless now, because the chain refuses such evidence, but a
+  relay-side guard would save it the wasted work.
+
+*End of audit. The next pass should start from §8.5 and the retention window that
+`epochs` still needs.*

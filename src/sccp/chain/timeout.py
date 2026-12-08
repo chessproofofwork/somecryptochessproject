@@ -39,6 +39,7 @@ from sccp.errors import (
     TranscriptError,
 )
 from sccp.protocol.clocks import (
+    independent_witness_keys,
     move_payload,
     time_control_for,
     validate_time_control,
@@ -103,13 +104,20 @@ def parse_claim(tx: Transaction) -> TimeoutClaim:
     )
 
 
-def _active_witnesses(state: State, epoch: int) -> dict[str, str]:
-    """``address -> public key`` for the seats that may witness ``epoch``.
+def _match_witnesses(state: State, certificate: MatchCertificate) -> dict[str, str]:
+    """``address -> public key`` for the seats that may witness this match.
 
     Clock-witness duty is folded into the miner set (docs/design/NO_BOND.md §6):
-    the answer is the registered witnesses unioned with the epoch's roster.
+    the answer is the registered witnesses unioned with the epoch's roster, minus
+    the certificate's two seats. A receipt is a statement that the *opponent* ran
+    out of time, so neither player can supply the quorum that proves it -- with
+    the fold in place both players are always in the unfiltered set, so a claimant
+    could sign its own flag receipt and settle a game it never won (audit H-03).
+    The filter itself is
+    :func:`sccp.protocol.clocks.independent_witness_keys`, so the chain and the
+    proof verifier cannot drift apart on which seats count.
     """
-    return state.active_witnesses(epoch)
+    return independent_witness_keys(state.active_witnesses(certificate.epoch), certificate)
 
 
 def validate_claim(state: State, tx: Transaction, height: int) -> TimeoutClaimRecord:  # noqa: C901  complexity 24
@@ -174,7 +182,7 @@ def validate_claim(state: State, tx: Transaction, height: int) -> TimeoutClaimRe
         verify_receipt_signatures(
             final,
             network=state.network,
-            public_keys=_active_witnesses(state, certificate.epoch),
+            public_keys=_match_witnesses(state, certificate),
             quorum=params.clock_witness_quorum,
         )
     except ClockError as exc:
@@ -195,7 +203,7 @@ def validate_claim(state: State, tx: Transaction, height: int) -> TimeoutClaimRe
     try:
         verify_checkpoint_signatures(
             checkpoint,
-            public_keys=_active_witnesses(state, certificate.epoch),
+            public_keys=_match_witnesses(state, certificate),
             quorum=params.clock_witness_quorum,
         )
     except ClockError as exc:

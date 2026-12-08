@@ -278,10 +278,18 @@ def _onboarding_sponsored(
     sponsored, so the reserve cannot be drained by someone who could simply pay,
     and it only ever spends fees that other participants already paid into it --
     it mints nothing (docs/design/BOOTSTRAP.md).
+
+    The sponsored fee is capped at :attr:`~sccp.config.NetworkParams.min_fee`:
+    the reserve pays the *onboarding* price, never an amount the newcomer names.
+    Without the cap a sponsored transaction simply names the reserve's whole
+    balance and one block moves it into a miner's coinbase (audit H-04); with it
+    the reserve's exposure is ``balance // min_fee`` distinct free identities.
     """
     if tx.type not in ONBOARDING_TX_TYPES:
         return False
     if tx.fee <= 0 or not params.onboarding_rebate_active(height):
+        return False
+    if tx.fee > params.min_fee:
         return False
     if state.account(tx.sender).balance >= tx.fee:
         return False
@@ -1746,7 +1754,11 @@ def apply_transaction(
                 # A zero-balance newcomer's onboarding fee is paid by the
                 # protocol-owned reserve out of fees other participants already
                 # paid; the debit lands on the reserve, never on a negative
-                # balance (docs/design/BOOTSTRAP.md).
+                # balance (docs/design/BOOTSTRAP.md). The ``min_fee`` cap is inside
+                # ``_onboarding_sponsored``, which this branch and the validator
+                # both call, so the two sides cannot disagree on the amount the
+                # reserve may pay -- an oversized sponsored fee simply fails the
+                # balance check below (audit H-04, the C-01 lesson).
                 reserve = state.ensure(onboarding_reserve_address(state.params))
                 if reserve.balance < tx.fee:
                     raise StateError(

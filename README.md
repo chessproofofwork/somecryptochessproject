@@ -185,7 +185,8 @@ A matchmaker is *not* a trusted third party. It is a convenience service: it
 cannot invent a pairing, change an opening, forge a move or fabricate a result
 without the resulting proof failing verification. A clock witness is a narrow
 exception: it is trusted to report the clock, not to choose pairings or
-outcomes. A timeout claim needs `clock_witness_quorum` matching signatures, and
+outcomes. A timeout claim needs `clock_witness_quorum` matching signatures from
+witnesses that are **not a seat of the match**, and
 `register_witness` records the key so conflicting receipts can be slashed (the
 signer is banned and forfeits its unvested rewards); `sccp witness run` adds
 independent witnesses beside the relay's own key.

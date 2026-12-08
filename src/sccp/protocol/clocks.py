@@ -711,6 +711,25 @@ def build_clock_evidence(
     )
 
 
+def independent_witness_keys(
+    public_keys: Mapping[str, str], certificate: MatchCertificate
+) -> dict[str, str]:
+    """``public_keys`` without the two seats of ``certificate``.
+
+    Clock and move evidence are statements *about* a match, so neither seat that
+    played it can be part of the quorum that proves it: the seat whose clock the
+    receipt reports, and the seat that reports it, are the two parties with
+    something to gain. Witness duty is folded into the miner set
+    (:meth:`sccp.chain.state.State.active_witnesses`), which put both players of
+    every match into the witness set and let a claimant sign the flag receipt
+    accusing its own opponent (audit H-03), so the filter is applied here rather
+    than left to each caller. Seat *move* signatures are checked against the
+    unfiltered map: the seat is the author there, not a witness.
+    """
+    seats = {certificate.white, certificate.black}
+    return {address: key for address, key in public_keys.items() if address not in seats}
+
+
 def verify_move_evidence(
     evidence: MoveEvidence | None,
     *,
@@ -757,7 +776,11 @@ def verify_move_evidence(
         )
     if checkpoint.root != evidence_root(certificate.network, certificate.match_id, evidence.moves):
         raise ClockError("move checkpoint root does not cover the evidence")
-    verify_checkpoint_signatures(checkpoint, public_keys=public_keys, quorum=quorum)
+    verify_checkpoint_signatures(
+        checkpoint,
+        public_keys=independent_witness_keys(public_keys, certificate),
+        quorum=quorum,
+    )
 
 
 def clock_receipt_payload(network: str, receipt: MoveReceipt | FlagReceipt) -> dict[str, object]:
@@ -847,6 +870,9 @@ def verify_clock_evidence(  # noqa: C901  complexity 36
     default so old callers keep the historical 10+0 check.
     """
     _check_grace(lag_grace_ms)
+    # Neither seat of the match may witness its own evidence (audit H-03); the
+    # filter is applied once here so no caller can forget it.
+    witness_keys = independent_witness_keys(public_keys, certificate)
     validate_time_control(
         evidence.time_control,
         max_plies=max_plies,
@@ -884,7 +910,7 @@ def verify_clock_evidence(  # noqa: C901  complexity 36
         )
     if checkpoint.root != clock_root(certificate.network, evidence.receipts, final):
         raise ClockError("clock checkpoint root does not cover the evidence")
-    verify_checkpoint_signatures(checkpoint, public_keys=public_keys, quorum=quorum)
+    verify_checkpoint_signatures(checkpoint, public_keys=witness_keys, quorum=quorum)
     flagged = opposite(winner_seat)
     to_move: Color = "white" if plies % 2 == 0 else "black"
     to_move_address = certificate.white if to_move == "white" else certificate.black
@@ -907,7 +933,7 @@ def verify_clock_evidence(  # noqa: C901  complexity 36
     verify_receipt_signatures(
         final,
         network=certificate.network,
-        public_keys=public_keys,
+        public_keys=witness_keys,
         quorum=quorum,
     )
 
@@ -955,7 +981,7 @@ def verify_clock_evidence(  # noqa: C901  complexity 36
         verify_receipt_signatures(
             receipt,
             network=certificate.network,
-            public_keys=public_keys,
+            public_keys=witness_keys,
             quorum=quorum,
         )
         white_after = receipt.white_ms
@@ -1110,6 +1136,7 @@ __all__ = [
     "MatchClock",
     "clock_receipt_payload",
     "flag_result",
+    "independent_witness_keys",
     "move_payload",
     "opposite",
     "sign_move",

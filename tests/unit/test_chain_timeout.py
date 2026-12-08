@@ -7,12 +7,12 @@ from typing import Any
 
 import pytest
 
-from sccp.chain import timeout
+from sccp.chain import retention, timeout
 from sccp.chain.mempool import Mempool
 from sccp.chain.state import State, WitnessRecord, epoch_end_height
 from sccp.chain.tx import apply_transaction, sign_transaction, txid, validate_transaction
 from sccp.config import DEVNET, NetworkParams
-from sccp.errors import TimeoutClaimError
+from sccp.errors import StateError, TimeoutClaimError
 from sccp.protocol.clocks import (
     FIXED_TIME_CONTROL,
     build_clock_evidence,
@@ -496,3 +496,42 @@ def test_slash_is_only_about_clock_witnesses_for_now(
     unknown = tx.model_copy(update={"payload": {**tx.payload, "note": "hi"}})
     with pytest.raises(TimeoutClaimError, match="unknown slash_evidence payload fields"):
         timeout.validate_slash(timeout_state, unknown, HEIGHT)
+
+
+def _open_claim(signed_match: Any, state: State) -> Any:
+    """A live claim record, built by consensus rather than by hand."""
+    record = timeout.validate_claim(
+        state, _claim_tx(signed_match, evidence=_flag_evidence(signed_match)), HEIGHT
+    )
+    state.timeout_claims[record.claim_id] = record
+    return record
+
+
+def test_a_resolved_claim_is_pruned_but_an_open_one_never_is(
+    signed_match: Any, timeout_state: State
+) -> None:
+    """L-07: claims nothing can name again leave the snapshot; open ones stay.
+
+    An open claim is the record that stops a second claim for the same match, so
+    burying it changes nothing. A resolved one can only still be read by a
+    ``time_forfeit`` proof inside the claim window, which is why the sweep waits
+    for a retention that outlives it.
+    """
+    record = _open_claim(signed_match, timeout_state)
+    assert record.open
+    prune = retention.prune_settled_timeout_claims
+    assert prune(timeout_state, HEIGHT + 10_000, retention=100) == 0
+    assert record.claim_id in timeout_state.timeout_claims
+
+    # Finalised at 13: still readable through 13 + retention - 1, gone at 13 + retention.
+    record.finalised_height = HEIGHT + 3
+    assert prune(timeout_state, HEIGHT + 3 + 99, retention=100) == 0
+    assert prune(timeout_state, HEIGHT + 3 + 100, retention=100) == 1
+    assert record.claim_id not in timeout_state.timeout_claims
+
+    # The same for a disputed claim, and a non-positive window is a caller bug.
+    disputed = _open_claim(signed_match, timeout_state)
+    disputed.disputed_height = HEIGHT + 1
+    assert prune(timeout_state, HEIGHT + 1 + 10, retention=10) == 1
+    with pytest.raises(StateError):
+        retention.prune_settled_timeout_claims(timeout_state, HEIGHT, retention=0)

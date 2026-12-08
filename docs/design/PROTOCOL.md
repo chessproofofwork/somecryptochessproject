@@ -628,14 +628,16 @@ rather than guessed at.
 `require_witnesses` (default `true`) is also relay policy: a relay started with
 `--node` reads the node's `/v1/status` on every poll, and while the epoch's
 active clock-witness count is *known* to be below the network's
-`clock_witness_quorum` it refuses to open a round. A match played below the
-quorum can produce a flag that no `timeout_claim` can ever settle (step 1 of
-section 10.4 needs `clock_witness_quorum` witness signatures), so the seat that
-would lose on time gains by stalling — refusing to pair is the honest answer,
-and play resumes when coverage returns. An unknown count is not zero: nodes that
-predate the field, and relays that are not following a node, do not gate.
-`--allow-unwitnessed-rounds` (or `"require_witnesses": false`) is the devnet
-escape hatch, where no witness service runs at all.
+`clock_witness_quorum` **plus the match's own two seats** it refuses to open a
+round. A match played below that line can produce a flag that no `timeout_claim`
+can ever settle (step 1 of section 10.4 needs `clock_witness_quorum` signatures
+from witnesses that are not a seat of the match, and the two players are always in
+the epoch's witness set), so the seat that would lose on time gains by stalling —
+refusing to pair is the honest answer, and play resumes when coverage returns. An
+unknown count is not zero: nodes that predate the field, and relays that are not
+following a node, do not gate. `--allow-unwitnessed-rounds` (or
+`"require_witnesses": false`) is the devnet escape hatch, where no witness service
+runs at all.
 
 ### 8.5 Stream commitments
 
@@ -689,8 +691,14 @@ Each witness hybrid-signs `H("sccp/v1/commitment", {network, kind, match_id, ply
 root})`. `ply` is the number of plies the root commits to, so a checkpoint also
 pins the game's length. Verification is: the checkpoint names this network and
 match, `ply` matches the evidence, `root` recomputes from the evidence, and at
-least `clock_witness_quorum` *distinct registered* witnesses produced a valid
-hybrid signature over the payload.
+least `clock_witness_quorum` *distinct* witnesses produced a valid hybrid signature
+over the payload. **Neither seat of the match counts.** Witness duty is folded into
+the miner set, so both players are in the epoch's witness list by construction; a
+receipt is a statement about the opponent's clock, so `certificate.white` and
+`certificate.black` are removed from the witness map before any receipt or
+checkpoint signature is checked (`clocks.independent_witness_keys`). Seat *move*
+signatures are checked against the unfiltered map — the seat is the author there,
+not a witness.
 
 **Move evidence.** A refused-checkmate proof carries
 
@@ -1083,10 +1091,11 @@ The lifecycle (implemented in `src/sccp/chain/timeout.py`) is:
    for that seat and a positive clock for the claimant, matches the certificate's
    `time_control`, and carries at least `clock_witness_quorum` signatures from
    seats that may witness the certificate's epoch (registered witnesses or the
-   epoch's roster miners, see 8.5). There is **no bond** (docs/design/NO_BOND.md
-   §6): the claim is gated by its fee and its witness quorum. The record gets
-   `deadline_height = height + timeout_dispute_window`. Only one claim per match
-   may be open.
+   epoch's roster miners, **minus the match's own two seats**, see 8.5). There is
+   **no bond** (docs/design/NO_BOND.md §6): the claim is gated by its fee and its
+   witness quorum. The record gets `deadline_height = height +
+   timeout_dispute_window`. Only one claim per match may be open, and the record is
+   pruned `2 x claim_window` blocks after it is finalised or disputed.
 2. `timeout_dispute` — from the **accused** seat only, at or before
    `deadline_height`, carrying a later signed move of its own (`ply >
    last_move.ply`). It cancels the claim and makes it unfinalisable.
@@ -1689,7 +1698,11 @@ names that same checkpoint and network; signers are distinct and on the
 checkpoint's roster; each signature verifies against the public key registered
 at that checkpoint. Weight is `max(finality_min_weight, miner_stats.wins)` for
 each eligible roster seat -- settled wins read from consensus state
-(docs/design/NO_BOND.md §4), so buying finality means buying wins, not capital. A set below
+(docs/design/NO_BOND.md §4), so buying finality means buying wins, not capital.
+`finality_min_weight` is `0` on `MAINNET` and `TESTNET`, so weight *is* settled
+wins and a seat that has won nothing contributes to neither side of the fraction;
+a roster whose seats have no wins cannot finalise at all. A floor above zero is a
+bootstrap allowance for a tiny roster, not the default. A set below
 
 ```text
 3 * attested_weight >= 2 * total_weight

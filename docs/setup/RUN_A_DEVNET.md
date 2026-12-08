@@ -785,7 +785,8 @@ clock flags are witnessed on chain; `--round-seconds` and `--open-round` add the
 round schedule. Passing `--network devnet` is not cosmetic: the config's network
 id and the flag must agree or the relay refuses to start. A devnet runs no
 witness service, so the relay's witness gate (it refuses to pair when the epoch
-has fewer clock witnesses than `clock_witness_quorum`) sees zero and stops:
+has fewer clock witnesses than `clock_witness_quorum` **plus the match's own two
+seats**) sees zero and stops:
 start a hand-written devnet relay with `--allow-unwitnessed-rounds`, which
 `deploy/setup_devnet_stack.py` already bakes into the `relay.json` it
 writes. The gate is a testnet/mainnet protection; a devnet flag that cannot be
