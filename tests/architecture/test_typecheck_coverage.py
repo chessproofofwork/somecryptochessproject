@@ -22,11 +22,11 @@ easy to undo by accident:
 Losing any one of those turns the suite's errors back into noise, and the natural
 response to noise is to switch the check off again. So they are asserted here.
 
-What CI runs is deliberately narrower: ``mypy src/sccp``, because the tests half of
-the scope adds several minutes to a matrix job with a cold cache. Both facts are
-pinned below -- the config that puts ``tests/`` in scope, and the CI step that names
-the package -- so the narrowing stays a decision someone made rather than a scope
-that drifted.
+CI runs the same scope, because it is ``mypy`` with no path argument: a path
+overrides ``files`` silently, and the tests half would go unchecked with nothing
+failing. Both facts are pinned below -- the config that puts ``tests/`` in scope,
+and the CI step that names no path -- so the scope stays a decision someone made
+rather than one that drifted.
 """
 
 from __future__ import annotations
@@ -38,9 +38,10 @@ from typing import Any
 
 ROOT = Path(__file__).resolve().parents[2]
 
-# `mypy` alone takes its paths from `files`; an argument overrides them, which is
-# how CI narrows the scope. Both forms keep the package checked.
-_TYPE_CHECK = re.compile(r"^\s*run:\s*mypy(?:\s+(?P<scope>.*))?$", re.MULTILINE)
+# `mypy` alone takes its paths from `files`; an argument overrides them, which is the
+# one-character narrowing this file exists to prevent. The scope is captured from the
+# same line only -- `\s` would cross the newline and read the next key as an argument.
+_TYPE_CHECK = re.compile(r"^[ \t]*run:[ \t]*mypy(?:[ \t]+(?P<scope>[^\n]*))?$", re.MULTILINE)
 
 RELAXED_IN_TESTS: dict[str, Any] = {
     "disallow_untyped_defs": False,
@@ -109,15 +110,15 @@ def test_the_strictness_the_tests_are_held_to_is_the_rest_of_strict() -> None:
     assert config["warn_unreachable"] is True
 
 
-def test_ci_type_checks_the_package_itself() -> None:
-    """CI narrows the scope to `src/sccp`; that is a budget, not a way out."""
+def test_ci_type_checks_the_whole_configured_scope() -> None:
+    """CI passes no path, so `mypy` checks `files` -- which includes the suite."""
     workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     scopes = [found.group("scope") for found in _TYPE_CHECK.finditer(workflow)]
-    assert scopes, "no `run: mypy` step in ci.yml: the package is not type-checked in CI"
+    assert scopes, "no `run: mypy` step in ci.yml: nothing is type-checked in CI"
     for scope in scopes:
-        named = (scope or "").split()
-        assert named in ([], ["src/sccp"]), (
-            f"ci.yml type-checks {scope!r}. `mypy` with no argument (the whole configured"
-            " scope) and `mypy src/sccp` (the package alone) both keep the package"
-            " checked; anything else is a narrowed scope that dropped it."
+        assert not (scope or "").split(), (
+            f"ci.yml type-checks {scope!r}. An argument overrides `[tool.mypy] files`"
+            f" ({_mypy()['files']}), so the suite is only checked when CI passes no"
+            " path at all. A narrower CI scope is a scope change: it needs the"
+            " CHANGELOG and a new assertion here, not a quiet argument."
         )

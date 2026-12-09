@@ -62,7 +62,7 @@ format: venv  ## Apply ruff formatting and safe lint fixes
 typecheck: venv  ## Run mypy in strict mode
 	$(PYTHON) -m mypy
 
-check: lint typecheck test  ## Lint, both mypy scopes, the suite (CI adds cov, cov-gate, cov-consensus)
+check: lint typecheck test  ## Lint, typecheck (the whole scope CI runs), the suite (CI adds cov, cov-gate, cov-consensus)
 
 lock: venv  ## Regenerate requirements.lock from the current venv
 	@printf '%s\n' \

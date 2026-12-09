@@ -41,14 +41,14 @@ jobs:
           ruff check src tests scripts deploy
           ruff format --check src tests scripts deploy
 
-      # `mypy` with no argument checks `src/sccp` *and* `tests` (audit T-02), and the
-      # tests half costs the matrix job several minutes on a cold cache -- the suite
-      # is 135 modules that import the whole package. The gate here is the package;
-      # `make typecheck` runs the whole configured scope locally, where the cache is
-      # warm, and `tests/architecture/test_typecheck_coverage.py` pins the config
-      # that keeps `tests/` in scope at all.
+      # `mypy` with no argument checks everything `[tool.mypy] files` names: `src/sccp`
+      # *and* `tests` (audit T-02). A path argument here would override `files`, so
+      # the CI scope is deliberately not written in the YAML at all:
+      # `tests/architecture/test_typecheck_coverage.py` pins that this step passes no
+      # path, because a narrowed scope is a scope that drifts and an argument is how
+      # it would narrow.
       - name: Typecheck
-        run: mypy src/sccp
+        run: mypy
 
       - name: Test
         run: pytest --cov=sccp --cov-report=term-missing --cov-fail-under=85

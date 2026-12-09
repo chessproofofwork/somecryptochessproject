@@ -79,11 +79,13 @@ behaviour change for a relay started without a node to poll.
   `tests.*` override relaxes `disallow_untyped_defs`, `disallow_incomplete_defs` and
   `disallow_untyped_calls` — pytest fixtures and their helpers are deliberately
   unannotated — and nothing else;
-  `tests/architecture/test_typecheck_coverage.py` pins that. CI runs the package
-  half only (`mypy src/sccp`): the tests half added minutes to each Python matrix
-  job on a cold cache, and the gate that has to hold on every PR is the package's.
-  `make typecheck` still runs the whole configured scope, and the ratchet test
-  fails if the CI step ever stops naming the package.
+  `tests/architecture/test_typecheck_coverage.py` pins that. CI runs the same whole
+  scope: its step is `mypy` with no path argument, because an argument overrides
+  `files` and would silently drop the suite from the gate. A narrowed CI scope was
+  tried and measured to buy little — cold, the package alone is 3.3 s against 4.7 s
+  for the whole scope, while the job's time is the editable install and the four
+  pytest invocations — so the check stays where the review asked for it, and the
+  ratchet test fails if the CI step ever names a path.
 - **The 436 errors were not all style.** The `tests/` pass also fixed two blocks of
   dead test code (`tests/unit/test_chain_state.py` had eight epoch assertions after a
   `return`, and `tests/unit/test_relay_flow.py` defined `_play` twice), tightened four
@@ -123,6 +125,24 @@ behaviour change for a relay started without a node to poll.
   window is refused) and a header round-trip in `test_serialization_properties.py`.
   The header strategy generates `seal_nonce` up to `INT_MAX` rather than `2**64`,
   which is one past what the canonical encoding accepts.
+- **The builder and the validator now meet on generated input (review §6).**
+  `tests/property/test_builder_validator_properties.py` mines with the real builder
+  and hands each block to the real `connect_block`, which is a different code path:
+  it re-derives the state root, recomputes the coinbase from the body and refuses a
+  disagreement. Four properties over generated bodies (0-4 transfers, fee and amount
+  drawn per transfer, one sender so the nonce chain has to survive): the fees
+  collected equal the coinbase plus the reserve and burn slices; the supply minted is
+  the coinbase written, the miner's immature queue grows by it, every recipient gains
+  its amount and the sender is debited once; the root and the windowed fields the
+  validator primes are the rule (`parent view + this header`, truncated); a second
+  block sits on the state the validator produced; and one base unit of extra subsidy
+  is still refused, which is what keeps the other four from passing on a validator
+  that stopped checking. The review's own method section named the absence of this
+  test and said C-01/C-02 were the argument for writing it. It also records the limit
+  the file cannot cross: a field no leaf commits and no body path reads is invisible
+  from outside, which is why the builder's `proof_counts` omission (C-02) was latent
+  rather than live -- measured by removing the priming call and watching every
+  property pass.
 
 ### Not in this release
 
