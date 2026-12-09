@@ -47,9 +47,9 @@ cov-gate: venv  ## Crypto gate: crypto/ and serialization.py at >= 95%
 	$(PYTHON) -m pytest --cov=sccp.crypto --cov=sccp.serialization \
 		--cov-report=term-missing --cov-fail-under=95 $(PYTEST_ARGS)
 
-cov-consensus: venv  ## Consensus core gate: chain/ and protocol/ at >= 86% (audit T-01)
+cov-consensus: venv  ## Consensus core gate: chain/ and protocol/ at >= 92% (audit T-01)
 	$(PYTHON) -m pytest --cov=sccp.chain --cov=sccp.protocol \
-		--cov-report=term-missing --cov-fail-under=86 $(PYTEST_ARGS)
+		--cov-report=term-missing --cov-fail-under=92 $(PYTEST_ARGS)
 
 lint: venv  ## Check ruff lint and formatting
 	$(PYTHON) -m ruff check src tests scripts deploy

@@ -27,8 +27,11 @@ GATES: dict[frozenset[str], int] = {
     # a digest that disagrees with another implementation.
     frozenset({"sccp.crypto", "sccp.serialization"}): 95,
     # The consensus core (T-01): whether a block is valid. Measured 86.9% when the
-    # gate landed, against a target of 92%; the floor holds today's value.
-    frozenset({"sccp.chain", "sccp.protocol"}): 86,
+    # gate landed, and 92.4% once the refusal suites were written -- genesis
+    # documents, `check_proof`'s rule set, the timeout/dispute/slash evidence, the
+    # beacon, the clocks, pairing, opening refs and the state-tree proofs. The
+    # 92% target the finding named is now the floor, not a hope.
+    frozenset({"sccp.chain", "sccp.protocol"}): 92,
 }
 
 _COVERAGE = re.compile(r"--cov=(?P<scope>[^\s]+)")

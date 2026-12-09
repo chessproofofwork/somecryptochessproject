@@ -62,12 +62,13 @@ jobs:
       # The aggregate bar above is a floor for breadth; the consensus core sits
       # inside it, so a module that decides whether a block is valid can lose
       # coverage while the total stays green (audit T-01). This gate is the
-      # narrower one the 2026-12-08 review asked for. The number is the subset's
-      # measured value when the gate landed (86.9%), not the 92% target that
-      # finding names: the gate is a ratchet, so it holds today's floor while the
-      # remaining decisions are closed, and only ever moves up.
-      - name: Coverage gate (consensus core >= 86%)
-        run: pytest -q --cov=sccp.chain --cov=sccp.protocol --cov-fail-under=86
+      # narrower one the 2026-12-08 review asked for, at the 92% target that
+      # finding named: the gap was closed by the refusal suites (genesis
+      # documents, `check_proof`, timeout/dispute/slash evidence, beacon, clocks,
+      # pairing, opening refs, state-tree proofs) rather than by the floor moving
+      # down. The gate is a ratchet, so it now holds 92%.
+      - name: Coverage gate (consensus core >= 92%)
+        run: pytest -q --cov=sccp.chain --cov=sccp.protocol --cov-fail-under=92
 
   # src/web is a separate toolchain (TypeScript + Vite), so it gets its own job
   # rather than a step in `check`: a red explorer build must not hide behind a

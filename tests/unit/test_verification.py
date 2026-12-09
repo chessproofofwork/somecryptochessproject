@@ -6,9 +6,10 @@ from dataclasses import replace
 
 import pytest
 
+from sccp.chain.genesis import zero_address
 from sccp.chess.openings import books_from_document
 from sccp.config import TESTNET
-from sccp.errors import ProofVerificationError
+from sccp.errors import OpeningBookError, ProofVerificationError
 from sccp.protocol.models import GameResult, TimeControl
 from sccp.protocol.pairing import RosterEntry
 from sccp.protocol.transcript import sign_result
@@ -292,3 +293,200 @@ def test_context_roster_members_become_pairing_entries(signed_match) -> None:
         assert isinstance(entry, RosterEntry)
         assert entry.address == address
         assert context.public_keys[address] == signed_match.public_keys[address]
+
+
+def test_certificate_network_must_match_the_proof(signed_match) -> None:
+    """A certificate signed for another network is not this network's game.
+
+    The proof's own ``network`` is checked first; this is the second half of the
+    same binding, because a prover that edits only the outer field would
+    otherwise carry a certificate for a chain with different rules.
+    """
+    certificate = signed_match.proof.certificate.model_copy(update={"network": "testnet"})
+    proof = signed_match.proof.model_copy(update={"certificate": certificate})
+    _expect_failure(proof, signed_match.context, ProofFailure.NETWORK, "certificate")
+
+
+def test_beacon_network_must_match_the_proof(signed_match) -> None:
+    """The beacon is committed to a network too; a mixed beacon draws nothing."""
+    beacon = signed_match.beacon.model_copy(update={"network": "testnet"})
+    context = replace(signed_match.context, beacon=beacon)
+    _expect_failure(signed_match.proof, context, ProofFailure.NETWORK, "beacon")
+
+
+def test_an_unknown_variant_without_a_registry_is_a_certificate_error(signed_match) -> None:
+    """With no registry to consult, the network's own variant list decides."""
+    proof = signed_match.proof.model_copy(update={"variant": "no-such-variant"})
+    context = replace(signed_match.context, variants=None)
+    _expect_failure(proof, context, ProofFailure.CERTIFICATE, "unknown variant")
+
+
+def test_certificate_variant_must_match_the_proof(signed_match) -> None:
+    certificate = signed_match.proof.certificate.model_copy(update={"variant": "no-such-variant"})
+    proof = signed_match.proof.model_copy(update={"certificate": certificate})
+    _expect_failure(proof, signed_match.context, ProofFailure.CERTIFICATE)
+
+
+def test_opening_variant_must_match_the_certificate(signed_match) -> None:
+    """The opening names the variant it was selected for, and that must be the proof's."""
+    opening = signed_match.proof.opening.model_copy(update={"variant": "no-such-variant"})
+    certificate = signed_match.proof.certificate.model_copy(update={"opening": opening})
+    proof = signed_match.proof.model_copy(update={"opening": opening, "certificate": certificate})
+    _expect_failure(proof, signed_match.context, ProofFailure.OPENING, "opening variant")
+
+
+@pytest.mark.parametrize("update", [{"round": 9}, {"epoch": 9}, {"match_id": "11" * 32}])
+def test_certificate_round_epoch_and_match_id_must_match_the_proof(signed_match, update) -> None:
+    certificate = signed_match.proof.certificate.model_copy(update=update)
+    proof = signed_match.proof.model_copy(update={"certificate": certificate})
+    _expect_failure(proof, signed_match.context, ProofFailure.CERTIFICATE)
+
+
+def test_certificate_seats_must_be_distinct(signed_match) -> None:
+    certificate = signed_match.proof.certificate
+    same = certificate.model_copy(update={"black": certificate.white})
+    proof = signed_match.proof.model_copy(update={"certificate": same})
+    _expect_failure(proof, signed_match.context, ProofFailure.CERTIFICATE, "distinct")
+
+
+def test_winner_and_loser_must_be_the_certificate_seats(signed_match) -> None:
+    outsider = zero_address(signed_match.params)
+    proof = signed_match.proof.model_copy(update={"winner": outsider})
+    _expect_failure(proof, signed_match.context, ProofFailure.CERTIFICATE, "two seats")
+
+
+def test_winner_and_loser_must_be_different_seats(signed_match) -> None:
+    certificate = signed_match.proof.certificate
+    proof = signed_match.proof.model_copy(update={"loser": certificate.white})
+    _expect_failure(proof, signed_match.context, ProofFailure.CERTIFICATE, "different seats")
+
+
+def test_winner_seat_must_agree_with_the_certificate(signed_match) -> None:
+    certificate = signed_match.proof.certificate
+    other = "black" if signed_match.proof.winner == certificate.white else "white"
+    proof = signed_match.proof.model_copy(update={"winner_seat": other})
+    _expect_failure(proof, signed_match.context, ProofFailure.CERTIFICATE, "winner sat")
+
+
+def test_match_id_must_recompute_from_the_certificate_seats(signed_match) -> None:
+    """A match id is not a label: it is recomputed from the two seats and the round."""
+    forged = "22" * 32
+    certificate = signed_match.proof.certificate.model_copy(update={"match_id": forged})
+    proof = signed_match.proof.model_copy(update={"match_id": forged, "certificate": certificate})
+    _expect_failure(proof, signed_match.context, ProofFailure.CERTIFICATE, "recompute")
+
+
+def test_proof_opening_must_match_the_certificate(signed_match) -> None:
+    opening = signed_match.proof.opening.model_copy(update={"line_id": 7})
+    proof = signed_match.proof.model_copy(update={"opening": opening})
+    _expect_failure(proof, signed_match.context, ProofFailure.OPENING, "does not match")
+
+
+def test_a_seat_must_be_registered_for_the_proofs_variant(signed_match) -> None:
+    """The roster decides *which* game a seat plays; a mixed pairing is malformed."""
+    roster = dict(signed_match.roster)
+    seat = signed_match.proof.certificate.white
+    roster[seat] = RosterEntry(address=seat, max_games=roster[seat].max_games, variant="other")
+    context = replace(signed_match.context, roster=roster)
+    _expect_failure(signed_match.proof, context, ProofFailure.ROSTER, "registered for")
+
+
+def test_a_pairing_the_beacon_does_not_produce_is_refused(signed_match) -> None:
+    """An extra roster member changes the schedule, so the certified pair is no longer it."""
+    roster = dict(signed_match.roster)
+    outsider = zero_address(signed_match.params)
+    roster[outsider] = RosterEntry(
+        address=outsider, max_games=1, variant=signed_match.proof.variant
+    )
+    context = replace(signed_match.context, roster=roster)
+    _expect_failure(signed_match.proof, context, ProofFailure.PAIRING)
+
+
+def test_the_winner_seat_must_match_the_replayed_result(signed_match) -> None:
+    """``winner_seat`` is a claim about the PGN, not an input to it.
+
+    Flipping the seat while leaving the signed result alone keeps every
+    signature valid and every certificate check consistent -- the replay is what
+    catches it.
+    """
+    certificate = signed_match.proof.certificate
+    flipped = "black" if signed_match.proof.winner == certificate.white else "white"
+    proof = signed_match.proof.model_copy(
+        update={
+            "winner": certificate.black if flipped == "black" else certificate.white,
+            "loser": certificate.white if flipped == "black" else certificate.black,
+            "winner_seat": flipped,
+        }
+    )
+    _expect_failure(proof, signed_match.context, ProofFailure.RESULT, "winner seat")
+
+
+def test_low_ply_must_match_the_replay(signed_match) -> None:
+    """``low_ply`` is not in the signed result, so the replay is what binds it."""
+    proof = signed_match.proof.model_copy(update={"low_ply": not signed_match.proof.low_ply})
+    _expect_failure(proof, signed_match.context, ProofFailure.RESULT, "low_ply")
+
+
+def test_a_seen_game_hash_is_a_duplicate(signed_match) -> None:
+    context = replace(
+        signed_match.context, seen_game_hashes=frozenset({signed_match.proof.game_hash})
+    )
+    _expect_failure(signed_match.proof, context, ProofFailure.DUPLICATE, "already been claimed")
+
+
+def test_a_seen_proof_id_is_a_duplicate(signed_match) -> None:
+    context = replace(signed_match.context, seen_proof_ids=frozenset({signed_match.proof.proof_id}))
+    _expect_failure(signed_match.proof, context, ProofFailure.DUPLICATE, "already been submitted")
+
+
+def test_context_document_rejects_more_malformed_inputs(signed_match) -> None:
+    """The remaining shapes a hand-written context file can take.
+
+    Each is a *context* error rather than a verdict on the proof: the verifier
+    was told something it cannot interpret, so it must refuse to guess.
+    """
+    cases: list[dict[str, object]] = [
+        {"beacon": []},
+        {"roster": {"sccpt1bad": []}},
+        {"availability": []},
+        {"availability": {"sccpt1bad": 1}},
+        {"quotas": []},
+        {"quotas": {"sccpt1bad": -1}},
+        {"drand_round": True},
+        {"drand_round": -1},
+    ]
+    for case in cases:
+        document = _context_document(signed_match)
+        document.update(case)
+        with pytest.raises(ProofVerificationError) as caught:
+            context_from_document(document, params=signed_match.params, book=signed_match.book)
+        assert caught.value.reason is ProofFailure.CONTEXT, (case, str(caught.value))
+
+
+def test_context_document_must_be_an_object(signed_match) -> None:
+    with pytest.raises(ProofVerificationError) as caught:
+        context_from_document([], params=signed_match.params)  # type: ignore[arg-type]
+    assert caught.value.reason is ProofFailure.CONTEXT
+
+
+def test_context_document_resolves_an_unknown_network_as_a_context_error(signed_match) -> None:
+    """With no ``params`` argument the document's own network is looked up."""
+    document = _context_document(signed_match)
+    document["network"] = "no-such-network"
+    with pytest.raises(ProofVerificationError) as caught:
+        context_from_document(document)
+    assert caught.value.reason is ProofFailure.CONTEXT
+
+
+def test_a_missing_opening_book_is_a_context_error(signed_match, monkeypatch) -> None:
+    """A verifier that cannot load the book must say so, not verify without it."""
+    from sccp.protocol import verification
+
+    def refuse(params: object) -> None:
+        raise OpeningBookError("no book here")
+
+    monkeypatch.setattr(verification, "book_for", refuse)
+    with pytest.raises(ProofVerificationError) as caught:
+        context_from_document(_context_document(signed_match), params=signed_match.params)
+    assert caught.value.reason is ProofFailure.CONTEXT
+    assert "opening book" in str(caught.value)

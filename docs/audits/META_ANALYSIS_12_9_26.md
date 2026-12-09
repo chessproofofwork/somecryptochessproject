@@ -99,7 +99,7 @@ pointers closes all of them; patching sentences one audit at a time is why this 
 | Witness self-match | `DEEPSEEK_AUDIT_12_8_26.md` §8.6 | Stop the witness *service* co-signing a match it is itself a seat of | **Done** (0.76.0) | `WitnessService._is_seat` compares its own address with the certificate's two seats and records a refusal instead of signing a bundle the chain would drop (`H-03`). `tests/unit/test_witness.py` runs a witness whose key is the white seat of the match it is asked to observe | Landed with the 12/08 documentation batch | P1 |
 | `MINIMUM_LIQUIDITY` | `BUG_REPORT_12_5_26.md` §11 ("what the fixes do not do") | The pool floor is a module constant, so it is not in `rules_hash`: a 0.63.1 and a 0.64.0 node split on the first `create_pool` | **Done** (0.76.0) | `NetworkParams.minimum_liquidity` (1,000 on the shipped networks) is committed by `rules_hash` and read at every on-chain call site (`chain/tx.py: _validate_create_pool`/`_apply_create_pool`, `wallet/service.py`); `dex.MINIMUM_LIQUIDITY` is now only the pure helpers' default. `tests/unit/test_wallet_dex.py` pins both directions of the parameter | Shipped with the coordinated `rules_hash` change (no activation height needed: 0.76.0 is still before genesis, like `balance_invariant_height`) | P1 |
 | `P-03` | `CODE_REVIEW_12_8_26.md` §4.4, Appendix C | Split `verify_win_proof` (58 branches against the bar of 20) | **Accepted for now** | Appendix C: "Not done, on purpose" — splitting it in the commit that adds a coverage gate would confound which change moved a verdict. The score is recounted by `tests/architecture/test_complexity_ratchet.py` | Its own change, once `T-01`'s gate has been green for a release | P2 |
-| `T-01` (remainder) | §4.3, Appendix C | Consensus-core coverage at 92%, not 86% | **Partial** | `.github/workflows/ci.yml:70` gates `sccp.chain` + `sccp.protocol` at 86; `Makefile:50` reproduces it ("Consensus core gate … audit T-01"). Appendix C: "the gate exists, the 92% target does not" | Raise the floor release by release as tests land; the ratchet prevents a regression | P2 |
+| `T-01` (remainder) | §4.3, Appendix C | Consensus-core coverage at 92%, not 86% | **Done** (2026-12-09) | The floor is 92 in all three places that hold it: `.github/workflows/ci.yml:70`, `Makefile` (`cov-consensus`) and `tests/architecture/test_coverage_gates.py`, which asserts CI runs each gate at or above its recorded floor and that a Makefile target reproduces it. The gap was closed by tests, not by the number moving: twelve refusal suites (`test_chain_genesis_document`, `test_verification`'s proof and context refusals, `check_proof`'s rule set in `test_chain_block`, the timeout/dispute/slash evidence, `test_beacon_refusals`, `test_clocks_refusals`, `test_pairing_refusals`, `test_opening_ref_refusals`, `test_state_tree_refusals`, `test_chain_record_validation`, `test_chain_pool_math`, `test_protocol_model_refusals`) took the subset from 86.9% to 92.15% over 248 new tests. Appendix C's "the 92% target does not" is now out of date; the audit snapshot stays as written | Landed 2026-12-09; `P-03` is the half of the original row that remains | P2 |
 | `C-05` option (b) | §4.1, Appendix C | An upper bound on a header timestamp, via `add(now=...)` | **Accepted for now** | Option (a) landed: `docs/design/PROTOCOL.md` §14.7 states the operational rule and the `HeaderChain` docstring repeats it. Appendix C: "(b) … still open, deliberately" | Revisit only if a light-client CVE class appears — it changes acceptance rules | P2 |
 | `D-11` | `SYSTEM_DESIGN_AUDIT_12_3_26.md` `D-11`, §5.3 item 13 | Split `NodeService` and `State` along the seams (finality, faucet, ingest, indexing) | **Partial** | `D-11`'s own resolution: `tests/architecture/test_size_budgets.py` pins length and method counts and records the extraction order (views → sync → registries); no seam has been extracted yet | Take the first seam when `node/service.py` next needs a feature; the budget test makes growth deliberate | P2 |
 
@@ -183,7 +183,7 @@ still the work the corpus asks for.
 | **P1** | Witness service refuses to co-sign a match it is a seat of | `DEEPSEEK_AUDIT_12_8_26.md` §8.6 (witness guard) | 2 hours | **Done** (0.76.0) |
 | **P1** | The next `rules_hash` change carries three consensus edits together: `epochs` retention window, `max_fee`, `MINIMUM_LIQUIDITY` into `NetworkParams` | `L-07` remainder, `max_fee`, `BUG_REPORT_12_5_26.md` §11 | 1-2 weeks, coordinated | **Done** (0.76.0) |
 | **P1** | Decide whether `PQ-01` blocks genesis. If it does, budget the third signature leg now; if it does not, record the waiver in `THREAT_MODEL.md` §6 | `PQ-01` | a decision, then weeks if taken | **Done** (0.76.0) |
-| **P2** | Raise the consensus-core coverage floor 86 → 92 in steps, then split `verify_win_proof` | `T-01`, `P-03` | weeks, incremental | **Open** |
+| **P2** | Split `verify_win_proof` (58 branches against the bar of 20), now that the consensus-core gate is green at 92% | `P-03` | 1 week | **Open** |
 | **P2** | One measurement harness: height, peers, mempool, faucet grants, process RSS and DB growth per epoch, plus a `k_max` block benchmark; record both in `CAPACITY.md` §4 with a retention/archival statement | `A-10`, `SYSTEM_DESIGN_AUDIT_12_3_26.md` §4.3-§4.5, `docs/design/IMPLEMENTATION_PLAN.md:99` (or move that row to "not planned") | 1 week | **Open** |
 | **P2** | Redundant drand hosts and RPC endpoints (a list, not one URL) | `A-13` | 2 days | **Open** |
 | **P2** | A second, independently operated seed document, with the bundled list pointing at both | `A-11`, P4 | hours, needs a second operator | **Open** |
@@ -242,16 +242,17 @@ everything else in the range is applied, accepted or blocked per §5.
 | `BUG_REPORT_12_8_26.md` | `H-06`, `M-08` | none |
 | `DEEPSEEK_AUDIT_12_8_26.md` | `C-01`, `H-02` … `H-05`, `L-03` … `L-07`, `I-06`, `I-07` | none (the §8.6 witness self-match guard landed 2026-12-09; `L-07`'s remainder and `max_fee` landed in 0.76.0) |
 | `GOAL_ALIGNMENT_12_8_26.md` | `GA-12-01`, `A-01`, `A-02`, `A-07`, `A-08`, `A-11`, `A-14`, `A-16`, `A-17`, `A-19` (+ `GA-12-02` … `GA-12-07`) | `GA-12-01` fixed in 0.73.0 and `GA-12-02` … `GA-12-07` closed 2026-12-09; the inherited `A-11`, `A-17`, `A-19` remain |
-| `CODE_REVIEW_12_8_26.md` | `C-01` … `C-06`, `S-01` … `S-04`, `T-01` … `T-04`, `P-01` … `P-03`, `Y-01` … `Y-04` | `T-01` (the 92% target), `P-03`, `C-05` (b) |
+| `CODE_REVIEW_12_8_26.md` | `C-01` … `C-06`, `S-01` … `S-04`, `T-01` … `T-04`, `P-01` … `P-03`, `Y-01` … `Y-04` | `P-03`, `C-05` (b) |
 | `POST_QUANTUM_REVIEW_12_9_26.md` | `PQ-01` … `PQ-06` | none (`PQ-01` is decided in 0.76.0: `0x01` at genesis, `PQ_MIGRATION.md` is the standing plan) |
 
-Tally, counted from the tables: §2-§4 hold 9 open, 4 partial, 2 accepted for now (`P-03`,
-`C-05` option (b)) and 5 done in 0.76.0; §5 holds 16 applied, 3 applied differently, 3
-accepted and 1 decided (`PQ-01`). Five rows moved out of the open set in 0.76.0 -- the
+Tally, counted from the tables: §2-§4 hold 9 open, 3 partial, 2 accepted for now (`P-03`,
+`C-05` option (b)) and 6 done; §5 holds 15 applied, 3 applied differently, 3 accepted and 1
+decided (`PQ-01`). Five rows moved out of the open set in 0.76.0 -- the
 import-graph test and the witness self-match guard with the documentation batch, the
 `epochs`/`max_fee`/`MINIMUM_LIQUIDITY` bundle and the `PQ-01` decision with the consensus
-one. The six `GA-12-*` rows closed on 2026-12-09 are no longer counted; the §7 rows
-applied on the same day were never part of these tables.
+one. `T-01`'s remainder moved from partial to done on 2026-12-09, when the consensus-core
+floor went to 92%. The six `GA-12-*` rows closed on 2026-12-09 are no longer counted; the
+§7 rows applied on the same day were never part of these tables.
 
 ## 9. Method, and what this analysis does not know
 

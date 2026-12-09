@@ -629,6 +629,7 @@ __all__ = [
     "StreamCheckpoint",
     "TerminationValue",
     "TimeControl",
+    "TimeControlPeriod",
     "TimeoutClaim",
     "Transaction",
     "Transcript",

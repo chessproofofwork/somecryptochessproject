@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
@@ -25,6 +25,7 @@ from sccp.protocol.models import (
     FlagReceipt,
     MoveReceipt,
     SignedMove,
+    TimeControl,
     Transaction,
     TxType,
 )
@@ -605,3 +606,205 @@ def test_a_resolved_claim_is_pruned_but_an_open_one_never_is(
     assert prune(timeout_state, HEIGHT + 1 + 10, retention=10) == 1
     with pytest.raises(StateError):
         retention.prune_settled_timeout_claims(timeout_state, HEIGHT, retention=0)
+
+
+def _payload_of(tx: Transaction) -> dict[str, object]:
+    """A transaction's payload as a mutable copy, with the ``None`` case excluded."""
+    assert tx.payload is not None
+    return dict(tx.payload)
+
+
+def _repayload(tx: Transaction, **updates: object) -> Transaction:
+    """The same signed transaction with payload fields replaced.
+
+    The signature no longer covers the payload, which is the point: these cases
+    are about the *claim's* checks, and a rewritten payload is exactly what a
+    relayer would hand a node.
+    """
+    return tx.model_copy(update={"payload": {**_payload_of(tx), **updates}})
+
+
+def _doctor(evidence: ClockEvidence, **final_fields: object) -> ClockEvidence:
+    """The evidence with one field of its flag receipt rewritten."""
+    return evidence.model_copy(update={"final": evidence.final.model_copy(update=final_fields)})
+
+
+def _certificate_payload(match: Any, **updates: object) -> dict[str, object]:
+    """The certificate document a claim carries, with fields replaced."""
+    document: dict[str, object] = match.certificate.model_dump(mode="json", by_alias=True)
+    return document | updates
+
+
+def test_claim_payload_fields_must_be_well_shaped(signed_match: Any, timeout_state: State) -> None:
+    tx = _claim_tx(signed_match, evidence=_flag_evidence(signed_match))
+    with pytest.raises(TimeoutClaimError, match="must be an object"):
+        timeout.validate_claim(timeout_state, _repayload(tx, certificate=7), HEIGHT)
+    with pytest.raises(TimeoutClaimError, match="must be non-empty text"):
+        timeout.validate_claim(timeout_state, _repayload(tx, match_id=None), HEIGHT)
+    with pytest.raises(TimeoutClaimError, match="must be non-empty text"):
+        timeout.validate_claim(timeout_state, _repayload(tx, match_id=""), HEIGHT)
+
+
+def test_a_claim_must_name_this_network_and_its_own_certificate(
+    signed_match: Any, timeout_state: State
+) -> None:
+    """The certificate is the identity of the game; a claim cannot carry a cousin of it."""
+    tx = _claim_tx(signed_match, evidence=_flag_evidence(signed_match))
+    foreign = _repayload(tx, certificate=_certificate_payload(signed_match, network="testnet"))
+    with pytest.raises(TimeoutClaimError, match="must name this network"):
+        timeout.validate_claim(timeout_state, foreign, HEIGHT)
+
+    other_match = _repayload(tx, match_id="ab" * 32)
+    with pytest.raises(TimeoutClaimError, match="does not match its certificate"):
+        timeout.validate_claim(timeout_state, other_match, HEIGHT)
+
+
+def test_a_claim_certificate_must_pass_its_own_checks(
+    signed_match: Any, timeout_state: State
+) -> None:
+    """A clock rule and a signature set are both checked here, not deferred to the proof.
+
+    The claim settles a game, so a certificate the ledger would not have accepted
+    when the match started cannot be the basis for settling one now.
+    """
+    tx = _claim_tx(signed_match, evidence=_flag_evidence(signed_match))
+    wrong_clock = _repayload(
+        tx,
+        certificate=_certificate_payload(
+            signed_match, time_control={"initial_ms": 5_000, "increment_ms": 0}
+        ),
+    )
+    with pytest.raises(TimeoutClaimError, match="invalid clock"):
+        timeout.validate_claim(timeout_state, wrong_clock, HEIGHT)
+
+    forged = _repayload(
+        tx, certificate=_certificate_payload(signed_match, engine_white="mock-v1:forged")
+    )
+    with pytest.raises(TimeoutClaimError, match="evidence is invalid"):
+        timeout.validate_claim(timeout_state, forged, HEIGHT)
+
+
+def test_a_flag_receipt_must_belong_to_the_claim(signed_match: Any, timeout_state: State) -> None:
+    evidence = _flag_evidence(signed_match)
+    tx = _claim_tx(signed_match, evidence=_doctor(evidence, match_id="ab" * 32))
+    with pytest.raises(TimeoutClaimError, match="does not belong to the claim"):
+        timeout.validate_claim(timeout_state, tx, HEIGHT)
+
+
+# ``validate_claim`` also carries a "a seat cannot flag itself" refusal, and it is
+# unreachable: ``flagged`` is a colour and ``claim.last_move.seat`` is an address, so
+# the comparison below it is never true. The rule it states is enforced by the
+# witness filter instead -- ``independent_witness_keys`` removes both certificate
+# seats, so a seat can never supply the quorum that proves its own forfeit (H-03).
+# There is deliberately no test for it here: a test would have to fabricate a
+# ``SignedMove`` whose ``seat`` is a colour, which no honest caller can produce.
+
+
+def test_a_flag_receipt_must_name_a_seat_of_the_certificate(
+    signed_match: Any, timeout_state: State
+) -> None:
+    outsider = signed_match.accounts["carol"].address
+    evidence = _doctor(_flag_evidence(signed_match), seat=outsider)
+    tx = _claim_tx(signed_match, evidence=evidence)
+    with pytest.raises(TimeoutClaimError, match="does not name a seat"):
+        timeout.validate_claim(timeout_state, tx, HEIGHT)
+
+
+def test_a_claim_must_carry_the_claimants_own_last_move(
+    signed_match: Any, timeout_state: State
+) -> None:
+    accused = _owner(signed_match, signed_match.certificate.black)
+    tx = _claim_tx(signed_match, evidence=_flag_evidence(signed_match), claimant=accused)
+    with pytest.raises(TimeoutClaimError, match="signed by the claimant"):
+        timeout.validate_claim(timeout_state, tx, HEIGHT)
+
+
+def test_the_claim_clock_evidence_must_match_the_certificate(
+    signed_match: Any, timeout_state: State
+) -> None:
+    evidence = _flag_evidence(signed_match).model_copy(
+        update={"time_control": TimeControl(initial_ms=999_000, increment_ms=0)}
+    )
+    tx = _claim_tx(signed_match, evidence=evidence)
+    with pytest.raises(TimeoutClaimError, match="time control does not match"):
+        timeout.validate_claim(timeout_state, tx, HEIGHT)
+
+
+def test_a_claim_with_two_empty_clocks_proves_nothing(
+    signed_match: Any, timeout_state: State
+) -> None:
+    """Both clocks at zero means the game was already over, not that a seat flagged."""
+    evidence = _doctor(_flag_evidence(signed_match), white_ms=0, black_ms=0)
+    tx = _claim_tx(signed_match, evidence=evidence)
+    with pytest.raises(TimeoutClaimError, match="also zero"):
+        timeout.validate_claim(timeout_state, tx, HEIGHT)
+
+
+def test_a_dispute_payload_must_be_well_shaped(open_claim: tuple[State, Any, str]) -> None:
+    state, match, claim_id = open_claim
+    tx = _dispute_tx(match, claim_id, evidence=_flag_evidence(match))
+    unknown = _repayload(tx, note="hi")
+    with pytest.raises(TimeoutClaimError, match="unknown timeout_dispute payload fields"):
+        timeout.validate_dispute(state, unknown, HEIGHT + 1)
+    with pytest.raises(TimeoutClaimError, match="no timeout claim"):
+        timeout.validate_dispute(state, _repayload(tx, claim_id="ab" * 32), HEIGHT + 1)
+    with pytest.raises(TimeoutClaimError, match="must be an object"):
+        timeout.validate_dispute(state, _repayload(tx, move=7), HEIGHT + 1)
+
+
+def test_a_resolved_claim_cannot_be_disputed_twice(open_claim: tuple[State, Any, str]) -> None:
+    """Disputing is one answer per claim; a second one is a replay of a settled rule."""
+    state, match, claim_id = open_claim
+    first = _dispute_tx(match, claim_id, evidence=_flag_evidence(match))
+    apply_transaction(state, first, height=HEIGHT + 1)
+    second = _dispute_tx(match, claim_id, evidence=_flag_evidence(match), nonce=1)
+    with pytest.raises(TimeoutClaimError, match="already resolved"):
+        timeout.validate_dispute(state, second, HEIGHT + 1)
+
+
+def test_a_dispute_move_must_be_a_later_move_of_this_match(
+    open_claim: tuple[State, Any, str],
+) -> None:
+    """The answer is a move, so it has to be *this* game's next move by the accused."""
+    state, match, claim_id = open_claim
+    tx = _dispute_tx(match, claim_id, evidence=_flag_evidence(match))
+    move = cast("dict[str, object]", _payload_of(tx)["move"])
+
+    wrong_match = _repayload(tx, move={**move, "match_id": "ab" * 32})
+    with pytest.raises(TimeoutClaimError, match="different match"):
+        timeout.validate_dispute(state, wrong_match, HEIGHT + 1)
+
+    wrong_seat = _repayload(tx, move={**move, "seat": match.certificate.white})
+    with pytest.raises(TimeoutClaimError, match="signed by the accused seat"):
+        timeout.validate_dispute(state, wrong_seat, HEIGHT + 1)
+
+    earlier = _dispute_tx(match, claim_id, evidence=_flag_evidence(match), ply=1)
+    with pytest.raises(TimeoutClaimError, match="not after the claimed last move"):
+        timeout.validate_dispute(state, earlier, HEIGHT + 1)
+
+
+def test_a_dispute_needs_a_usable_registered_key(open_claim: tuple[State, Any, str]) -> None:
+    """Three ways the accused's key can be unusable: absent, malformed, or a bad signature."""
+    state, match, claim_id = open_claim
+    accused = match.certificate.black
+    tx = _dispute_tx(match, claim_id, evidence=_flag_evidence(match))
+    key = state.account(accused).public_key
+
+    state.account(accused).public_key = None
+    with pytest.raises(TimeoutClaimError, match="no registered public key"):
+        timeout.validate_dispute(state, tx, HEIGHT + 1)
+
+    state.account(accused).public_key = "00"
+    with pytest.raises(TimeoutClaimError, match="malformed"):
+        timeout.validate_dispute(state, tx, HEIGHT + 1)
+
+    state.account(accused).public_key = key
+    not_hex = _repayload(
+        _dispute_tx(match, claim_id, evidence=_flag_evidence(match)), move_signature="zz"
+    )
+    with pytest.raises(TimeoutClaimError, match="not valid hex"):
+        timeout.validate_dispute(state, not_hex, HEIGHT + 1)
+
+    forged = _dispute_tx(match, claim_id, evidence=_flag_evidence(match), signature="00" * 64)
+    with pytest.raises(TimeoutClaimError, match="does not verify"):
+        timeout.validate_dispute(state, forged, HEIGHT + 1)
