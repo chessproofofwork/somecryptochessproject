@@ -60,10 +60,11 @@ new observation.
   `rules_hash` change in the same release, which is what regenerated the genesis documents once.
 * **`PQ-01` is decided rather than blocked**: genesis ships on `0x01` and the hash-based third
   signature leg becomes a priced migration (`THREAT_MODEL.md` §6, `docs/design/PQ_MIGRATION.md`),
-  because `cryptography` still ships no `slhdsa` and nothing about the launch should wait on an
-  upstream release nobody has scheduled. Scheme byte `0x02` is reserved and refused, so the
-  migration starts from a fixed identifier; the freeze re-reads the binding question before it
-  pins a hash.
+  because no released `cryptography` has `slhdsa` and nothing about the launch should wait on an
+  upstream release this project does not control -- #16141/#16142 are in flight, blocked on an
+  unreleased OpenSSL/rust-openssl and on review. Scheme byte `0x02` is reserved and refused, so
+  the migration starts from a fixed identifier; the freeze re-reads the binding question before it
+  pins a hash, and a *released* wheel before then folds the leg into genesis instead.
 
 ## 2. Documentation drift — P0, one pull request
 

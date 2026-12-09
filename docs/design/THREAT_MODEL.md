@@ -347,7 +347,10 @@ wait on any dependency to be released. The audit's question was whether to block
 genesis for a hash-diversified identity; the answer taken is to ship on `0x01`
 and treat the SLH-DSA leg as a *migration* with a written price
 (`docs/design/PQ_MIGRATION.md`), because the alternative was to block a date-free
-launch on an upstream release nobody has scheduled.
+launch on an upstream release this project does not control -- open PRs, an
+unreleased OpenSSL/rust-openssl SLH-DSA dependency, no milestone -- and because a
+signing API that shipped weeks ago is not what genesis should pin identity bytes
+to.
 
 What that costs, in the four budgets the audit asked for, so the choice is priced
 rather than assumed:
@@ -356,7 +359,7 @@ rather than assumed:
 | --- | --- |
 | Wire | FIPS 205 SHA2-128s signatures are 7,856 bytes, so the hybrid blob grows 3,374 → 11,230 bytes (+233%) and the 1 MiB block's signature ceiling falls ~310 → ~93; the fee is a flat floor with no byte term (`chain/tx.py`), so this is *block space*, not a sender charge |
 | CPU | 10³–10⁴× the cost of an Ed25519 verification, **unmeasured in this tree**: no vetted Python implementation is installed, and hand-rolling FIPS 205 is refused by `POST_QUANTUM_REVIEW_12_9_26.md` §4 |
-| Dependency | `pyca/cryptography` has no `slhdsa` (absent in 50.0.2 and 51.0.1); the only reviewed option is a pinned third-party binding, and the browser side already carries `@noble/post-quantum/slh-dsa` |
+| Dependency | No *released* `pyca/cryptography` has `slhdsa` (absent in 50.0.2, 51.0.1 and the 52.0.0-dev1 docs), but it is in flight: maintainer PRs #16141/#16142 (opened 2026-12-06) add `asymmetric.slhdsa` for SHA2-128s -- the parameter set `0x02` encodes -- with NIST ACVP vectors, still blocked on an unreleased rust-openssl/OpenSSL 4.0 SLH-DSA and on review, with no milestone. The wait is therefore one or two `cryptography` releases plus a soak, not days. The browser side already carries `@noble/post-quantum/slh-dsa` |
 | Migration | Everything after genesis: address version 2, keyfile version 3, scheme byte `0x02`, `rules_hash` plus an activation height, a dual-verify window, lockstep client releases and 22 references to the literal `3_374` |
 
 Deciding this at the freeze is what keeps the bill small: before genesis the leg
@@ -368,6 +371,17 @@ genesis and this paragraph is replaced by the receipt. If it has not -- the stat
 on 2026-12-09 -- genesis ships on `0x01` with the decision above recorded, and the
 migration playbook is the standing plan. Section 4 of `POST_QUANTUM_REVIEW_12_9_26.md`
 owns the "not truly post-quantum" admission this waiver is written against.
+
+The signal to watch is one import, not a mood: a *released* wheel whose
+`cryptography.hazmat.primitives.asymmetric.slhdsa` imports, with a
+vector-checked SHA2-128s key and signature. If that happens **before** the freeze,
+the leg moves *into* genesis, because steps 2 and 3 of the playbook then collapse
+into the genesis definition: a parameter edit instead of address version 2,
+keyfile version 3, a `rules_hash` change, a dual-verify window and a client
+lockstep. If it happens **after** the freeze, the playbook runs as written --
+"in flight upstream" is not by itself a reason to hold a hash, and a genesis that
+waits on somebody else's release calendar is a genesis that can be postponed
+indefinitely.
 
 What 0.76.0 did *not* do is separate: it did not add a second scheme to
 `crypto/pq.py`, a dual-verify path, an address version, a keyfile version, or a

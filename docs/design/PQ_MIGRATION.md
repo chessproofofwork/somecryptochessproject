@@ -1,9 +1,9 @@
 # Post-quantum signature migration (SLH-DSA third leg)
 
-**Status:** standing plan. Not scheduled, and deliberately not a blocker for
-genesis. `docs/design/THREAT_MODEL.md` §6 carries the decision (audit PQ-01) and
-the price; this page is the order the work has to happen in, so the decision can
-be executed without re-deriving it.
+**Status:** standing plan. Not scheduled in this repo, and deliberately not a
+blocker for genesis. `docs/design/THREAT_MODEL.md` §6 carries the decision (audit
+PQ-01) and the price; this page is the order the work has to happen in, so the
+decision can be executed without re-deriving it.
 
 ## 1. What is deployed, and what is missing
 
@@ -15,10 +15,20 @@ a break of *both* assumptions, which is what a hash-based leg adds:
 retire.
 
 The leg was deferred because there is no vetted Python implementation to build it
-on: `pyca/cryptography` ships no `slhdsa` (absent in 50.0.2, absent in 51.0.1),
-and writing FIPS 205 in this tree is refused by the same review at §4. A
-signature scheme is the one component where "we implemented it carefully" is not
-an argument.
+on: `pyca/cryptography` ships no `slhdsa` (absent in 50.0.2, absent in 51.0.1,
+absent from the 52.0.0-dev1 API docs), and writing FIPS 205 in this tree is
+refused by the same review at §4. A signature scheme is the one component where
+"we implemented it carefully" is not an argument.
+
+It is no longer *unscheduled*, which is worth recording accurately: upstream PRs
+[#16141](https://github.com/pyca/cryptography/pull/16141) (signing) and
+[#16142](https://github.com/pyca/cryptography/pull/16142) (NIST ACVP-Server
+vectors) were opened by a maintainer on 2026-12-06 and add exactly the parameter
+set `0x02` encodes -- `SLHDSA-SHA2128s`, 32-byte public key, 64-byte private key,
+7,856-byte signature. They are open, unreviewed, un-milestoned, and still pinned
+to an unreleased rust-openssl branch so the shape can be reviewed before OpenSSL
+4.0 ships SLH-DSA. So the honest reading is "one or two `cryptography` releases
+away, if it merges", not "years away" and not "any day".
 
 ## 2. What 0.76.0 already did, so this is a migration and not a redesign
 
@@ -45,10 +55,14 @@ an argument.
 
 Any one of these starts the work:
 
-1. a **pinned, reviewed binding** lands -- `cryptography` exposing `slhdsa`, or a
-   third-party binding whose review is recorded in this repo (2-6 weeks from
-   someone owning it, which is why it can run in parallel now rather than at the
-   freeze);
+1. a **pinned, reviewed binding** lands -- a released `cryptography` wheel whose
+   `hazmat/primitives/asymmetric/slhdsa` imports and passes the NIST ACVP vectors
+   (the in-flight form of this is #16141/#16142 above; do not adopt it on the day
+   it ships -- one soak release, then a cross-check that its 32-byte public key
+   for a given seed is byte-identical to `@noble/post-quantum/slh-dsa`, because
+   genesis pins identity bytes), or a third-party binding whose review is recorded
+   in this repo (2-6 weeks from someone owning it, which is why it can run in
+   parallel now rather than at the freeze);
 2. another implementation this tree may depend on becomes trustworthy by the same
    test (reviewed, pinned, vector-checked against NIST's known-answer tests);
 3. the safety trigger in `THREAT_MODEL.md` §6 fires -- a peer-reviewed result that
@@ -56,6 +70,13 @@ Any one of these starts the work:
 
 Nothing else should. In particular, "a new release is about to go out" is not a
 trigger: shipping the leg is a coordinated upgrade, not a patch.
+
+The one ordering rule: if a released binding arrives **before the genesis freeze**,
+take the leg before genesis instead of after it. Steps 2 and 3 below then fold
+into the genesis definition -- one parameter edit rather than an address version,
+a keyfile version, a `rules_hash` change, a dual-verify window and five lockstep
+client releases. That is the same re-check `THREAT_MODEL.md` §6 records; this
+paragraph exists so it is not re-derived at the freeze.
 
 
 ## 4. The order, and why this order

@@ -97,4 +97,7 @@ the next decision:
   SLH-DSA-128s verification over a 1 MiB block's worth of signatures against the
   same block's worth of `0x01` hybrids -- and its result belongs here, because it
   is what would settle `k`, the size caps and the fee floor for a chain that
-  accepts `0x02`.
+  accepts `0x02`. The benchmark is now runnable without touching this tree's
+  dependencies: `pyca/cryptography` PR #16141 (open, 2026-12-06) exposes exactly
+  the SHA2-128s parameter set `0x02` encodes, so a scratch virtualenv built from
+  that branch is enough to produce the number.
