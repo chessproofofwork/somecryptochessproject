@@ -5,7 +5,7 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
-## [Unreleased]
+## [0.76.0] - 2026-12-09
 
 The documentation batch for the 2026-12-08 goal audit, plus two of the small
 structural items the earlier audits left open. Nothing here changes a consensus

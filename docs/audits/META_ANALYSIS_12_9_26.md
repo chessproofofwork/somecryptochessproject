@@ -186,7 +186,7 @@ Applied on 2026-12-09, after this analysis was written: the P0 documentation bat
 fill rate, identity cost, finality weight, draw rate and 5,050 ZQWX figures) and
 the two 2-hour P1 rows (the import-acyclicity test and the witness self-match
 guard). The remaining rows are unchanged, and `GOAL_ALIGNMENT_12_8_26.md` §9 now
-carries the closure record.
+carries the closure record. Both batches ship as `sccp 0.76.0`.
 
 Three things the corpus says **not** to do, restated so they are not mistaken for omissions: do
 not hand-roll SPHINCS+ in consensus code (`POST_QUANTUM_REVIEW_12_9_26.md` §4), do not add a
