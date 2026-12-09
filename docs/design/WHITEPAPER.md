@@ -2,7 +2,7 @@
 
 ## Chess as proof of work
 
-**Whitepaper for protocol v1 · reference implementation 0.74.0 · December 2026**
+**Whitepaper for protocol v1 · reference implementation 0.75.0 · December 2026**
 
 > **Scope.** This document explains how the current reference implementation
 > works end to end: identity, chess proofs, matchmaking, the ledger, consensus,
@@ -2095,7 +2095,7 @@ claim otherwise.
 | Eclipse a node | A node names peers from several operators (`--peer`/`--peer-file`), warns when it has fewer than two, prefers a diversity heuristic for pairing, and caps untrusted table entries per host and subnet; seed discovery is opt-in and pinned to vetted addresses | Still no DHT and no automatic diversity enforcement in the table beyond the caps; an operator with one seed inherits that seed's liveness |
 | DoS the HTTP API | Validation before storage, size caps, peer bans | No auth, rate limiting or TLS |
 | Stolen wallet key | Passphrase-encrypted keyfile | Key compromise is identity compromise |
-| Quantum key recovery | One scheme: hybrid Ed25519 + ML-DSA-65 (6.5). Every account is a version-1 address over the full 32-byte digest, every spend carries both signatures, and certificates, results and evidence checkpoints are hybrid-signed | Breaking ML-DSA-65 is the only path; the scheme is younger than Ed25519 and its implementation surface is larger |
+| Quantum key recovery | One scheme: hybrid Ed25519 + ML-DSA-65 (6.5). Every account is a version-1 address over the full 32-byte digest, every spend carries both signatures, and certificates, results and evidence checkpoints are hybrid-signed | Breaking ML-DSA-65 is the only path; the scheme is younger than Ed25519 and its implementation surface is larger, and one lattice family carries the whole post-quantum guarantee. The 2026 quasi-polynomial module-lattice result does not reach deployed parameters, and the revisit trigger is written down rather than implied (THREAT_MODEL.md section 6) |
 | Weak engine / thrown game | Only a winner's proof is paid, so a bad engine loses and earns nothing | A colluding pair can trade legal wins; that is self-play, priced by engine cost and per-identity fees |
 | Pool price manipulation (sandwich) | Every swap for a pool clears at one price per block, and `min_amount_out` cancels an order below its floor, so ordering inside the block buys nothing | A miner can still choose which orders to include and can trade around the block; the mempool is public (section 13.7) |
 | Fake bridge order or take | Both are hybrid-signed over canonical domain hashes and the book holds no funds; the counterparty verifies the ETH leg before moving its own coins, and a node with an Ethereum endpoint configured checks the receipt too and refuses a take it cannot confirm | A node without an endpoint relays a take it cannot disprove, and no consensus rule depends on a third-party RPC, so the maker must still read `getLock` itself before locking ZQWX |

@@ -53,11 +53,13 @@ from sccp.crypto.pq import (
 from sccp.crypto.wallet import FAST_KDF, SCHEME, create_wallet, load_wallet
 from sccp.errors import (
     AddressError,
+    ClockError,
     KeyEncodingError,
     KeyfileError,
     PQUnavailableError,
     TxValidationError,
 )
+from sccp.protocol.clocks import build_checkpoint, verify_checkpoint_signatures
 from sccp.protocol.models import Transaction, TxType
 from sccp.wallet.service import WalletService
 
@@ -294,3 +296,84 @@ def test_pq_availability_is_a_boolean_and_required(monkeypatch: pytest.MonkeyPat
     monkeypatch.setattr(pq_module, "pq_available", lambda: False)
     with pytest.raises(PQUnavailableError, match="no ML-DSA-65 support"):
         require_pq()
+
+
+# -- the Ed25519 streams are anchored, not trusted ---------------------------
+
+ANCHOR_QUORUM = 2
+"""Witness quorum used by the anchoring tests below."""
+
+CHECKPOINT_MATCH_ID = "ab" * 32
+
+
+def _two_witness_checkpoint():
+    """A move checkpoint co-signed by two independent hybrid witnesses."""
+    witnesses = [generate_hybrid_keypair() for _ in range(2)]
+    addresses = [encode_address(keypair.public_key_bytes, TESTNET) for keypair in witnesses]
+    checkpoint = build_checkpoint(
+        network=TESTNET.network_id,
+        kind="moves",
+        match_id=CHECKPOINT_MATCH_ID,
+        ply=4,
+        root="22" * 32,
+        signers=list(zip(addresses, witnesses, strict=True)),
+    )
+    keys = {
+        address: keypair.public_key_hex
+        for address, keypair in zip(addresses, witnesses, strict=True)
+    }
+    return checkpoint, addresses, witnesses, keys
+
+
+def test_a_quantum_forgery_of_the_ed25519_half_cannot_anchor_evidence() -> None:
+    """Moves and receipts are Ed25519; evidence still needs a hybrid quorum.
+
+    This is the anchoring argument of PROTOCOL.md section 8.5 as a test, because
+    it is the one place a classical signature sits under a consensus claim (audit
+    PQ-06). Assume the worst case a quantum attacker can reach: it forges a seat's
+    Ed25519 signature outright and produces a *valid* Ed25519 signature over
+    exactly the message a witness would anchor. That still cannot stand in for a
+    checkpoint signature, because every quorum entry must be the hybrid blob and
+    the ML-DSA half of it has to verify.
+    """
+    checkpoint, addresses, _witnesses, keys = _two_witness_checkpoint()
+    assert verify_checkpoint_signatures(
+        checkpoint, public_keys=keys, quorum=ANCHOR_QUORUM
+    ) == frozenset(addresses)
+
+    # The strongest possible forgery: take the Ed25519 half out of the very
+    # signature that was just accepted. It is a genuine Ed25519 signature over
+    # exactly the tagged checkpoint payload -- what a CRQC would produce -- and
+    # the quorum still refuses it, because an anchor must be the hybrid blob.
+    genuine = bytes.fromhex(checkpoint.witnesses[0].signature)
+    assert len(genuine) == HYBRID_SIGNATURE_SIZE
+    ed25519_only = genuine[1 : 1 + 64]
+    assert len(ed25519_only) == 64
+    forged = checkpoint.model_copy(
+        update={
+            "witnesses": (
+                checkpoint.witnesses[0].model_copy(update={"signature": ed25519_only.hex()}),
+                *checkpoint.witnesses[1:],
+            )
+        }
+    )
+    with pytest.raises(ClockError, match="invalid checkpoint signature"):
+        verify_checkpoint_signatures(forged, public_keys=keys, quorum=ANCHOR_QUORUM)
+
+
+def test_a_classical_witness_key_cannot_anchor_evidence() -> None:
+    """The quorum parses registered keys as hybrid blobs, so a raw key is refused."""
+    checkpoint, addresses, witnesses, keys = _two_witness_checkpoint()
+    classical = dict(keys)
+    classical[addresses[0]] = witnesses[0].ed25519.public_key_hex
+    with pytest.raises(ClockError, match="malformed"):
+        verify_checkpoint_signatures(checkpoint, public_keys=classical, quorum=ANCHOR_QUORUM)
+
+
+def test_the_anchor_itself_is_the_hybrid_blob() -> None:
+    """Anchor signatures are 3374-byte hybrid blobs, and the quorum is enforced."""
+    checkpoint, _addresses, _witnesses, keys = _two_witness_checkpoint()
+    for entry in checkpoint.witnesses:
+        assert len(bytes.fromhex(entry.signature)) == HYBRID_SIGNATURE_SIZE
+    with pytest.raises(ClockError, match="quorum is"):
+        verify_checkpoint_signatures(checkpoint, public_keys=keys, quorum=ANCHOR_QUORUM + 1)

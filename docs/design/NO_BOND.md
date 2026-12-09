@@ -189,6 +189,18 @@ punished. So:
   epoch quota and wall-time) and does not deny the winner a proof. The only loss
   is a mild grief of a relay round, which a later pass can address by trimming
   the flagged seat's future `max_games` instead of its purse.
+* **A time forfeit never touches the flagged seat's rewards or its weight.**
+  `forfeit_pending_rewards` and the `miner_stats.wins` reset are reachable only
+  from `slash_evidence` and `slash_equivocation` — two contradictory signatures
+  at one height (`chain/slashing.py`, `chain/finality.py: apply_equivocation`,
+  `chain/timeout.py: apply_slash`). `finalise_claim` does neither: the flagged
+  seat keeps every unvested coinbase (`Account.immature`,
+  `Account.immature_assets`) and every win it has already banked, so its finality
+  weight `max(finality_min_weight, wins)` is unchanged and the only thing it
+  loses is the game (`block.py: _apply_proof` books the loser as
+  `wins += 0`). Losing on time is therefore already repeat-tolerant: one
+  accidental flag costs one game, and only a seat that keeps flagging spends the
+  epoch quota and wall-time that stalling always cost it.
 * **Pay the witness quorum from that block's subsidy.** When a block carries a
   `time_forfeit` proof, split a fixed slice of that block's minted subsidy to the
   witnesses named in `proof`'s `clock_evidence.final.witnesses`, and reduce the
@@ -196,7 +208,7 @@ punished. So:
   `connect_block` change from `expected_value = subsidy + fees` to
   `subsidy - witness_slice(proofs) + fees` (`block.py:1147–1157`), with the
   witnesses credited during `_apply_proof` — the same place `apply_stall_slash`
-  credits them today. It stays deterministic and inside `state_root`.
+  used to credit them. It stays deterministic and inside `state_root`.
 
 Consequence to accept honestly: **time-forfeits are rare** in this stack (games
 mostly end by resignation or mate), so this pays witnesses rarely. If witnesses

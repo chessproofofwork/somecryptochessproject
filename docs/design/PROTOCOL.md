@@ -993,6 +993,14 @@ from Grover's algorithm beyond the generic 128-bit preimage margin, and because
 the algorithm name is inside the hash, a future scheme is a new address version
 rather than a guess.
 
+That 128-bit figure is a *preimage* margin, which is the claim an address makes.
+Generic quantum collision search on SHA-256 is ~`2^85` and requires that much
+quantum memory (Brassard-Høyer-Tapp), so the state root and the other folded
+commitments rest on that memory hardness rather than on 128-bit collision
+resistance. The distinction is recorded in `THREAT_MODEL.md` section 6 so that a
+later move to SHA-512/384 or SHA-3 is a documented decision rather than a
+surprise finding.
+
 The relay roster and the epoch records carry the same blob. Verifiers of the
 high-volume streams (moves, receipts) project its Ed25519 half explicitly
 (`sccp.crypto.pq.ed25519_public_key_hex`); that projection is a documented part of

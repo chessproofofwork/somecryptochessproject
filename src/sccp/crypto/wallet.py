@@ -159,6 +159,14 @@ MIN_PASSPHRASE_CHARS: Final = 12
 Grover's algorithm halves the effective search space of an offline guessing
 attack, so the profile asks for more margin than a classical keyfile would. The
 check is a usability floor, not an entropy proof: prefer a long random phrase.
+
+The margin that actually holds is ``min(128, entropy_bits / 2)``. AES-256-GCM
+caps a quantum key search at ~128 bits whatever the passphrase, but scrypt stays
+a *classical* memory-hard function: a quantum guesser pays Grover over the
+passphrase with no memory-hard advantage, so the passphrase carries everything
+below that cap. Twelve random alphanumerics is ~71 bits (~35 post-Grover), which
+is why the floor is a usability rule and a long random phrase is the real
+requirement (docs/audits/POST_QUANTUM_REVIEW_12_9_26.md, PQ-05).
 """
 
 

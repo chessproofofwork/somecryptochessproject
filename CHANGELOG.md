@@ -7,6 +7,75 @@ not itemised here.
 
 ## [Unreleased]
 
+## [0.75.0] - 2026-12-09
+
+The fixes for the 2026-12-09 post-quantum review
+(`docs/audits/POST_QUANTUM_REVIEW_12_9_26.md`). Nothing here changes a wire
+format, an address version, a keyfile version or a consensus rule: every fix is
+documentation, a docstring or a test, so this is a normal upgrade. The review's
+one substantive recommendation -- a hash-based third signature leg -- is recorded
+as accepted risk with a written trigger rather than shipped, because no released
+`cryptography` wheel exposes SLH-DSA.
+
+### Security
+
+- **The module-lattice assumption under ML-DSA-65 is stated, with a trigger
+  (PQ-01, PQ-02).** `THREAT_MODEL.md` section 6 now records what was implicit: the
+  deployed parameter set is `n = 256, k = 6`; the 2026 quasi-polynomial quantum
+  reduction for module lattices applies only above
+  `n_0(k) = 2^(6k(2*floor(log2(6k))+14))`, which is ~`2^864` at `k = 6` -- 856 bits
+  above what is deployed -- and its bound at `n = 256` is `~2^(c*1.07e8)`,
+  vacuous against the ~`2^192` core-SVP design target. It also states that one
+  lattice family carries the whole post-quantum guarantee (Ed25519 answers a
+  *classical* break only), and names the trigger: a peer-reviewed algorithm that
+  makes Module-LWE feasible at the deployed parameters, or a concretely
+  instantiable quasi-polynomial variant, freezes value-bearing issuance and moves
+  to address version 2 with a hash-based leg. A third leg is **not** shipped:
+  `cryptography` 50 and 51 expose `mldsa`/`mlkem` and no `slhdsa`, and a
+  hand-rolled SPHINCS+ in consensus code is refused.
+- **The epoch beacon and the SHA-256 margins have rows in the threat model
+  (PQ-03, PQ-04).** The quantum adversary now includes Shor on the drand
+  BLS12-381 pairing: forging a round removes the beacon's free bit and re-opens
+  the grinding seal work prices, but buys no spend, result or finality weight,
+  because the roster nonces and the recomputed history still bound the draw. The
+  hash rows separate the 128-bit *preimage* margin an address actually claims from
+  ~85-bit generic collision search (Brassard-Høyer-Tapp, memory-bound), which is
+  what the state root rests on. `PROTOCOL.md` 10.5 gained the same distinction.
+- **The anchoring argument for the Ed25519 streams is a test, not a paragraph
+  (PQ-06).** Moves and clock receipts stay Ed25519, and a result may omit a seat
+  signature only through evidence that needs a hybrid witness checkpoint.
+  `tests/unit/test_pq.py` now proves the consequence directly: a *valid* Ed25519
+  signature over the exact checkpoint payload is refused in place of a quorum
+  signature, a witness registered with a classical key cannot contribute one, and
+  every anchor is the 3374-byte hybrid blob.
+
+### Fixed
+
+- **The timeout docs no longer claim a slash the chain does not apply.**
+  `ECONOMICS.md` §7 still priced "Stall (proven time forfeit)" at 10% of the
+  loser's bond and named `chain/timeout.py: apply_stall_slash` -- deleted with the
+  bond machinery in 0.73.0 (`NO_BOND.md` §6) -- and `THREAT_MODEL.md` said
+  finalising "charges the staller 10% of the miner bond". Both now state the
+  shipped rule: the flagged seat loses the game and earns nothing, `finalise_claim`
+  touches neither its unvested reward nor its `miner_stats.wins`
+  (`forfeit_pending_rewards` is reachable only from `slash_evidence` and
+  `slash_equivocation`), and the block that finalises pays the witness quorum
+  `witness_time_forfeit_share_bps` of its own subsidy. `NO_BOND.md` §6 now spells
+  that out, because "a timeout burns your pending rewards and resets your finality
+  weight" is a plausible reading of the equivocation slash and it is wrong: a loss
+  is booked as `wins += 0`, and weight is `max(finality_min_weight, wins)`.
+  Regression test:
+  `tests/unit/test_chain_timeout.py::test_finalising_a_claim_takes_nothing_from_the_flagged_seat`,
+  which finalises a claim against a seat holding unvested native and token
+  coinbase and three banked wins, and asserts every one of them survives.
+- **The at-rest KDF states the margin that actually holds (PQ-05).** The
+  `MIN_PASSPHRASE_CHARS` docstring said Grover halves an offline guessing attack
+  without saying what the result is. AES-256-GCM caps a quantum key search at
+  ~128 bits whatever the passphrase, while scrypt stays a *classical* memory-hard
+  function, so the passphrase carries everything below that cap: twelve random
+  alphanumerics is ~71 bits, ~35 after Grover. The floor and the design are
+  unchanged; only the claim is now precise.
+
 ## [0.74.0] - 2026-12-08
 
 The fixes for the 2026-12-08 whole-tree code review
