@@ -17,12 +17,18 @@ hoping a scheduler interleaves two threads the right way.
 from __future__ import annotations
 
 import threading
+import time
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
+import pytest
+
+from sccp.chain.chain import Chain
 from sccp.chain.mempool import Mempool
+from sccp.errors import MempoolError
 from sccp.node.p2p import PeerRecord, PeerTable
 from sccp.node.service import NodeService
+from sccp.protocol.models import Block
 
 
 def _service(chain: Any) -> NodeService:
@@ -61,10 +67,11 @@ def test_the_rating_cache_is_stored_under_the_tip_it_walked(devnet_chain: Any) -
     service = _service(devnet_chain)
     try:
         walked = devnet_chain.tip_hash
-        service.chain = _AdvancingChain(devnet_chain, "ab" * 32)
+        advancing = _AdvancingChain(devnet_chain, "ab" * 32)
+        service.chain = cast("Chain", advancing)
         ledger = service._rating_ledger()
 
-        assert service.chain.reads == 1, "the tip has to be read once, not once per use"
+        assert advancing.reads == 1, "the tip has to be read once, not once per use"
         assert service._ratings == (walked, ledger)
     finally:
         service.close()
@@ -75,10 +82,11 @@ def test_the_subsidy_cache_is_stored_under_the_tip_it_walked(devnet_chain: Any) 
     service = _service(devnet_chain)
     try:
         walked = devnet_chain.tip_hash
-        service.chain = _AdvancingChain(devnet_chain, "cd" * 32)
+        advancing = _AdvancingChain(devnet_chain, "cd" * 32)
+        service.chain = cast("Chain", advancing)
         total = service._minted_subsidy()
 
-        assert service.chain.reads == 1
+        assert advancing.reads == 1
         assert service._minted_subsidy_cache == (walked, total)
     finally:
         service.close()
@@ -89,7 +97,7 @@ def test_a_second_read_at_an_unchanged_tip_reuses_the_ledger(devnet_chain: Any) 
     service = _service(devnet_chain)
     try:
         first = service._rating_ledger()
-        service.chain = _AdvancingChain(devnet_chain, "ab" * 32)
+        service.chain = cast("Chain", _AdvancingChain(devnet_chain, "ab" * 32))
         assert service._rating_ledger() is first
     finally:
         service.close()
@@ -222,3 +230,120 @@ def _transcript(chain: Any, *, match_id: str, game_hash: str | None) -> Any:
         result=SimpleNamespace(game_hash=game_hash),
         pgn="1. e4 *",
     )
+
+
+# -- proof admission (audit S-01) ---------------------------------------------
+
+REPLAY_SECONDS = 1.0
+"""How long the stand-in chess replay takes. A real 256 KiB PGN costs the same."""
+
+
+def _stand_in_proof(
+    service: NodeService, *, proof_id: str = "a" * 64, game_hash: str = "b" * 64
+) -> Any:
+    """A proof-shaped object: admission reads these fields, and the replay is patched.
+
+    ``model_dump`` returns ``{}`` so ``proof_size`` has canonical bytes to measure;
+    every consensus field the real checklist would read is replaced by
+    ``_check_proof`` below, which is where the expensive half lives.
+    """
+    return SimpleNamespace(
+        proof_id=proof_id,
+        game_hash=game_hash,
+        network=service.params.network_id,
+        model_dump=lambda **_: {},
+    )
+
+
+def test_a_proof_replay_does_not_hold_the_write_lock(
+    devnet_chain: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Block ingest must not queue behind a chess replay (audit S-01).
+
+    The claim is the inverse of the audit's reproduction: with an expensive
+    admission in flight, ``ingest_block`` reaches the ledger *while* the replay is
+    still running. Timing is made deterministic by an event the stand-in replay
+    sets when it starts, so the measurement is "ingest while the replay sleeps",
+    never "hope two threads interleave".
+    """
+    service = _service(devnet_chain)
+    replaying = threading.Event()
+    replay_over = threading.Event()
+
+    def slow_check_proof(self: Mempool, proof: Any, state: Any) -> None:
+        replaying.set()
+        time.sleep(REPLAY_SECONDS)
+        replay_over.set()
+        raise MempoolError("stand-in replay verdict")
+
+    monkeypatch.setattr(Mempool, "_check_proof", slow_check_proof)
+    refused: list[BaseException] = []
+
+    def submit() -> None:
+        try:
+            service.announce_proof(_stand_in_proof(service))
+        except BaseException as exc:
+            refused.append(exc)
+
+    worker = threading.Thread(target=submit, daemon=True)
+    worker.start()
+    assert replaying.wait(5), "the stand-in replay never started"
+
+    started = time.monotonic()
+    # The stand-in block is refused by the ingest path, which is all this needs:
+    # what is being measured is how long it waits for ``write_lock``.
+    with pytest.raises(AttributeError):
+        service.ingest_block(cast("Block", SimpleNamespace()))
+    waited = time.monotonic() - started
+    assert not replay_over.is_set(), "the ingest outlasted the replay; the test proves nothing"
+    assert waited < REPLAY_SECONDS / 2, (
+        f"ingest_block waited {waited:.2f}s for a replay that takes {REPLAY_SECONDS:.2f}s: "
+        "the proof path is holding write_lock again (audit S-01)"
+    )
+
+    worker.join(timeout=5)
+    assert not worker.is_alive()
+    assert len(refused) == 1 and isinstance(refused[0], MempoolError)
+
+
+def test_two_admissions_of_one_game_land_once(
+    devnet_chain: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The short second lock is what keeps a game out of the pool twice.
+
+    Both threads pass the cheap checks against the same snapshot and both replays
+    succeed (the stand-in below accepts everything), so only the re-check under
+    ``write_lock`` stands between two copies of one game. A fix that moved the
+    insert out of the lock would admit both (audit S-01).
+    """
+    service = _service(devnet_chain)
+    both_replaying = threading.Barrier(2, timeout=5)
+
+    def slow_check_proof(self: Mempool, proof: Any, state: Any) -> None:
+        both_replaying.wait()
+        time.sleep(0.05)
+
+    monkeypatch.setattr(Mempool, "_check_proof", slow_check_proof)
+    accepted: list[str] = []
+    refused: list[BaseException] = []
+
+    def submit(proof_id: str) -> None:
+        try:
+            accepted.append(
+                service.announce_proof(_stand_in_proof(service, proof_id=proof_id)).proof_id
+            )
+        except BaseException as exc:
+            refused.append(exc)
+
+    workers = [
+        threading.Thread(target=submit, args=(label * 64,), daemon=True) for label in ("a", "b")
+    ]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join(timeout=5)
+        assert not worker.is_alive()
+
+    assert len(accepted) == 1, "one game entered the pool twice (audit S-01)"
+    assert len(refused) == 1 and isinstance(refused[0], MempoolError)
+    assert len(service.mempool.proofs) == 1

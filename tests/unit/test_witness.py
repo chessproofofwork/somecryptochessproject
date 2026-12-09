@@ -20,9 +20,9 @@ from sccp.crypto.address import encode_address
 from sccp.crypto.pq import generate_hybrid_keypair, hybrid_sign_domain
 from sccp.miner import engine_miner as engine_miner_module
 from sccp.miner.engine_miner import EngineMiner, MinerConfig
-from sccp.miner.matchmaker import Matchmaker, create_app
+from sccp.miner.matchmaker import MATCH_SEATS, Matchmaker, create_app
 from sccp.protocol.clocks import FIXED_TIME_CONTROL, sign_move, verify_clock_evidence
-from sccp.protocol.models import ClockEvidence, MoveMessage
+from sccp.protocol.models import ClockEvidence, FlagReceipt, MoveMessage, MoveReceipt
 from sccp.protocol.transcript import certificate_payload
 from sccp.serialization import Domain
 from sccp.transport import client_for
@@ -57,7 +57,7 @@ def _engines(signed_match: Any) -> dict[str, str]:
 
 
 def _relay(signed_match: Any, *, time: FakeTime, witness: Any = None) -> Matchmaker:
-    return Matchmaker(
+    relay = Matchmaker(
         signed_match.params,
         beacon=signed_match.beacon,
         roster=signed_match.roster,
@@ -69,6 +69,10 @@ def _relay(signed_match: Any, *, time: FakeTime, witness: Any = None) -> Matchma
         timeout_seconds=300,
         witness_keypair=witness,
     )
+    # A relay that follows a node is told the epoch's clock-witness count on its
+    # first poll; without one the pairing gate is closed by design (audit S-02).
+    relay.set_witness_coverage(signed_match.params.clock_witness_quorum + MATCH_SEATS)
+    return relay
 
 
 def _account(signed_match: Any, address: str) -> Any:
@@ -91,7 +95,8 @@ def _join(client: TestClient, signed_match: Any, view: dict[str, Any], seat: str
         },
     )
     assert response.status_code == 200, response.text
-    return response.json()
+    document: dict[str, Any] = response.json()
+    return document
 
 
 def _move_body(signed_match: Any, view: dict[str, Any], seat: str, san: str) -> dict[str, Any]:
@@ -192,7 +197,10 @@ def test_a_witness_signs_every_receipt_and_builds_its_own_checkpoint(signed_matc
     bundle = service.bundle(match_id)
     assert bundle.flag is not None
     relay_address = _address(relay_key)
-    for receipt in (*bundle.receipts, bundle.flag):
+    # Annotated so the loop variable is the receipt union rather than the join of
+    # the two models, which mypy would resolve to their shared base class.
+    signed: tuple[MoveReceipt | FlagReceipt, ...] = (*bundle.receipts, bundle.flag)
+    for receipt in signed:
         assert {entry.witness for entry in receipt.witnesses} == {relay_address, service.address}
 
     # Our bundle is a complete quorum-1 attestation on its own: the checkpoint is
@@ -250,7 +258,9 @@ def test_a_witness_reports_a_relay_that_signs_nothing(signed_match: Any) -> None
     _observed_flag(signed_match, service, state, client, view, time)
     match_id = view["matchup"]["match_id"]
 
-    assert any("unsigned" in reason for reason in service.status()["refusals"])
+    refusals = service.status()["refusals"]
+    assert isinstance(refusals, list)
+    assert any("unsigned" in reason for reason in refusals)
     bundle = service.bundle(match_id)
     assert bundle.flag is not None
     assert {entry.witness for entry in bundle.flag.witnesses} == {service.address}

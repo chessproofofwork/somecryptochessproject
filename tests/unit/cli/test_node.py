@@ -43,11 +43,11 @@ def test_node_run_forwards_approved_token_flags(
     from sccp.node.service import NodeService
 
     seen: dict[str, Any] = {}
-    original = NodeService.open.__func__
+    original = NodeService.open
 
-    def spy(cls: Any, network: Any, **kwargs: Any) -> NodeService:
+    def spy(cls: type[NodeService], network: Any, /, **kwargs: Any) -> NodeService:
         seen["approved_tokens"] = kwargs.get("approved_tokens")
-        return original(cls, network, **kwargs)
+        return original(network, **kwargs)
 
     monkeypatch.setattr(NodeService, "open", classmethod(spy))
     capture_server(monkeypatch)
@@ -78,11 +78,11 @@ def test_node_run_forwards_the_startup_flags(
     from sccp.node.service import NodeService
 
     seen: dict[str, Any] = {}
-    original = NodeService.open.__func__
+    original = NodeService.open
 
-    def spy(cls: Any, network: Any, **kwargs: Any) -> NodeService:
+    def spy(cls: type[NodeService], network: Any, /, **kwargs: Any) -> NodeService:
         seen.update(kwargs)
-        return original(cls, network, **kwargs)
+        return original(network, **kwargs)
 
     monkeypatch.setattr(NodeService, "open", classmethod(spy))
     capture_server(monkeypatch)
@@ -283,10 +283,10 @@ def test_node_run_wires_the_gossip_relay(data_dir: Path, monkeypatch: pytest.Mon
     from sccp.node.service import NodeService
 
     opened: list[NodeService] = []
-    original = NodeService.open.__func__
+    original = NodeService.open
 
-    def spy(cls: Any, network: Any, **kwargs: Any) -> NodeService:
-        service = original(cls, network, **kwargs)
+    def spy(cls: type[NodeService], network: Any, /, **kwargs: Any) -> NodeService:
+        service = original(network, **kwargs)
         opened.append(service)
         return service
 

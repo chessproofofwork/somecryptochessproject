@@ -7,6 +7,155 @@ not itemised here.
 
 ## [Unreleased]
 
+## [0.74.0] - 2026-12-08
+
+The fixes for the 2026-12-08 whole-tree code review
+(`docs/audits/CODE_REVIEW_12_8_26.md`, commit `cee6744`). Nothing here changes a
+block's *validity* except one parameter default, so this is a normal upgrade
+rather than a coordinated one -- with one caveat worth reading: the relay now
+refuses to pair an epoch whose clock-witness count it does not know, which is a
+behaviour change for a relay started without a node to poll.
+
+### Security
+
+- **A proof flood no longer holds the node's write lock (S-01).** `POST /v1/proofs`
+  used to run the whole chess replay inside `NodeService.write_lock`, which is the
+  lock `ingest_block` needs, so an expensive admission delayed a peer's block: the
+  audit measured 1.45 s of blocked ingest for a 1.5 s replay. `announce_proof` now
+  takes the lock only to snapshot the pool's projection, replays against that
+  snapshot *outside* the lock, and retakes it for the cheap uniqueness re-check and
+  the insert (`Mempool.check_proof` / `admit_proof` / `proof_view`). A duplicate or
+  an over-full pool is still refused before any CPU is spent, and two concurrent
+  admissions of one game cannot both land. Regression tests:
+  `tests/unit/test_node_concurrency.py`; probe: `docs/audits/probes/lock_hold_poc.py`,
+  which now prints `ingest_block did NOT wait`.
+- **Unknown clock-witness coverage now fails closed (S-02).** `Matchmaker` treated
+  "the node did not report `witnesses`" as permission to pair, which is exactly the
+  case where a stalled game's flag cannot be settled. It now refuses, logs once per
+  epoch, and exposes `witness_coverage`/`witness_coverage_ok` in the relay's
+  `/v1/status`. `require_witnesses: false` (`--allow-unwitnessed-rounds`) remains the
+  escape hatch, and a document may carry a startup `witness_coverage` for a relay
+  that pairs before its first poll; `relay_config_from_chain` fills it in from the
+  node it already asked.
+
+### Fixed
+
+- **A block's rewards are computed once, by one function (C-01, C-02, C-03).**
+  `settle_block_rewards` now owns the coinbase value, the witness slice, the
+  reserve and burn shares and the token rewards, and `apply_block_rewards` makes
+  the credits in one order; `open_block_view` advances `height`, `tip_hash`,
+  `timestamps` and `proof_counts` for both the validator and the builder. The
+  producer and the validator had two copies of the arithmetic that were already
+  ordered differently, and the builder primed two of the four fields.
+- **`finality_min_weight` defaults to `0` (C-04).** The audit H-05 hole is no longer
+  closed by two literal overrides: a `NetworkParams` for `mainnet` or `testnet` with
+  a positive floor is refused at load. Devnet keeps its explicit `1`, so its pinned
+  fixtures are unchanged.
+- **Block validation encodes each transaction once, not three times (P-02).**
+  `_check_body` derives the merkle root and the duplicate-id scan from one `txid`
+  pass.
+
+### Changed
+
+- **The consensus core has its own coverage gate (T-01).** CI gained
+  `--cov=sccp.chain --cov=sccp.protocol --cov-fail-under=86`, the narrower floor the
+  review asked for on top of the 85% aggregate. The review's target was 92% and the
+  subset measures 86.9% today, so the gate lands at today's floor and only moves up;
+  a gate that is red on arrival protects nothing. The floor is reproducible with
+  `make cov-consensus` — a gate a developer first meets when a PR goes red is a gate
+  nobody can fix — and `tests/architecture/test_coverage_gates.py` pins all three
+  floors, so lowering one is a failing test rather than a one-character YAML diff.
+- **The type-check covers the tests now, not just the package (T-02).** `files` is
+  `["src/sccp", "tests"]`, so a test that calls the node, chain or protocol API with
+  the wrong arity, passes a `bytes` where a `str` is expected or reads an attribute a
+  refactor deleted is a type error rather than a green test. Reaching zero needed
+  three config pieces, not the one-line override the review prescribed:
+  `mypy_path = ["src", "."]` (a test's `import sccp` has to resolve from the source
+  tree), `explicit_package_bases = true` (without it a `tests/` tree with no
+  `__init__.py` gets bare, ambiguous module names, so `module = ["tests.*"]` matches
+  nothing — the override could not have worked as written), and a `tests/__init__.py`
+  so that `tests.support` is a name nobody else owns: this venv's `site-packages`
+  ships its own top-level `tests` package, which shadows a namespace directory. The
+  `tests.*` override relaxes `disallow_untyped_defs`, `disallow_incomplete_defs` and
+  `disallow_untyped_calls` — pytest fixtures and their helpers are deliberately
+  unannotated — and nothing else;
+  `tests/architecture/test_typecheck_coverage.py` pins that. CI runs the same whole
+  scope: its step is `mypy` with no path argument, because an argument overrides
+  `files` and would silently drop the suite from the gate. A narrowed CI scope was
+  tried and measured to buy little — cold, the package alone is 3.3 s against 4.7 s
+  for the whole scope, while the job's time is the editable install and the four
+  pytest invocations — so the check stays where the review asked for it, and the
+  ratchet test fails if the CI step ever names a path.
+- **The 436 errors were not all style.** The `tests/` pass also fixed two blocks of
+  dead test code (`tests/unit/test_chain_state.py` had eight epoch assertions after a
+  `return`, and `tests/unit/test_relay_flow.py` defined `_play` twice), tightened four
+  `reason` attributes in `sccp.errors` from `object` to the enum they actually carry,
+  made `sign_receipt` generic in the receipt it is handed, restored `open_engine`'s
+  return type to what it really returns, and added the missing attribute to
+  `MockEngine`. Two deliberate stand-ins are now `cast(...)` with a reason instead of
+  an unchecked assignment.
+- **The size ratchet covers eight modules instead of three (P-01).** `chain/tx.py`,
+  `miner/engine_miner.py`, `miner/matchmaker.py`, `chain/block.py` and
+  `wallet/service.py` are budgeted at their current size, and `Mempool`,
+  `Matchmaker` and `WalletService` gained method-count budgets.
+- **The complexity scores in `# noqa: C901  complexity N` are enforced (Y-02).**
+  `tests/architecture/test_complexity_ratchet.py` recounts every score with `ruff`
+  and fails when the comment understates the real number. Two comments did:
+  `verify_win_proof` is 58 (not 57) and `context_from_document` is 32 (not 26).
+- **The Docker smoke test runs weekly (Y-01).** `tests/e2e/test_container_smoke.py`
+  builds the shipped image and boots a devnet node in it, and no workflow ran it.
+  A scheduled `container` job does now; the `slow` and `network` markers, which
+  matched no test, are gone.
+- **A light client's trust model is written down (C-05).** `docs/design/PROTOCOL.md`
+  §14.7 and the `HeaderChain` docstring now say what a headers-only client relies on
+  and that on a `seal_bits = 0` network it is its server's reader. The faucet's
+  module docstring says the same about its public key (S-03).
+- **Hygiene.** The `test_params` test helper is now `default_params` (it was
+  collected as a test that asserted nothing), `PytestReturnNotNoneWarning` is an
+  error, and `docs/audits/README.md` is an index of every audit with ISO dates, the
+  finding IDs it opened and where each was last re-checked (T-03, Y-03).
+
+### Added
+
+- **Four property suites for the functions that are pure (T-04).**
+  `tests/property/test_state_tree_properties.py` (order independence, presence and
+  absence proofs, delete), `test_fork_choice_properties.py` (fork choice is a strict
+  total order over work then hash), `test_difficulty_properties.py` (a slow window
+  never makes the next block harder, a fast one never makes it easier, a short
+  window is refused) and a header round-trip in `test_serialization_properties.py`.
+  The header strategy generates `seal_nonce` up to `INT_MAX` rather than `2**64`,
+  which is one past what the canonical encoding accepts.
+- **The builder and the validator now meet on generated input (review §6).**
+  `tests/property/test_builder_validator_properties.py` mines with the real builder
+  and hands each block to the real `connect_block`, which is a different code path:
+  it re-derives the state root, recomputes the coinbase from the body and refuses a
+  disagreement. Four properties over generated bodies (0-4 transfers, fee and amount
+  drawn per transfer, one sender so the nonce chain has to survive): the fees
+  collected equal the coinbase plus the reserve and burn slices; the supply minted is
+  the coinbase written, the miner's immature queue grows by it, every recipient gains
+  its amount and the sender is debited once; the root and the windowed fields the
+  validator primes are the rule (`parent view + this header`, truncated); a second
+  block sits on the state the validator produced; and one base unit of extra subsidy
+  is still refused, which is what keeps the other four from passing on a validator
+  that stopped checking. The review's own method section named the absence of this
+  test and said C-01/C-02 were the argument for writing it. It also records the limit
+  the file cannot cross: a field no leaf commits and no body path reads is invisible
+  from outside, which is why the builder's `proof_counts` omission (C-02) was latent
+  rather than live -- measured by removing the priming call and watching every
+  property pass.
+
+### Not in this release
+
+`protocol/verification.verify_win_proof`'s nine-way split (P-03) is untouched: it
+is a 58-branch refactor of the function that decides whether a game pays a block
+reward, the review's own ordering puts it after the coverage gate, and doing it in
+the same commit as the gate would leave nobody able to tell which of the two broke.
+
+The light client still has no upper bound on a header timestamp — option (b) of
+C-05, and `I-05` of the 2026-12-03 review. 0.74.0 takes option (a) and states the
+trust model instead: adding the check changes what a light client accepts, which
+is a rule change for a later release, not a review response.
+
 ## [0.73.0] - 2026-12-08
 
 A premine-free chain can now start itself. This is a consensus change: it alters

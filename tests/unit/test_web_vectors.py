@@ -61,7 +61,8 @@ def generator() -> ModuleType:
 @pytest.fixture(scope="module")
 def vectors(generator: ModuleType) -> dict[str, object]:
     """The checked-in vector document, as the web app imports it."""
-    return json.loads(generator.target_path().read_text(encoding="utf-8"))
+    document: dict[str, object] = json.loads(generator.target_path().read_text(encoding="utf-8"))
+    return document
 
 
 HYBRID_SIGNATURE = re.compile(r"^01[0-9a-f]{6746}$")

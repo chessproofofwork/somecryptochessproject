@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
-from typing import Any
 
 import pytest
 
@@ -16,7 +15,7 @@ from sccp.miner.epoch_follower import (
     relay_config_from_chain,
     relay_config_from_epoch,
 )
-from sccp.miner.matchmaker import Matchmaker
+from sccp.miner.matchmaker import MATCH_SEATS, Matchmaker
 from sccp.protocol.beacon import compute_beacon
 
 EPOCH = 3
@@ -31,7 +30,7 @@ def _engines(signed_match) -> dict[str, str]:
 
 
 def _relay(signed_match) -> Matchmaker:
-    return Matchmaker(
+    relay = Matchmaker(
         signed_match.params,
         beacon=signed_match.beacon,
         roster=signed_match.roster,
@@ -39,24 +38,43 @@ def _relay(signed_match) -> Matchmaker:
         engines=_engines(signed_match),
         book=signed_match.book,
     )
+    # A relay that follows a node is told the epoch's clock-witness count on its
+    # first poll; without one the pairing gate is closed by design (audit S-02).
+    relay.set_witness_coverage(signed_match.params.clock_witness_quorum + MATCH_SEATS)
+    return relay
 
 
 class _StubNode:
     """A node that serves one canned document per epoch."""
 
-    def __init__(self, *, height: int, views: Mapping[int, Any] | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        height: int,
+        views: Mapping[int, Mapping[str, object]] | None = None,
+        witnesses: object = None,
+        tokens: Sequence[Mapping[str, object]] = (),
+    ) -> None:
         self.height = height
         self.views = dict(views or {})
+        self.witnesses = witnesses
+        self.token_documents = tuple(tokens)
         self.asked: list[int] = []
 
     def status(self) -> Mapping[str, object]:
-        return {"height": self.height}
+        document: dict[str, object] = {"height": self.height}
+        if self.witnesses is not None:
+            document["witnesses"] = self.witnesses
+        return document
 
     def epoch(self, epoch: int) -> Mapping[str, object]:
         self.asked.append(epoch)
         if epoch not in self.views:
             raise RelayError(f"GET /v1/epochs/{epoch} -> 404: epoch {epoch} has not been opened")
         return self.views[epoch]
+
+    def tokens(self) -> Mapping[str, object]:
+        return {"tokens": list(self.token_documents)}
 
 
 def _beacon(params, epoch: int):
@@ -161,24 +179,23 @@ def test_a_chain_roster_has_to_come_from_the_requested_network(signed_match) -> 
 
 def test_the_follower_records_the_node_witness_count(signed_match) -> None:
     """The relay gates pairing on coverage, so every poll refreshes it (PROTOCOL.md 8.4)."""
-    node = _StubNode(height=0)
-    node.status = lambda: {"height": 0, "witnesses": 3}
+    node = _StubNode(height=0, witnesses=3)
     follower, state = _follower(signed_match, node)
     assert follower.step() is None
     assert state.witness_coverage == 3
 
     # A node that stops reporting the field leaves the last known count alone:
     # absence is not the same statement as zero.
-    node.status = lambda: {"height": 0}
+    node.witnesses = None
     assert follower.step() is None
     assert state.witness_coverage == 3
 
 
 def test_a_node_witness_count_must_be_a_usable_count(signed_match) -> None:
     for bad in ("two", True, -1):
-        node = _StubNode(height=0)
-        node.status = lambda bad=bad: {"height": 0, "witnesses": bad}
+        node = _StubNode(height=0, witnesses=bad)
         follower, state = _follower(signed_match, node)
+        state.witness_coverage = None  # nothing polled yet
         with pytest.raises(RelayError, match="usable 'witnesses'"):
             follower.step()
         assert state.witness_coverage is None
@@ -215,7 +232,6 @@ def test_a_poll_teaches_the_relay_the_chain_s_registered_tokens(signed_match) ->
     The relay cannot reconstruct a token's ruleset from its name, so it has to
     learn the chain's parameters and merge them into its own registry.
     """
-    node = _StubNode(height=0)
     token = VariantParams(
         name="dragonchess",
         rules="chess",
@@ -228,7 +244,7 @@ def test_a_poll_teaches_the_relay_the_chain_s_registered_tokens(signed_match) ->
         start_fen="rnbqk1nr/pppp1ppp/8/2b1p3/2B1P3/8/PPPP1PPP/RNBQK1NR w KQkq - 2 3",
         opening_book="none",
     )
-    node.tokens = lambda: {"tokens": [token.model_dump(mode="json")]}  # type: ignore[method-assign]
+    node = _StubNode(height=0, tokens=[token.model_dump(mode="json")])
     follower, state = _follower(signed_match, node)
     assert follower.step() is None
     assert state.variants[token.name] == token
@@ -254,9 +270,8 @@ def test_a_poll_cannot_redefine_a_built_in_variant(signed_match) -> None:
         {**signed_match.params.model_dump(), "variants": [built_in.model_dump()]}
     )
     signed_match = replace(signed_match, params=params)
-    node = _StubNode(height=0)
     shadow = built_in.model_copy(update={"display_name": "Not really dragonchess"})
-    node.tokens = lambda: {"tokens": [shadow.model_dump(mode="json")]}  # type: ignore[method-assign]
+    node = _StubNode(height=0, tokens=[shadow.model_dump(mode="json")])
     follower, _ = _follower(signed_match, node)
     with pytest.raises(RelayError, match="cannot redefine built-in variant"):
         follower.step()
@@ -297,7 +312,10 @@ def test_quotas_default_to_the_member_max_games(signed_match) -> None:
 def test_advance_restarts_round_numbering(signed_match) -> None:
     state = _relay(signed_match)
     state.open_round(0)
-    assert state.current_round == 0
+    # Read into a local: mypy's narrowing of ``state.current_round`` survives the
+    # ``step()`` below, which would make the "is None" assertion look false.
+    round_number = state.current_round
+    assert round_number == 0
     node = _StubNode(
         height=(EPOCH + 1) * signed_match.params.epoch_length,
         views={EPOCH + 1: _view(signed_match, EPOCH + 1)},
@@ -306,7 +324,8 @@ def test_advance_restarts_round_numbering(signed_match) -> None:
     assert follower.step() is not None
     # Round 0 of the new epoch is unseen, and the previous epoch's session is
     # still on record for its receipts.
-    assert state.current_round is None
+    round_number = state.current_round
+    assert round_number is None
     assert len(state.matches()) == 1
     assert state.open_round(0)
 

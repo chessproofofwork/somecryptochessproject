@@ -205,7 +205,7 @@ def test_unknown_engine_and_platform(tmp_path: Path) -> None:
 def test_existing_binary_needs_force(tmp_path: Path) -> None:
     payload = _tar_gz({"stockfish/stockfish-test": b"one"})
     manifest = _manifest(tmp_path, payload)
-    kwargs = {
+    kwargs: dict[str, Any] = {
         "manifest_path": manifest,
         "opener": _opener(payload),
         "platform_name": "macos",

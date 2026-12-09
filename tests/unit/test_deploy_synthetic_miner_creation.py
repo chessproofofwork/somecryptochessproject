@@ -12,8 +12,9 @@ production scrypt cost.
 from __future__ import annotations
 
 import json
+import os
 import random
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -198,7 +199,7 @@ def _offline(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def fleet(tmp_path: Path) -> _FleetFactory:
+def fleet(tmp_path: Path) -> Iterator[_FleetFactory]:
     """A fleet builder that opens no sockets to a real node and forks nothing."""
     factory = _FleetFactory(root=tmp_path)
     yield factory
@@ -245,7 +246,7 @@ def test_the_host_budget_shares_cores_between_the_miners_and_the_node() -> None:
 
 
 def test_an_unmeasurable_host_does_not_cap_the_pool(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(miners.os, "cpu_count", lambda: None)
+    monkeypatch.setattr(os, "cpu_count", lambda: None)
     monkeypatch.setattr(miners, "available_memory_mb", lambda: None)
     capacity = miners.host_capacity(max_extra=2)
     assert capacity.allowed == 2

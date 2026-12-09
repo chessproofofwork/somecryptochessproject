@@ -56,6 +56,10 @@ def relay_config_from_chain(
     current epoch has not opened, or it is not matchable yet. The caller starts
     the relay after the chain has registrations, bonds and availability for this
     epoch; once started, :class:`EpochFollower` advances it on later epochs.
+
+    The document also carries the node's reported clock-witness count, because the
+    relay's pairing gate is closed until it knows one (audit S-02) and this is the
+    last moment a count can be read before the relay starts.
     """
     params = get_network(params)
     status = node.status()
@@ -67,7 +71,15 @@ def relay_config_from_chain(
         raise RelayError(
             f"epoch {epoch} at height {height} has not opened; retry after the next block ({exc})"
         ) from None
-    return relay_config_from_epoch(epoch, view, params=params, policy=policy)
+    document = relay_config_from_epoch(epoch, view, params=params, policy=policy)
+    # The relay's pairing gate is closed until it knows the epoch's clock-witness
+    # count (audit S-02), and this is the one place that holds the node before the
+    # relay starts: the count the follow loop would poll on its first tick goes into
+    # the document, so a chain-mode relay pairs immediately instead of waiting.
+    coverage = status.get("witnesses")
+    if isinstance(coverage, int) and not isinstance(coverage, bool) and coverage >= 0:
+        document["witness_coverage"] = coverage
+    return document
 
 
 def relay_config_from_epoch(

@@ -2295,6 +2295,20 @@ a link failure rather than silently following), and a client that has synced to
 a height cannot be tricked into accepting a proof at another height, because it
 states the height and the block hash its own header gives and compares both.
 
+**The operational rule that follows from the above: point a light client at a node
+you trust.** The client's defence stops at the genesis pin and the link between
+headers, so the node that serves them decides which *valid* chain exists. On
+mainnet that means the worst a hostile server can do is serve an abandoned branch
+or lie about its difficulty, both of which the client survives as a liveness
+problem -- it re-syncs from an honest node. On a network whose `seal_bits` is `0`
+(testnet and devnet: `config.py`), it is stronger than that: with no seal to check,
+a hostile server can fabricate a whole chain from genesis with whatever bodies it
+likes, and a headers-only client has no way to tell it from the real one. A wallet
+pointed at an untrusted testnet node therefore has testnet-grade security, which
+is to say the security of that node's operator. This is inherent to a header
+client rather than a defect, but it is the one place where the model is weaker
+than "verify, don't trust" sounds.
+
 `StateProofView` and `BodyProofView` carry `height`, `block_hash` and the root
 they were built against, plus the leaf and its siblings. The client:
 

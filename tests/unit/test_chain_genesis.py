@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from hashlib import sha256
 from pathlib import Path
+from typing import cast
 
 import pytest
 
@@ -163,7 +164,7 @@ def test_the_document_round_trips() -> None:
 
 def test_the_document_rejects_every_kind_of_tampering() -> None:
     document = genesis_document(UNPINNED, timestamp=1_700_000_000, allocations=(_allocation(),))
-    cases = {
+    cases: dict[str, dict[str, object]] = {
         "version": {"version": 99},
         "network": {"network": "mainnet"},
         "timestamp": {"timestamp": "yesterday"},
@@ -424,7 +425,7 @@ def test_a_genesis_token_is_a_plain_token_record() -> None:
 
 def test_a_genesis_token_must_derive_its_asset_id() -> None:
     record = _c960().as_dict()
-    variant = dict(record["variant"])  # type: ignore[arg-type]
+    variant: dict[str, object] = dict(cast("dict[str, object]", record["variant"]))
     variant["asset"] = "ab" * 32
     document = genesis_document(UNPINNED, timestamp=1_700_000_000, tokens=(_c960(UNPINNED),))
     document["tokens"] = [{**record, "variant": variant}]

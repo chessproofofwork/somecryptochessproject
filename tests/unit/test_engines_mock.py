@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from hashlib import sha256
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import chess
 import chess.engine
@@ -218,7 +218,12 @@ class FakeSimpleEngine:
 
 
 def _uci(fake: FakeSimpleEngine, **options: Any) -> UciEngine:
-    return UciEngine(fake, name="fake", fingerprint="f" * 64, options=options or None)
+    return UciEngine(
+        cast("chess.engine.SimpleEngine", fake),
+        name="fake",
+        fingerprint="f" * 64,
+        options=options or None,
+    )
 
 
 def test_uci_engine_wraps_play() -> None:

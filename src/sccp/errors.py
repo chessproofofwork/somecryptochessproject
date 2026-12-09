@@ -9,6 +9,14 @@ specific type. See docs/design/PROTOCOL.md section 1.
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:  # these modules are dependency-light; the imports are type-only
+    from sccp.chain.block import BlockFailure
+    from sccp.chain.tx import TxFailure
+    from sccp.light.failures import LightFailure
+    from sccp.protocol.verification import ProofFailure
+
 
 class SccpError(Exception):
     """Base class for all errors raised by this package."""
@@ -142,7 +150,7 @@ class ProofVerificationError(ProtocolError):
     that rather than on the message text.
     """
 
-    def __init__(self, reason: object, message: str) -> None:
+    def __init__(self, reason: ProofFailure, message: str) -> None:
         super().__init__(message)
         self.reason = reason
 
@@ -215,7 +223,7 @@ class TxValidationError(LedgerError):
     on the message text.
     """
 
-    def __init__(self, reason: object, message: str) -> None:
+    def __init__(self, reason: TxFailure, message: str) -> None:
         super().__init__(message)
         self.reason = reason
 
@@ -229,7 +237,7 @@ class BlockValidationError(LedgerError):
     chain refuses instead of rebuilding the same body forever (audit H-02).
     """
 
-    def __init__(self, reason: object, message: str, *, txid: str | None = None) -> None:
+    def __init__(self, reason: BlockFailure, message: str, *, txid: str | None = None) -> None:
         super().__init__(message)
         self.reason = reason
         self.txid = txid
@@ -274,7 +282,7 @@ class LightClientError(SccpError, ValueError):
     that rather than on the message text.
     """
 
-    def __init__(self, reason: object, message: str) -> None:
+    def __init__(self, reason: LightFailure, message: str) -> None:
         super().__init__(message)
         self.reason = reason
 

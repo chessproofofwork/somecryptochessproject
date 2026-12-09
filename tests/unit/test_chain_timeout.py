@@ -70,7 +70,8 @@ def test_active_witnesses_are_standing_and_need_no_bond(timeout_state: State) ->
 
 def _owner(match: Any, address: str) -> str:
     """The account name behind a seat address (the pairing decides who is white)."""
-    for name, account in match.accounts.items():
+    owners: dict[str, Any] = match.accounts
+    for name, account in owners.items():
         if account.address == address:
             return name
     raise AssertionError(f"{address} is not one of the fixture's accounts")

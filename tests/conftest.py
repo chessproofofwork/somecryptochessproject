@@ -15,7 +15,6 @@ from sccp.chess.openings import OpeningBook, books_from_document
 from sccp.chess.pgn import GameExpectations, ParsedGame, validate_pgn
 from sccp.config import NetworkParams
 from sccp.crypto.address import encode_address
-from sccp.crypto.keys import Keypair
 from sccp.crypto.pq import HybridKeypair, hybrid_keypair_from_seed
 from sccp.crypto.wallet import FAST_KDF, KdfParams
 from sccp.protocol.beacon import commitment, compute_beacon
@@ -207,9 +206,9 @@ class SignedMatch:
 @pytest.fixture()
 def protocol_params() -> NetworkParams:
     """Devnet parameters with a one-ply proof threshold (its own rule set)."""
-    from support import test_params
+    from tests.support import default_params
 
-    return test_params()
+    return default_params()
 
 
 @pytest.fixture()
@@ -481,7 +480,7 @@ GENESIS_DIR = Path(__file__).resolve().parent.parent / "genesis"
 def devnet_chain(protocol_params: NetworkParams, protocol_book: OpeningBook) -> Any:
     """A chain at the devnet genesis, rebuilt for the fixture's rule set."""
     from sccp.chain.chain import Chain
-    from support import load_test_genesis
+    from tests.support import load_test_genesis
 
     block, state = load_test_genesis(GENESIS_DIR / "devnet.json", protocol_params)
     return Chain(
@@ -493,7 +492,7 @@ def devnet_chain(protocol_params: NetworkParams, protocol_book: OpeningBook) -> 
 
 
 @pytest.fixture()
-def miner_keys(protocol_accounts: Mapping[str, ProtocolAccount]) -> dict[str, Keypair]:
+def miner_keys(protocol_accounts: Mapping[str, ProtocolAccount]) -> dict[str, HybridKeypair]:
     """Address -> keypair, for builders and certificate signing."""
     return {account.address: account.keypair for account in protocol_accounts.values()}
 
@@ -514,7 +513,7 @@ def mine_block(protocol_params: NetworkParams) -> Callable[..., Any]:
 
     def mine(
         chain: Any,
-        keypair: Keypair,
+        keypair: HybridKeypair,
         *,
         mempool: Any = None,
         txs: Sequence[Any] = (),
@@ -582,7 +581,7 @@ class LiveChain:
     """A bootstrapped devnet chain plus the keys that produced it."""
 
     chain: Any
-    faucet: Keypair
+    faucet: HybridKeypair
     faucet_address: str
     accounts: Mapping[str, ProtocolAccount]
     nonce_secrets: Mapping[str, str]

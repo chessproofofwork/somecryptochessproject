@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, cast
 
 import httpx
 import pytest
@@ -14,7 +14,7 @@ from sccp.config import DEVNET
 from sccp.crypto.pq import hybrid_sign_domain
 from sccp.errors import RelayError, RelayUnavailable
 from sccp.miner.engine_miner import EngineMiner, MinerConfig, RelayClient, RelayPool
-from sccp.miner.matchmaker import Matchmaker, create_app
+from sccp.miner.matchmaker import MATCH_SEATS, Matchmaker, create_app
 from sccp.protocol.transcript import certificate_payload
 from sccp.serialization import Domain
 from sccp.transport import client_for
@@ -25,7 +25,7 @@ def _relay(signed_match: Any) -> Matchmaker:
         account.address: f"mock-v1:{index:016d}"
         for index, account in enumerate(signed_match.accounts.values(), start=1)
     }
-    return Matchmaker(
+    relay = Matchmaker(
         signed_match.params,
         beacon=signed_match.beacon,
         roster=signed_match.roster,
@@ -34,6 +34,10 @@ def _relay(signed_match: Any) -> Matchmaker:
         book=signed_match.book,
         timeout_seconds=300,
     )
+    # A relay that follows a node is told the epoch's clock-witness count on its
+    # first poll; without one the pairing gate is closed by design (audit S-02).
+    relay.set_witness_coverage(signed_match.params.clock_witness_quorum + MATCH_SEATS)
+    return relay
 
 
 def _account(signed_match: Any, address: str) -> Any:
@@ -59,7 +63,8 @@ def _join(
         },
     )
     assert response.status_code == 200, response.text
-    return response.json()
+    document: dict[str, Any] = response.json()
+    return document
 
 
 class _ScriptedRelay:
@@ -85,7 +90,7 @@ class _ScriptedRelay:
 
 def _pool(*endpoints: _ScriptedRelay, urls: tuple[str, ...]) -> RelayPool:
     by_url = dict(zip(urls, endpoints, strict=True))
-    return RelayPool(urls, client_factory=lambda url: by_url[url])  # type: ignore[arg-type]
+    return RelayPool(urls, client_factory=lambda url: cast("RelayClient", by_url[url]))
 
 
 def test_a_dead_endpoint_moves_the_pool_and_the_move_sticks() -> None:
@@ -93,11 +98,11 @@ def test_a_dead_endpoint_moves_the_pool_and_the_move_sticks() -> None:
     live = _ScriptedRelay(matches=[{"match": 1}])
     pool = _pool(dead, live, urls=("http://a", "http://b"))
     assert pool.base_url == "http://a"
-    assert pool.matches() == [{"match": 1}]
+    assert cast("Any", pool.matches()) == [{"match": 1}]
     assert pool.base_url == "http://b"
     assert dead.calls == 1
     # The next call goes straight to the endpoint that answered.
-    assert pool.matches() == [{"match": 1}]
+    assert cast("Any", pool.matches()) == [{"match": 1}]
     assert live.calls == 2
     assert dead.calls == 1
 

@@ -133,7 +133,7 @@ class VerifiedProof:
     parsed: ParsedGame
 
 
-def verify_win_proof(proof: WinProof, context: ProofContext) -> VerifiedProof:  # noqa: C901  complexity 57
+def verify_win_proof(proof: WinProof, context: ProofContext) -> VerifiedProof:  # noqa: C901  complexity 58
     """Verify a win proof or raise :class:`ProofVerificationError`.
 
     ``context`` supplies the independent facts: network parameters, the epoch
@@ -509,7 +509,7 @@ def _digest_set(document: Mapping[str, object], key: str) -> frozenset[str]:
     return frozenset(raw)
 
 
-def context_from_document(  # noqa: C901  complexity 26
+def context_from_document(  # noqa: C901  complexity 32
     document: Mapping[str, object],
     *,
     params: NetworkParams | None = None,

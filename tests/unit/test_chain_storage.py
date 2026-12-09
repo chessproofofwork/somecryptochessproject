@@ -46,7 +46,9 @@ def test_the_genesis_snapshot_is_written(stored: tuple[Chain, Storage]) -> None:
         snapshot = storage.latest_snapshot(DEVNET)
         assert snapshot is not None
         assert snapshot.height == 0
-        assert snapshot.state.state_root() == chain.genesis_state.state_root()
+        state = snapshot.state
+        assert state is not None
+        assert state.state_root() == chain.genesis_state.state_root()
         assert snapshot.block_hash == chain.genesis_hash
     finally:
         storage.close()
@@ -60,7 +62,9 @@ def test_a_tip_snapshot_round_trips(stored: tuple[Chain, Storage]) -> None:
         assert snapshot is not None
         assert snapshot.height == chain.height
         assert snapshot.chain_work == chain.tip.chain_work
-        assert snapshot.state.state_root() == chain.state.state_root()
+        state = snapshot.state
+        assert state is not None
+        assert state.state_root() == chain.state.state_root()
     finally:
         storage.close()
 
@@ -276,11 +280,11 @@ def test_saving_a_block_does_not_rewrite_the_block_table(
     """
     chain, storage = stored
     statements: list[str] = []
-    storage._connection.set_trace_callback(statements.append)  # type: ignore[attr-defined]
+    storage._connection.set_trace_callback(statements.append)
     try:
         storage.save_block(chain.tip, tip=True)
     finally:
-        storage._connection.set_trace_callback(None)  # type: ignore[attr-defined]
+        storage._connection.set_trace_callback(None)
     lowered = " ".join(statements).lower()
     assert "update blocks" not in lowered
     assert lowered.count("insert or replace into blocks") == 1
@@ -288,22 +292,22 @@ def test_saving_a_block_does_not_rewrite_the_block_table(
 
 
 def test_the_block_row_and_its_tip_commit_together(
-    stored: tuple[Chain, Storage], tmp_path: Path
+    stored: tuple[Chain, Storage], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A failure between the row and the ``meta`` rows leaves neither (D-02)."""
     chain, _ = stored
     path = tmp_path / "atomic.db"
     block = chain.main_chain()[-1]
     with Storage(path) as fresh:
-        original = fresh._set_tip  # type: ignore[attr-defined]
-        fresh._set_tip = lambda *args, **kwargs: (_ for _ in ()).throw(  # type: ignore[method-assign]
-            RuntimeError("power cut")
-        )
-        try:
-            with pytest.raises(RuntimeError, match="power cut"):
-                fresh.save_block(block, tip=True)
-        finally:
-            fresh._set_tip = original  # type: ignore[method-assign]
+        original = fresh._set_tip
+
+        def power_cut(*args: object, **kwargs: object) -> None:
+            raise RuntimeError("power cut")
+
+        monkeypatch.setattr(fresh, "_set_tip", power_cut)
+        with pytest.raises(RuntimeError, match="power cut"):
+            fresh.save_block(block, tip=True)
+        monkeypatch.setattr(fresh, "_set_tip", original)
         assert fresh.block_count() == 0
         assert fresh.tip_hash() is None
         assert fresh.meta("height") is None
@@ -427,7 +431,9 @@ def test_a_kept_snapshot_prunes_the_older_ones(stored: tuple[Chain, Storage]) ->
         storage.close()
 
 
-def test_persist_chain_is_one_transaction(stored: tuple[Chain, Storage], tmp_path: Path) -> None:
+def test_persist_chain_is_one_transaction(
+    stored: tuple[Chain, Storage], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A failure halfway through a sync leaves the store where it started (D-02).
 
     Five hundred blocks are adopted as one fact or not at all: a store holding
@@ -445,7 +451,7 @@ def test_persist_chain_is_one_transaction(stored: tuple[Chain, Storage], tmp_pat
                 raise RuntimeError("power cut")
             original(stored_block, tip=tip)
 
-        fresh.save_block = flaky  # type: ignore[method-assign]
+        monkeypatch.setattr(fresh, "save_block", flaky)
         with pytest.raises(RuntimeError, match="power cut"):
             persist_chain(chain, fresh)
         assert len(calls) >= 3
@@ -587,7 +593,7 @@ class _FakeBlock:
 
 
 def test_export_pgn_writes_one_file_per_proof_and_is_idempotent(
-    stored: tuple[Chain, Storage], tmp_path: Path
+    stored: tuple[Chain, Storage], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _, storage = stored
     blocks = [
@@ -596,8 +602,7 @@ def test_export_pgn_writes_one_file_per_proof_and_is_idempotent(
         ),
         _FakeBlock(9, [_FakeProof("c" * 64, '[Event "c"]\n')]),
     ]
-    original = storage.iter_blocks
-    storage.iter_blocks = lambda: iter(blocks)  # type: ignore[method-assign]
+    monkeypatch.setattr(storage, "iter_blocks", lambda: iter(blocks))
     out = tmp_path / "pgn"
     try:
         assert storage.export_pgn(out) == 3
@@ -611,5 +616,4 @@ def test_export_pgn_writes_one_file_per_proof_and_is_idempotent(
         assert storage.export_pgn(out) == 0
         assert storage.export_pgn(out, start_height=8) == 0
     finally:
-        storage.iter_blocks = original  # type: ignore[method-assign]
         storage.close()

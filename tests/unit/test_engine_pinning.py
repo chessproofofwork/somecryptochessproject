@@ -316,5 +316,7 @@ def test_open_engine_attaches_the_verification_without_the_policy(
     _fake_popen(monkeypatch)
     engine = open_engine("stockfish-19", binary=binary)
     assert engine.fingerprint == _digest(b"engine")
-    assert engine.verification.pinned  # stockfish-19 is in data/engines.json
+    verification = engine.verification
+    assert verification is not None
+    assert verification.pinned  # stockfish-19 is in data/engines.json
     engine.close()

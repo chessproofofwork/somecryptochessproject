@@ -360,7 +360,56 @@ class Mempool:
         ``proof.winner``, which is exactly the context a block builder would give
         it. Expensive chess replay therefore happens at admission, not at build
         time, and an invalid proof never reaches a block.
+
+        The replay is the expensive half of that, and a caller that must not hold
+        a lock across it splits the call: :meth:`check_proof` against a snapshot
+        taken under the lock, then :meth:`admit_proof` to take the lock again for
+        the uniqueness re-check and the insert (audit S-01). Both halves run the
+        same checks; only the moment they run differs.
         """
+        self.check_proof(proof, self.projection)
+        return self.admit_proof(proof)
+
+    def check_proof(self, proof: WinProof, state: State) -> None:
+        """The expensive half of admission: the cheap checks, then the chess replay.
+
+        ``state`` is the state the proof is judged against -- callers pass
+        :attr:`projection`, or a :meth:`proof_view` snapshot of it. Nothing is
+        inserted, so a refusal leaves the pool exactly as it was.
+
+        The projection rather than the bare tip is what admission uses, and
+        deliberately: a block applies its transactions before its proofs, so a
+        token registered by a pending transaction is already part of the state a
+        proof in the same block is checked against. Using ``tip_state`` would
+        reject a proof for a variant whose ``register_token`` is waiting here.
+        """
+        self._reserve_proof(proof)
+        self._check_proof(proof, state)
+
+    def proof_view(self) -> State:
+        """A snapshot of :attr:`projection` to replay a proof against, lock-free.
+
+        ``State.copy()`` is copy-on-write, so taking one is cheap and the caller
+        can spend hundreds of milliseconds of chess replay against it without
+        holding the node's write lock (audit S-01). The snapshot goes stale the
+        moment the pool or the tip moves, which admission already tolerates: a
+        proof is judged against the projection, never against the tip.
+        """
+        return self.projection.copy()
+
+    def admit_proof(self, proof: WinProof) -> str:
+        """The cheap half of admission: re-check uniqueness and the bound, then insert.
+
+        Raises :class:`MempoolError` for exactly the states the caller's lock
+        exists to keep true -- a proof id or game hash that arrived while an
+        earlier replay was running, a pool that filled up in the meantime -- so
+        two concurrent admissions of the same game cannot both land. The replay
+        is *not* repeated here; see :meth:`add_proof`.
+        """
+        return self._insert_proof(proof, self._reserve_proof(proof))
+
+    def _reserve_proof(self, proof: WinProof) -> int:
+        """The cheap admission checks; return the proof's canonical size."""
         if proof.proof_id in self.proofs:
             raise MempoolError(f"proof {proof.proof_id} is already in the mempool")
         if proof.game_hash in self._game_hashes:
@@ -371,13 +420,10 @@ class Mempool:
                 f"the proof pool is full: {self.proof_bytes} of {self.max_proof_bytes} "
                 f"bytes are pending and this proof needs {size}"
             )
+        return size
 
-        # A block applies its transactions before its proofs, so a token
-        # registered by a pending transaction is already part of the state a
-        # proof in the same block is checked against. Mirror that here: using
-        # the bare tip state would reject a proof for a variant whose
-        # ``register_token`` is waiting in this pool.
-        self._check_proof(proof, self.projection)
+    def _insert_proof(self, proof: WinProof, size: int) -> str:
+        """Record an admitted proof and its accounting."""
         self.proofs[proof.proof_id] = proof
         self._proof_sizes[proof.proof_id] = size
         self._game_hashes.add(proof.game_hash)

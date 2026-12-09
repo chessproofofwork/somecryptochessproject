@@ -15,6 +15,7 @@ import httpx
 import pytest
 from fastapi import Request
 from fastapi.routing import APIRoute
+from tests.support import open_test_node
 
 from sccp.chain.block import block_hash
 from sccp.chain.dex import NATIVE_ASSET
@@ -36,13 +37,13 @@ from sccp.crypto.address import encode_address
 from sccp.crypto.pq import hybrid_keypair_from_seed
 from sccp.errors import MempoolError, NotFoundError, ProtocolError
 from sccp.node import service as node_service
+from sccp.node import views
 from sccp.node.app import OPENAPI_TAGS, create_app, openapi_contract
 from sccp.node.models import DrandRound
 from sccp.node.service import NodeService
 from sccp.transport import client_for
 from sccp.version import PROTOCOL_VERSION
 from sccp.wallet.service import WalletService
-from support import open_test_node
 
 FAUCET = faucet_keypair("devnet")
 FAUCET_ADDRESS = encode_address(FAUCET.public_key_bytes, DEVNET)
@@ -518,7 +519,7 @@ def test_a_body_proof_hashes_one_body_per_request(
         ),
     )
     hashed: list[int] = []
-    original = node_service._body_items
+    original = views._body_items
 
     def counting(block: Any) -> list[str]:
         hashed.append(1)

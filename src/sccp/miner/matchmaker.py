@@ -26,6 +26,7 @@ survive.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import threading
 import time
@@ -57,6 +58,7 @@ from sccp.errors import ClockError, KeyEncodingError, RelayError
 from sccp.protocol.clocks import (
     DEFAULT_LAG_GRACE_MS,
     MatchClock,
+    ReceiptT,
     build_checkpoint,
     clock_window,
     flag_result,
@@ -102,6 +104,8 @@ from sccp.protocol.transcript import (
 )
 from sccp.serialization import Domain
 from sccp.telemetry import FASTAPI_TELEMETRY_OFF
+
+logger = logging.getLogger(__name__)
 
 STORE_FORMAT = 2
 """Relay store version. Format 2 adds clocks, receipts and round history."""
@@ -530,9 +534,14 @@ class Matchmaker:
         self.witness_coverage: int | None = None
         """Active clock witnesses the followed node last reported, ``None`` if unknown.
 
-        ``None`` means the relay is not following a node (it cannot ask), not that
-        there are none: only a *known* count below the quorum refuses to pair.
+        ``None`` means the relay has not been told a count -- it is not following a
+        node, the node's status payload has no ``witnesses`` field, or the first
+        poll has not happened yet. It is *not* coverage: an unknown count closes the
+        pairing gate and logs once per epoch (audit S-02), because pairing below the
+        quorum produces games whose flags cannot be settled.
         """
+        self._unknown_coverage_warned: int | None = None
+        """The epoch an unknown-coverage warning was last logged for (audit S-02)."""
         self._sessions: dict[str, MatchSession] = {}
         self._no_shows: dict[str, int] = {}
         self._rounds_opened: dict[int, int] = {}
@@ -838,7 +847,7 @@ class Matchmaker:
         session.clock.lag_grace_ms = self.lag_grace_ms
         session.clock.started = True
 
-    def _sign_receipt_locked(self, receipt: MoveReceipt | FlagReceipt) -> MoveReceipt | FlagReceipt:
+    def _sign_receipt_locked(self, receipt: ReceiptT) -> ReceiptT:
         """Add the relay's witness signature, when the relay has a key."""
         if self.witness_keypair is None:
             return receipt
@@ -956,13 +965,24 @@ class Matchmaker:
         """Record how many clock witnesses the epoch has; return whether pairing may run.
 
         The follower polls the node's status and passes ``witnesses`` here. A
-        ``None`` (the node did not report a count) leaves the relay unable to
-        check coverage, which is not the same as coverage being zero.
+        ``None`` (the node did not report a count) closes the pairing gate: an
+        unknown count is not coverage (audit S-02).
         """
         if count is not None and (isinstance(count, bool) or count < 0):
             raise RelayError("witness coverage must be a non-negative integer")
         with self._lock:
             self.witness_coverage = count
+            return self._witness_coverage_ok_locked()
+
+    @property
+    def witness_coverage_ok(self) -> bool:
+        """Whether pairing may run right now, and why not if it may not.
+
+        Exposed in the relay's ``/v1/status`` next to :attr:`witness_coverage`, so an
+        operator can tell "not pairing because coverage is unknown" from "not pairing
+        because the roster is empty" without reading the log (audit S-02).
+        """
+        with self._lock:
             return self._witness_coverage_ok_locked()
 
     def _witness_coverage_ok_locked(self) -> bool:
@@ -975,11 +995,27 @@ class Matchmaker:
         witness its own match (audit H-03). Two of the reported witnesses are
         therefore unusable for the match that needs them, which is why the gate
         reserves :data:`MATCH_SEATS` instead of comparing the raw count.
+
+        An *unknown* count is treated as insufficient, and said so once per epoch
+        (audit S-02). A node that stops reporting ``witnesses`` -- an older node, a
+        status payload that lost the field, a relay started before its first poll
+        -- used to open this gate, which paired exactly the matches whose losses
+        could not reach the chain: the failure mode the gate exists to prevent.
+        ``require_witnesses = False`` is the operator's escape hatch, and it skips
+        the gate entirely rather than relying on this branch.
         """
         if not self.require_witnesses:
             return True
         if self.witness_coverage is None:
-            return True
+            if self._unknown_coverage_warned != self.beacon.epoch:
+                self._unknown_coverage_warned = self.beacon.epoch
+                logger.warning(
+                    "epoch %d: the followed node reported no clock-witness count, so this "
+                    "relay is not pairing until it does (needs %d)",
+                    self.beacon.epoch,
+                    self.params.clock_witness_quorum + MATCH_SEATS,
+                )
+            return False
         return self.witness_coverage >= self.params.clock_witness_quorum + MATCH_SEATS
 
     def _require_witness_coverage_locked(self) -> None:
@@ -991,12 +1027,17 @@ class Matchmaker:
         H-03). A stall in such an epoch is unsettleable: the game is one whose
         loss cannot reach the chain, and a seat that loses on the board gains by
         stalling. Refusing to open the round is the honest answer -- play resumes
-        when coverage returns.
+        when coverage returns -- and an unknown count refuses for the same reason,
+        with a different message (audit S-02).
         """
         if self._witness_coverage_ok_locked():
             return
-        assert self.witness_coverage is not None  # the gate allows None
         needed = self.params.clock_witness_quorum + MATCH_SEATS
+        if self.witness_coverage is None:
+            raise RelayError(
+                f"epoch {self.beacon.epoch} has no reported clock-witness count and needs "
+                f"{needed}; refusing to pair until the node reports one"
+            )
         raise RelayError(
             f"epoch {self.beacon.epoch} has {self.witness_coverage} active clock "
             f"witness(es) and needs {needed}; refusing to pair"
@@ -1523,6 +1564,7 @@ class Matchmaker:
         if not isinstance(require_witnesses, bool):
             raise RelayError("require_witnesses must be true or false")
         matchmaker.require_witnesses = require_witnesses
+        _apply_document_coverage(matchmaker, document)
         open_round = document.get("open_round")
         if open_round is not None:
             if not isinstance(open_round, int) or isinstance(open_round, bool) or open_round < 0:
@@ -1534,6 +1576,24 @@ class Matchmaker:
         elif matchmaker.round_seconds and not matchmaker.has_round(0):
             matchmaker.open_round(0)
         return matchmaker
+
+
+def _apply_document_coverage(matchmaker: Matchmaker, document: Mapping[str, Any]) -> None:
+    """Adopt a relay document's startup clock-witness count, if it declares one.
+
+    A relay that pairs straight from a document (``open_round`` or
+    ``round_seconds``) does so before it has polled the node, and the pairing gate
+    is closed until it knows a count (audit S-02). The follow loop replaces this on
+    its first poll, so it is a bootstrap value rather than a setting: without it --
+    and without ``require_witnesses: false`` -- the gate simply stays closed, which
+    is the fail-closed default.
+    """
+    coverage = document.get("witness_coverage")
+    if coverage is None:
+        return
+    if not isinstance(coverage, int) or isinstance(coverage, bool) or coverage < 0:
+        raise RelayError("witness_coverage must be a non-negative integer")
+    matchmaker.set_witness_coverage(coverage)
 
 
 def create_app(matchmaker: Matchmaker, *, origins: Sequence[str] = ()) -> FastAPI:
@@ -1587,6 +1647,8 @@ def create_app(matchmaker: Matchmaker, *, origins: Sequence[str] = ()) -> FastAP
             "round": matchmaker.current_round,
             "round_seconds": matchmaker.round_seconds,
             "witness": matchmaker.witness,
+            "witness_coverage": matchmaker.witness_coverage,
+            "witness_coverage_ok": matchmaker.witness_coverage_ok,
         }
 
     @app.get("/v1/matches", response_model=list[MatchView])

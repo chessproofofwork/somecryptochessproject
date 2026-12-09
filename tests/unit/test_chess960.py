@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import chess
 import pytest
@@ -14,7 +14,7 @@ from sccp.chain.state import EpochRecord, State, TokenRecord, epoch_end_height
 from sccp.chain.tx import apply_transaction, validate_transaction
 from sccp.chess.engines import MockEngine
 from sccp.chess.gameplay import play_game
-from sccp.chess.pgn import GameExpectations, PgnValidationError, validate_pgn
+from sccp.chess.pgn import GameExpectations, validate_pgn
 from sccp.chess.variants import (
     board_for_variant,
     chess960_start_fen,
@@ -35,10 +35,10 @@ from sccp.config import (
 )
 from sccp.crypto.address import encode_address
 from sccp.crypto.pq import hybrid_keypair_from_seed
-from sccp.errors import StateError
-from sccp.miner.matchmaker import Matchmaker
+from sccp.errors import PgnValidationError, StateError
+from sccp.miner.matchmaker import MATCH_SEATS, Matchmaker
 from sccp.protocol.beacon import commitment, compute_beacon
-from sccp.protocol.models import Beacon, BeaconReveal, OpeningRef, RosterMember
+from sccp.protocol.models import Beacon, BeaconReveal, Color, OpeningRef, RosterMember
 from sccp.protocol.pairing import RosterEntry, match_id, pair
 from sccp.protocol.transcript import (
     build_win_proof,
@@ -259,6 +259,9 @@ def test_relay_opens_a_chess960_session_with_a_beacon_position() -> None:
         engines=engines,
         variants={C960_VARIANT: C960},
     )
+    # A relay that follows a node is told the epoch's clock-witness count on its
+    # first poll; without one the pairing gate is closed by design (audit S-02).
+    matchmaker.set_witness_coverage(DEVNET.clock_witness_quorum + MATCH_SEATS)
     sessions = matchmaker.open_round(0)
     assert len(sessions) == 2
     chess960_sessions = [
@@ -280,8 +283,10 @@ def test_relay_opens_a_chess960_session_with_a_beacon_position() -> None:
 
 
 def test_chess960_proofs_mint_c960_not_sccp() -> None:
-    standard = SimpleNamespace(variant=STANDARD_VARIANT)
-    chess960 = SimpleNamespace(variant=C960_VARIANT)
+    # Stand-ins rather than whole proofs: the mint only reads ``variant``, and the
+    # point of the test is the variant split, not the proof body.
+    standard: Any = SimpleNamespace(variant=STANDARD_VARIANT)
+    chess960: Any = SimpleNamespace(variant=C960_VARIANT)
     assert minted_subsidy(DEVNET, 100, proofs=[standard], minted=0) == DEVNET.subsidy
     assert minted_subsidy(DEVNET, 100, proofs=[chess960], minted=0) == 0
     rewards = minted_variant_rewards(
@@ -308,7 +313,7 @@ def test_a_registered_variant_mints_its_own_asset_once_per_block() -> None:
         max_supply=100,
         min_plies=1,
     )
-    proof = SimpleNamespace(variant="dragonchess")
+    proof: Any = SimpleNamespace(variant="dragonchess")
     rewards = minted_variant_rewards(
         DEVNET,
         5,
@@ -409,7 +414,7 @@ C960_IDENTITY_POSITION = 518
 
 
 def _identity_beacon(
-    params: NetworkParams, epoch: int, seats: tuple[str, str], match: str
+    params: NetworkParams, epoch: int, seats: tuple[str, ...], match: str
 ) -> tuple[Beacon, dict[str, str]]:
     """A beacon the chain can recompute whose draw picks the identity position.
 
@@ -519,7 +524,9 @@ def test_a_chess960_proof_settles_against_a_chess960_roster(devnet_chain: Any) -
     )
     result = create_result(certificate, parsed)
     for seat in ("white", "black"):
-        result = sign_result(result, certificate, seat, by_address[getattr(certificate, seat)])
+        result = sign_result(
+            result, certificate, cast("Color", seat), by_address[getattr(certificate, seat)]
+        )
     proof = build_win_proof(
         certificate,
         pgn,

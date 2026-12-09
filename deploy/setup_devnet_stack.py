@@ -27,8 +27,11 @@ try:  # the tests import this module as ``deploy.setup_devnet_stack``
     from deploy import bootstrap_devnet_stack as bootstrap
     from deploy import init_devnet_stack as init
 except ImportError:  # pragma: no cover - a direct ``python deploy/...`` run
-    import bootstrap_devnet_stack as bootstrap  # type: ignore[no-redef]
-    import init_devnet_stack as init  # type: ignore[no-redef]
+    # `import-not-found` is the point of this branch: the sibling modules are
+    # only importable when this file is run as a script, not when it is imported
+    # as `deploy.setup_devnet_stack` (which is how the tests reach it).
+    import bootstrap_devnet_stack as bootstrap  # type: ignore[no-redef, import-not-found]
+    import init_devnet_stack as init  # type: ignore[no-redef, import-not-found]
 
 
 def _parser() -> argparse.ArgumentParser:

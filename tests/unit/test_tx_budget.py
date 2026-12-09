@@ -12,7 +12,7 @@ from __future__ import annotations
 from sccp.chain.tx import tx_size
 from sccp.config import CLOCK_EVIDENCE_PLIES, MAINNET
 from sccp.crypto.address import encode_address
-from sccp.crypto.pq import hybrid_keypair_from_seed
+from sccp.crypto.pq import HybridKeypair, hybrid_keypair_from_seed
 from sccp.protocol.clocks import (
     FIXED_TIME_CONTROL,
     build_checkpoint,
@@ -23,6 +23,7 @@ from sccp.protocol.commitments import clock_root
 from sccp.protocol.models import (
     ClockEvidence,
     FlagReceipt,
+    MatchCertificate,
     Matchup,
     MoveReceipt,
     OpeningRef,
@@ -39,7 +40,18 @@ MATCH_ID = "49e2b53a34307bb42d95c210b5756a71b877243c54f4306e886e3eff0d5d0f6e"
 OPENING = ["e4", "e5", "Nf3", "Nc6"]
 
 
-def _claim() -> tuple[Transaction, ClockEvidence]:
+Claim = tuple[
+    Transaction,
+    ClockEvidence,
+    tuple[MoveReceipt, ...],
+    FlagReceipt,
+    tuple[tuple[str, HybridKeypair], ...],
+    MatchCertificate,
+]
+"""The parts of the largest transaction, so a test can rebuild it with one change."""
+
+
+def _claim() -> Claim:
     network = MAINNET.network_id
     white = hybrid_keypair_from_seed(b"\x01" * 32)
     black = hybrid_keypair_from_seed(b"\x02" * 32)

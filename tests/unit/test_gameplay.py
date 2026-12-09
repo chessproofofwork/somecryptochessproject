@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import cast
 
 import chess
 import chess.engine
 import pytest
 
-from sccp.chess.engines import MockEngine, ScriptedEngine
+from sccp.chess.engines import Engine, MockEngine, ScriptedEngine
 from sccp.chess.gameplay import GameHooks, play_game, render_pgn
 from sccp.chess.openings import OpeningLine, load_book
 from sccp.chess.pgn import GameExpectations, GameResult, Termination, validate_pgn
@@ -188,7 +189,7 @@ def test_illegal_opening_move_is_a_game_error() -> None:
 
 def test_illegal_engine_move_is_a_game_error() -> None:
     with pytest.raises(GameError, match="proposed illegal move"):
-        play_game(BadEngine(), MockEngine(), params=DEVNET, limit=LIMIT)
+        play_game(cast("Engine", BadEngine()), MockEngine(), params=DEVNET, limit=LIMIT)
 
 
 def test_engine_exhaustion_propagates() -> None:

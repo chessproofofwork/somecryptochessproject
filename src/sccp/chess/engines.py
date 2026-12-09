@@ -126,6 +126,9 @@ class MockEngine:
 
     seed: int = 0
     name: str = "mock"
+    verification: EngineVerification | None = None
+    """Always ``None``: a mock has no binary to pin, but the attribute is part of
+    what :func:`open_engine` hands back for every profile."""
     _rng: random.Random = field(init=False, repr=False)
 
     def __post_init__(self) -> None:
@@ -489,7 +492,7 @@ def open_engine(
     chess960: bool = False,
     require_pinned: bool = False,
     manifest: Path | None = None,
-) -> Engine:
+) -> UciEngine | MockEngine:
     """Build the engine described by ``profile``.
 
     ``mock`` ignores ``binary``; every other profile requires one and refuses to

@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from tests.support import load_test_genesis
 
 from sccp.chain.block import (
     HEADER_VERSION,
@@ -30,7 +31,6 @@ from sccp.errors import BlockValidationError
 from sccp.miner.block_builder import BlockBuilder
 from sccp.protocol.beacon import compute_beacon
 from sccp.protocol.pairing import RosterEntry
-from support import load_test_genesis
 
 GENESIS_DIR = Path(__file__).resolve().parents[2] / "genesis"
 
@@ -195,7 +195,9 @@ def test_connect_accepts_a_valid_bootstrap_block(devnet_chain: Any, protocol_acc
     assert connected.state.tip_hash == connected.block_hash
     # A bootstrap block carries no proofs, so it earns its seal work alone.
     assert connected.work == 1 << block.header.seal_bits
-    assert connected.work < connected.state.difficulty.work
+    difficulty = connected.state.difficulty
+    assert difficulty is not None
+    assert connected.work < difficulty.work
     value = coinbase.payload["amount"]
     assert isinstance(value, int)
     assert value == block_subsidy(devnet_chain.params, 1, 0)
@@ -416,7 +418,9 @@ def test_connect_accepts_a_proofless_heartbeat_block(
     # heartbeat block adds no subsidy to the supply.
     assert connected.state.minted == chain.state.minted + tx.fee
     assert connected.work == 1 << block.header.seal_bits
-    assert connected.work < connected.state.difficulty.work
+    difficulty = connected.state.difficulty
+    assert difficulty is not None
+    assert connected.work < difficulty.work
     account = connected.state.account(block.header.miner)
     assert account.coinbase_queue[-1] == (block.header.height, tx.fee)
 
@@ -641,7 +645,7 @@ def test_the_proof_context_is_built_once_per_epoch_per_block(
     monkeypatch.setattr(block_module, "_proof_context", fake_context)
     monkeypatch.setattr(block_module, "check_proof", record_check)
     monkeypatch.setattr(block_module, "_apply_proof", lambda *args, **kwargs: None)
-    proofs = (
+    proofs: tuple[Any, ...] = (
         SimpleNamespace(epoch=3, loser="aa" * 32, game_hash="bb" * 32, proof_id="cc" * 32),
         SimpleNamespace(epoch=3, loser="dd" * 32, game_hash="ee" * 32, proof_id="ff" * 32),
     )
@@ -679,10 +683,14 @@ def test_witness_forfeit_payouts_split_the_subsidy_slice() -> None:
     # certificate names (devnet opens a new epoch every block).
     assert state.current_epoch() == 10
     state.witnesses[addresses[2]] = WitnessRecord(public_key="cd" * 32, registered_at_height=10)
-    final = SimpleNamespace(witnesses=[SimpleNamespace(witness=address) for address in addresses])
-    claim = SimpleNamespace(clock_evidence=SimpleNamespace(final=final))
+    # Stand-ins with only the attributes the payout rule reads: the rule is about
+    # who is paid and how the slice is split, not about proof serialization.
+    final: Any = SimpleNamespace(
+        witnesses=[SimpleNamespace(witness=address) for address in addresses]
+    )
+    claim: Any = SimpleNamespace(clock_evidence=SimpleNamespace(final=final))
     state.timeout_claims["claim"] = claim
-    proof = SimpleNamespace(
+    proof: Any = SimpleNamespace(
         termination="time_forfeit",
         timeout_claim_id="claim",
         clock_evidence=None,

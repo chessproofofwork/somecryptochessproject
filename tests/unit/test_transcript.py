@@ -11,7 +11,7 @@ import pytest
 from sccp.chess.rulesets import chess960_start_fen, ruleset_for
 from sccp.config import MAX_TOKEN_OPENING_PLIES, VariantParams
 from sccp.errors import TranscriptError
-from sccp.protocol.models import OpeningRef, TimeControl, Transcript
+from sccp.protocol.models import Color, OpeningRef, TimeControl, Transcript
 from sccp.protocol.transcript import (
     book_opening_ref,
     build_win_proof,
@@ -284,7 +284,7 @@ def test_build_win_proof_fills_every_field(signed_match) -> None:
 
 
 def test_build_win_proof_requires_both_signatures(signed_match) -> None:
-    missing_result = {"white": signed_match.result.result_signatures["white"]}
+    missing_result: dict[Color, str] = {"white": signed_match.result.result_signatures["white"]}
     with pytest.raises(TranscriptError, match="black result signature"):
         build_win_proof(
             signed_match.certificate,

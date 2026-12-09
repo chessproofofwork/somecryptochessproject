@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from tests.support import load_test_genesis
 
 from sccp.chain.block import block_hash, bootstrap_end_height, checkpoint_hash
 from sccp.chain.chain import Chain
@@ -30,7 +31,6 @@ from sccp.node.finality import CheckpointWalker
 from sccp.node.service import NodeService
 from sccp.protocol.models import FinalitySet, Transaction, TxType
 from sccp.wallet.service import WalletService
-from support import load_test_genesis
 
 GENESIS_DIR = Path(__file__).resolve().parents[2] / "genesis"
 

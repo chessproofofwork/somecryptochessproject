@@ -409,7 +409,7 @@ def test_drand_is_a_network_switch_not_a_per_beacon_choice() -> None:
 def test_params_are_frozen_and_hashable() -> None:
     assert hash(MAINNET) == hash(get_network("mainnet"))
     with pytest.raises(ValidationError):
-        MAINNET.subsidy = 1  # type: ignore[misc]
+        MAINNET.subsidy = 1
 
 
 def test_params_reject_unknown_fields() -> None:

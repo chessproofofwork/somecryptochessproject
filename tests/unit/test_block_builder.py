@@ -12,12 +12,11 @@ from sccp.chain.block import (
     block_hash,
     block_size,
     block_subsidy,
-    seal_valid,
 )
 from sccp.chain.chain import Chain
 from sccp.chain.dex import NATIVE_ASSET
 from sccp.chain.dex import pool_id as derive_pool_id
-from sccp.chain.difficulty import Difficulty
+from sccp.chain.difficulty import Difficulty, seal_valid
 from sccp.chain.genesis import (
     GenesisAllocation,
     GenesisPool,
@@ -407,8 +406,10 @@ def test_a_body_the_chain_refuses_is_priced_before_it_is_sealed(
     scratch = chain.state.copy()
     scratch.height = 1
     scratch.timestamps = [*scratch.timestamps, 1_700_000_600]
+    # A header stand-in: the rule under test reads the height and nothing else.
+    header: Any = SimpleNamespace(height=1)
     with pytest.raises(BlockValidationError) as caught:
-        apply_block_body(scratch, params, SimpleNamespace(height=1), chosen, book=chain.book)
+        apply_block_body(scratch, params, header, chosen, book=chain.book)
     # The failure names the transaction, which is what lets the builder drop it.
     assert caught.value.txid == txid(spend)
 

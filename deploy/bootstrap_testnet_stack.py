@@ -42,11 +42,11 @@ from sccp.chain.block import bootstrap_end_height, expected_drand_round
 from sccp.chain.genesis import faucet_keypair, zero_address
 from sccp.chain.mempool import Mempool
 from sccp.chain.state import epoch_start_height, first_matchable_epoch
-from sccp.chess.engines import EngineError, engine_fingerprint
+from sccp.chess.engines import engine_fingerprint
 from sccp.config import C960_VARIANT, TESTNET, NetworkParams, coins_to_units
 from sccp.crypto.pq import HybridKeypair
 from sccp.crypto.wallet import load_wallet
-from sccp.errors import SccpError
+from sccp.errors import EngineError, SccpError
 from sccp.miner.block_builder import BlockBuilder, DrandAttestation
 from sccp.node.drand import DEFAULT_DRAND_URL, DrandFeed
 from sccp.node.service import NodeService

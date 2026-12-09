@@ -32,7 +32,9 @@ from sccp.protocol.clocks import (
 )
 from sccp.protocol.models import (
     ClockEvidence,
+    Color,
     FlagReceipt,
+    MoveEvidence,
     MoveReceipt,
     SignedMove,
     TimeControl,
@@ -84,7 +86,7 @@ def _check(signed_match, evidence, **kwargs) -> None:
     verify_clock_evidence(anchored, **kwargs)
 
 
-def _move_evidence(signed_match):
+def _move_evidence(signed_match) -> MoveEvidence:
     """The refused-checkmate bundle for the fixture's scholar's mate."""
     return build_move_evidence(
         signed_match.certificate,
@@ -93,7 +95,7 @@ def _move_evidence(signed_match):
     )
 
 
-def _flag_game(signed_match) -> tuple[str, ClockEvidence, object]:
+def _flag_game(signed_match) -> tuple[str, ClockEvidence]:
     """A legal one-move game above the opening, with matching clock evidence."""
     certificate = signed_match.certificate
     board = chess.Board()
@@ -372,7 +374,7 @@ def test_clock_evidence_anchors_a_suffix_and_credits_a_period_boundary(
     assert receipts[-1].white_ms - receipts[-2].white_ms == period.initial_ms
 
     flagged = clock.turn
-    winner = "black" if flagged == "white" else "white"
+    winner: Color = "black" if flagged == "white" else "white"
     snapshot = clock.snapshot(now)
     final = sign_receipt(
         FlagReceipt(
@@ -587,7 +589,10 @@ def test_clock_evidence_first_receipt_counts_its_own_period_boundary(
 
     remaining = clock.apply_move(1_000)
     assert remaining == 10_000 - 750 + 3_000
-    assert clock.turn == "black"
+    # The turn is read into a local: mypy's narrowing of ``clock.turn`` survives a
+    # method call, so the flip below would be reported as unreachable.
+    turn = clock.turn
+    assert turn == "black"
     assert clock.snapshot(1_000) == {"white": remaining, "black": 10_000}
 
     # A clock source that steps backwards never creates time.
@@ -595,7 +600,8 @@ def test_clock_evidence_first_receipt_counts_its_own_period_boundary(
 
     # Nor may a backwards move timestamp move the next turn's start backwards.
     assert clock.apply_move(0) == 13_000
-    assert clock.turn == "white"
+    turn = clock.turn
+    assert turn == "white"
     assert clock.current_remaining_ms(3_000) == 10_500
 
 
@@ -666,17 +672,22 @@ def test_match_clock_makes_the_delay_free_at_the_start_of_each_turn() -> None:
     # Inside the delay the clock does not move, even after lag grace.
     assert clock.snapshot(2_000) == {"white": 10_000, "black": 10_000}
     assert clock.apply_move(2_000) == 10_000
-    assert clock.turn == "black"
+    # Read into a local: narrowing of ``clock.turn`` would otherwise survive the
+    # ``apply_move`` calls below and make the flips look unreachable.
+    turn = clock.turn
+    assert turn == "black"
     assert clock.snapshot(4_000) == {"white": 10_000, "black": 10_000}
 
     # Only time beyond the delay is charged. The unused delay is not carried.
     assert clock.apply_move(6_250) == 9_000
-    assert clock.turn == "white"
+    turn = clock.turn
+    assert turn == "white"
     assert clock.snapshot(9_500) == {"white": 10_000, "black": 9_000}
 
     # White's next turn is again inside its own delay.
     assert clock.apply_move(9_500) == 10_000
-    assert clock.turn == "black"
+    turn = clock.turn
+    assert turn == "black"
 
     # A delayed clock flags after main time + one delay + lag grace.
     flagged_at = 9_500 + 9_000 + 3_000 + 250
@@ -1060,7 +1071,7 @@ def test_low_ply_forfeits_are_marked_and_verified(signed_match) -> None:
 def test_refused_time_forfeit_needs_the_claim_id(signed_match) -> None:
     pgn, evidence = _flag_game(signed_match)
     _, result = _signed_result(signed_match, pgn)
-    white_only = {"white": result.result_signatures["white"]}
+    white_only: dict[Color, str] = {"white": result.result_signatures["white"]}
 
     with pytest.raises(TranscriptError, match="black result signature"):
         build_win_proof(
@@ -1192,7 +1203,7 @@ def test_timeout_claim_validates_its_fields(signed_match) -> None:
 def test_refused_checkmate_needs_a_hybrid_checkpoint(signed_match) -> None:
     certificate = signed_match.certificate
     evidence = _move_evidence(signed_match)
-    white_only = {"white": signed_match.result.result_signatures["white"]}
+    white_only: dict[Color, str] = {"white": signed_match.result.result_signatures["white"]}
     proof = build_win_proof(
         certificate,
         signed_match.pgn,
@@ -1224,10 +1235,10 @@ def test_move_evidence_validates_order_authorship_and_commitment(signed_match) -
     }
     verify_move_evidence(evidence, **kwargs)
 
-    def with_moves(moves) -> object:
+    def with_moves(moves) -> MoveEvidence:
         return evidence.model_copy(update={"moves": tuple(moves)})
 
-    def with_checkpoint(**updates) -> object:
+    def with_checkpoint(**updates) -> MoveEvidence:
         return evidence.model_copy(
             update={"checkpoint": evidence.checkpoint.model_copy(update=updates)}
         )

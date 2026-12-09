@@ -43,7 +43,7 @@ from sccp.crypto.pq import (
 )
 from sccp.errors import BlockValidationError, MempoolError
 from sccp.miner.block_builder import BlockBuilder
-from sccp.miner.matchmaker import Matchmaker
+from sccp.miner.matchmaker import MATCH_SEATS, Matchmaker
 from sccp.miner.matchmaker import create_app as create_relay_app
 from sccp.node.app import create_app as create_node_app
 from sccp.node.p2p import (
@@ -73,7 +73,8 @@ CONTINUATION = (("white", "Qh5"), ("black", "Nf6"))
 
 def _json(model: Any) -> dict[str, Any]:
     """A pydantic model as the wire document the HTTP routes accept."""
-    return model.model_dump(mode="json", by_alias=True)
+    document: dict[str, Any] = model.model_dump(mode="json", by_alias=True)
+    return document
 
 
 def _build(
@@ -155,7 +156,7 @@ def _relay(
         account.address: f"mock-v1:{index:016d}"
         for index, account in enumerate(signed_match.accounts.values(), start=1)
     }
-    return Matchmaker(
+    relay = Matchmaker(
         signed_match.params,
         beacon=signed_match.beacon,
         roster=signed_match.roster,
@@ -168,13 +169,19 @@ def _relay(
         timeout_seconds=300,
         witness_keypair=witness,
     )
+    # A relay that follows a node is told the epoch's clock-witness count on its
+    # first poll; without one the pairing gate is closed by design (audit S-02).
+    relay.set_witness_coverage(signed_match.params.clock_witness_quorum + MATCH_SEATS)
+    return relay
 
 
 def _account_for(signed_match: Any, address: str) -> Any:
     return next(account for account in signed_match.accounts.values() if account.address == address)
 
 
-def _join_seat(client: TestClient, signed_match: Any, view: dict[str, Any], seat: str) -> dict:
+def _join_seat(
+    client: TestClient, signed_match: Any, view: dict[str, Any], seat: str
+) -> dict[str, Any]:
     address = view["certificate"][seat]
     account = _account_for(signed_match, address)
     certificate = signed_match.certificate.__class__.model_validate(view["certificate"])
@@ -192,7 +199,8 @@ def _join_seat(client: TestClient, signed_match: Any, view: dict[str, Any], seat
         },
     )
     assert response.status_code == 200, response.text
-    return response.json()
+    document: dict[str, Any] = response.json()
+    return document
 
 
 def _start_relay(

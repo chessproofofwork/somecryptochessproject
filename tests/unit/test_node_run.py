@@ -25,6 +25,7 @@ from typing import Any
 
 import httpx
 import pytest
+from tests.support import open_test_node
 
 from sccp.chain.storage import Storage
 from sccp.config import DEVNET
@@ -32,7 +33,6 @@ from sccp.errors import SccpError
 from sccp.node.miner import NodeMiner
 from sccp.node.run import MinerOptions, NodeRuntime
 from sccp.node.service import NodeService
-from support import open_test_node
 
 MINER_ADDRESS = "sccpt1qyldp0gjpp2rj9c4hjtpygttkyceufmjnse3ncgu8w9ng4759xqmjsy30hw"
 """A devnet address the runtime can mine with; not a genesis validator."""
@@ -325,11 +325,11 @@ def test_serve_bounds_the_graceful_shutdown_so_a_stalled_client_cannot_pin_it(
     import uvicorn
 
     from sccp.node import run as node_run
+    from sccp.node import server as node_server
 
     configured: list[dict[str, Any]] = []
-    real_config = uvicorn.Config
 
-    class Config(real_config):  # type: ignore[misc]
+    class Config(uvicorn.Config):
         def __init__(self, *args: Any, **kwargs: Any) -> None:
             configured.append(kwargs)
             super().__init__(*args, **kwargs)
@@ -348,9 +348,9 @@ def test_serve_bounds_the_graceful_shutdown_so_a_stalled_client_cannot_pin_it(
     finally:
         service.close()
     assert configured and configured[0]["timeout_graceful_shutdown"] == (
-        node_run.SHUTDOWN_TIMEOUT_SECONDS
+        node_server.SHUTDOWN_TIMEOUT_SECONDS
     )
-    assert node_run.SHUTDOWN_TIMEOUT_SECONDS > 0
+    assert node_server.SHUTDOWN_TIMEOUT_SECONDS > 0
 
 
 def test_a_worker_that_fails_is_reported_and_the_loop_survives(

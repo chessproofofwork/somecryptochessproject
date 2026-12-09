@@ -41,7 +41,9 @@ def test_faucet_status_and_grant() -> None:
         granted = client.post("/v1/faucet", json={"address": RECIPIENT})
     assert status.status_code == 200
     assert status.json()["amount"] == 5
-    assert status.json()["address"] == service.faucet.address
+    faucet = service.faucet
+    assert faucet is not None
+    assert status.json()["address"] == faucet.address
     assert granted.status_code == 200, granted.text
     payload = granted.json()
     assert payload["address"] == RECIPIENT
@@ -105,6 +107,8 @@ def test_a_faucet_grant_is_signed_by_the_faucet_key() -> None:
     view = service.faucet_request(RECIPIENT, client="client")
     tx = service.mempool.transactions[view.txid].tx
     assert txid(tx) == view.txid
-    assert tx.sender == service.faucet.address
+    faucet = service.faucet
+    assert faucet is not None
+    assert tx.sender == faucet.address
     assert tx.payload["to"] == RECIPIENT
     service.close()

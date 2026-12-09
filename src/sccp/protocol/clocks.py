@@ -22,7 +22,7 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Final, Literal
+from typing import Final, Literal, TypeVar
 
 import chess
 
@@ -89,6 +89,9 @@ MAX_LAG_GRACE_MS: Final = 1_000
 """Largest relay-policy grace; it never enters consensus or the game hash."""
 
 OPPOSITE: Final[dict[Color, Color]] = {"white": "black", "black": "white"}
+
+ReceiptT = TypeVar("ReceiptT", MoveReceipt, FlagReceipt)
+"""A clock receipt, kept concrete through :func:`sign_receipt`."""
 
 _TIME_CONTROL_SEGMENT_PATTERN: Final = re.compile(
     r"(?:(?P<moves>[0-9]+)/)?(?P<initial>[0-9]+)\+(?P<bonus>[0-9]+)(?P<delay>d)?\Z"
@@ -794,16 +797,21 @@ def clock_receipt_payload(network: str, receipt: MoveReceipt | FlagReceipt) -> d
 
 
 def sign_receipt(
-    receipt: MoveReceipt | FlagReceipt,
+    receipt: ReceiptT,
     keypair: Keypair | HybridKeypair,
     *,
     network: str,
     witness: str | None = None,
-) -> MoveReceipt | FlagReceipt:
+) -> ReceiptT:
     """Add this witness's Ed25519 receipt signature to ``receipt``.
 
     The witness's hybrid key anchors the window through
     :func:`build_clock_evidence`; this per-ply signature is the cheap half.
+
+    Generic in the receipt type: ``model_copy`` keeps the record a
+    :class:`~sccp.protocol.models.MoveReceipt` or a
+    :class:`~sccp.protocol.models.FlagReceipt`, so a caller that signs a move
+    receipt still has a move receipt afterwards rather than the union.
     """
     address = witness or encode_address(keypair.public_key_bytes, network)
     if any(item.witness == address for item in receipt.witnesses):
@@ -1134,6 +1142,7 @@ __all__ = [
     "ChessClock",
     "Clock",
     "MatchClock",
+    "ReceiptT",
     "clock_receipt_payload",
     "flag_result",
     "independent_witness_keys",

@@ -389,7 +389,7 @@ Anvil (chain id `31337`), testnet to Sepolia (`11155111`) and mainnet to Ethereu
 
 ## 5. Repository layout
 
-Every module below ships in the 0.73.0 tree. Comments name the module's main
+Every module below ships in the 0.74.0 tree. Comments name the module's main
 responsibility rather than a construction phase.
 
 ```text
@@ -505,6 +505,12 @@ responsibility rather than a construction phase.
 │   └── src/lib/                  # node/relay clients, protocol ports, tx signing,
 │                                 # certificates, proofs, verifier, hash vectors
 └── tests/
+    ├── __init__.py               # makes the tree a package, so the shared helper is
+    │                             # `tests.support` and not a bare `import support`
+    ├── conftest.py               # the fixtures, and the corpora they build
+    ├── support.py                # helpers a module imports directly rather than
+    │                             # borrowing a fixture (genesis loading, a node for
+    │                             # one test, `default_params`)
     ├── unit/                     # per-module tests, including test_api.py,
     │                             # test_gossip.py, test_sync.py, test_miner_loop.py;
     │                             # the CLI tests live in unit/cli/, one module
@@ -513,6 +519,9 @@ responsibility rather than a construction phase.
     ├── integration/              # Stockfish smoke test (-m engine)
     ├── e2e/                      # loopback network plus restart/partition/reorg drills
     ├── adversarial/              # cheat / self-play / tamper suites
+    ├── architecture/             # ratchets: size budgets, the complexity scores in
+    │                             # `# noqa: C901`, module boundaries, the coverage
+    │                             # floors, and what CI type-checks
     └── fixtures/                 # PGN/hash vectors, crypto vectors, openapi.json
 ```
 

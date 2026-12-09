@@ -20,6 +20,7 @@ from typing import Any
 
 import chess
 import pytest
+from tests.support import load_genesis_ignoring_declared_hash
 
 from sccp.chain.block import bootstrap_end_height
 from sccp.chess.engines import MockEngine
@@ -28,7 +29,6 @@ from sccp.crypto.pq import hybrid_keypair_from_seed
 from sccp.devnet import GENESIS_EPOCH
 from sccp.miner.matchmaker import ResignRequest
 from sccp.protocol.clocks import FIXED_TIME_CONTROL
-from support import load_genesis_ignoring_declared_hash
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "play_miner.py"
 """The script under test."""
@@ -280,7 +280,8 @@ def test_the_game_loop_plays_moves_and_reports(
         def answer(prompt: str = "") -> str:
             if len(ours) >= 3:
                 return "resign"
-            move = next(iter(play._board_from(table.seat.view()).legal_moves)).uci()
+            board: chess.Board = play._board_from(table.seat.view())
+            move = next(iter(board.legal_moves)).uci()
             ours.append(move)
             return move
 

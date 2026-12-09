@@ -45,7 +45,7 @@ class _StubPeerClient:
 
 
 class _StubPeer:
-    def __init__(self, blocks: dict[str, Any]) -> None:
+    def __init__(self, blocks: dict[str, dict[str, object]]) -> None:
         self.blocks = blocks
 
     def status(self) -> dict[str, object]:

@@ -10,14 +10,14 @@ from __future__ import annotations
 
 from fastapi.testclient import TestClient
 
-from sccp.miner.matchmaker import Matchmaker, create_app
+from sccp.miner.matchmaker import MATCH_SEATS, Matchmaker, create_app
 
 ORIGIN = "http://127.0.0.1:8645"
 
 
 def _state(signed_match) -> Matchmaker:
     """A relay over the fixture match's beacon and roster."""
-    return Matchmaker(
+    relay = Matchmaker(
         signed_match.params,
         beacon=signed_match.beacon,
         roster=signed_match.roster,
@@ -28,6 +28,8 @@ def _state(signed_match) -> Matchmaker:
         },
         book=signed_match.book,
     )
+    relay.set_witness_coverage(signed_match.params.clock_witness_quorum + MATCH_SEATS)
+    return relay
 
 
 def test_preflight_is_answered_for_an_allowed_origin(signed_match) -> None:

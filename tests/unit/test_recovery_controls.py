@@ -28,7 +28,7 @@ from sccp.chain.tx import (
 )
 from sccp.config import DEVNET, NetworkParams
 from sccp.crypto.address import encode_address
-from sccp.crypto.pq import hybrid_keypair_from_seed
+from sccp.crypto.pq import HybridKeypair, hybrid_keypair_from_seed
 from sccp.errors import TxValidationError
 from sccp.miner.block_builder import BlockBuilder
 from sccp.protocol.models import Transaction, TxType
@@ -49,7 +49,11 @@ def _recovery_params(**overrides: object) -> NetworkParams:
 
 
 def _state(
-    params: NetworkParams, keypair: object, *, balance: int = 1_000 * COINS, reserve: int = 0
+    params: NetworkParams,
+    keypair: HybridKeypair,
+    *,
+    balance: int = 1_000 * COINS,
+    reserve: int = 0,
 ) -> State:
     state = State(params=params, height=HEIGHT - 1, timestamps=[START])
     account = state.ensure(encode_address(keypair.public_key_bytes, params))
@@ -60,7 +64,7 @@ def _state(
     return state
 
 
-def _register_tx(params: NetworkParams, keypair: object) -> Transaction:
+def _register_tx(params: NetworkParams, keypair: HybridKeypair) -> Transaction:
     """A signed ``register`` from ``keypair`` for whatever balance that account has."""
     sender = encode_address(keypair.public_key_bytes, params)
     tx = Transaction(

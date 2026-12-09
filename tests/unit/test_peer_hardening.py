@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import httpx
 import pytest
@@ -21,6 +21,7 @@ from sccp.node.discovery import (
     vet_peer,
 )
 from sccp.node.p2p import (
+    PeerClient,
     PeerTable,
     fetch_blocks,
     is_private_host,
@@ -187,7 +188,7 @@ def test_a_page_from_the_wrong_height_is_refused(live_chain: Any) -> None:
             return {"blocks": [view]}
 
     with pytest.raises(GossipError, match="returned height 9"):
-        fetch_blocks(_Wrong(), start_height=1, end_height=3)
+        fetch_blocks(cast("PeerClient", _Wrong()), start_height=1, end_height=3)
 
 
 def test_a_malformed_page_is_refused() -> None:
@@ -196,7 +197,7 @@ def test_a_malformed_page_is_refused() -> None:
             return {"blocks": "nope"}
 
     with pytest.raises(GossipError, match="no blocks below"):
-        fetch_blocks(_Broken(), start_height=1, end_height=3)
+        fetch_blocks(cast("PeerClient", _Broken()), start_height=1, end_height=3)
 
 
 def test_the_client_pins_the_address_and_keeps_host_and_sni() -> None:
