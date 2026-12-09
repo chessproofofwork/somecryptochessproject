@@ -173,6 +173,27 @@ def test_the_signature_scheme_byte_is_checked() -> None:
     assert not hybrid_verify(keypair.public_key_bytes, b"payload", wrong)
 
 
+def test_the_reserved_third_leg_is_refused_by_this_release() -> None:
+    """``0x02`` names the SLH-DSA migration, and no 0.x chain accepts it.
+
+    The byte is *reserved*, not deployed (`PROTOCOL.md` 10.5,
+    ``docs/design/PQ_MIGRATION.md``): this release has exactly one scheme, and the
+    migration is a deliberate change of this test rather than a half-added scheme
+    that slips through a key length. When the leg lands these assertions invert on
+    purpose, here, in one place.
+    """
+    keypair = hybrid_keypair_from_seed(FROM_SEED)
+    signature = hybrid_sign(keypair, b"payload")
+
+    reserved_key = bytes([2]) + keypair.public_key_bytes[1:]
+    with pytest.raises(KeyEncodingError, match="scheme byte"):
+        hybrid_public_key_from_bytes(reserved_key)
+    assert not hybrid_verify(reserved_key, b"payload", signature)
+
+    reserved_signature = bytes([2]) + signature[1:]
+    assert not hybrid_verify(keypair.public_key_bytes, b"payload", reserved_signature)
+
+
 # -- keyfiles ----------------------------------------------------------------
 
 
@@ -204,6 +225,17 @@ def test_a_classical_scheme_in_a_keyfile_is_refused(tmp_path: Path, passphrase: 
     create_wallet(path, TESTNET, passphrase, seed=FROM_SEED, kdf=FAST_KDF, created_at=0)
     document = json.loads(path.read_text(encoding="utf-8"))
     document["scheme"] = "ed25519"
+    path.write_text(json.dumps(document), encoding="utf-8")
+    with pytest.raises(KeyfileError):
+        load_wallet(path, passphrase)
+
+
+def test_a_reserved_scheme_in_a_keyfile_is_refused(tmp_path: Path, passphrase: str) -> None:
+    """The name the migration will use is not a name this release opens."""
+    path = tmp_path / "wallet.key"
+    create_wallet(path, TESTNET, passphrase, seed=FROM_SEED, kdf=FAST_KDF, created_at=0)
+    document = json.loads(path.read_text(encoding="utf-8"))
+    document["scheme"] = "ed25519-mldsa65-slhdsa128s"
     path.write_text(json.dumps(document), encoding="utf-8")
     with pytest.raises(KeyfileError):
         load_wallet(path, passphrase)

@@ -46,6 +46,12 @@ pool back down to a price of "one share is worth everything".
 :func:`sccp.chain.tx._apply_remove_liquidity` iterates ``pool.shares``, so the
 locked remainder is unreachable by construction: no address owns it, no
 redemption names it, and ``pool.total_shares`` keeps it in the denominator.
+
+The value the chain actually prices against is
+``NetworkParams.minimum_liquidity``, which ``rules_hash`` commits; this constant
+is the shipped networks' value and the default for the pure helpers above, so a
+path that reads a ``State`` must pass the parameter and a path that does not is
+explicitly off-chain (0.76.0, docs/audits/META_ANALYSIS_12_9_26.md section 7).
 """
 
 
@@ -81,19 +87,26 @@ def initial_shares(amount_a: int, amount_b: int) -> int:
     return isqrt(amount_a * amount_b)
 
 
-def locks_minimum_liquidity(amount_a: int, amount_b: int) -> bool:
+def locks_minimum_liquidity(
+    amount_a: int, amount_b: int, *, minimum_liquidity: int = MINIMUM_LIQUIDITY
+) -> bool:
     """Whether a first deposit mints a share *and* funds the locked floor.
 
     A pool whose ``initial_shares`` is exactly the floor has nothing left to
     credit its creator, and a pool below it would be born with less locked
-    liquidity than the constant promises, so both are refused.
+    liquidity than the floor promises, so both are refused. The floor is
+    ``NetworkParams.minimum_liquidity`` on chain; the keyword default is the
+    shipped networks' value, for callers that have no ``State`` to read
+    (audit H-01).
     """
-    return initial_shares(amount_a, amount_b) > MINIMUM_LIQUIDITY
+    return initial_shares(amount_a, amount_b) > minimum_liquidity
 
 
-def creator_shares(amount_a: int, amount_b: int) -> int:
+def creator_shares(
+    amount_a: int, amount_b: int, *, minimum_liquidity: int = MINIMUM_LIQUIDITY
+) -> int:
     """The shares a pool's creator is credited: the initial mint less the floor."""
-    return max(0, initial_shares(amount_a, amount_b) - MINIMUM_LIQUIDITY)
+    return max(0, initial_shares(amount_a, amount_b) - minimum_liquidity)
 
 
 def added_shares(

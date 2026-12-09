@@ -561,6 +561,46 @@ class NetworkParams(BaseModel):
     unlock, so there is no unbonding delay to name here either.
     """
     min_fee: int = Field(gt=0)
+    fee_ceiling: int | None = Field(default=None, ge=1)
+    """Network-wide ceiling on a single transaction's fee, or ``None`` for no cap.
+
+    This is the *protocol's* half of the fee ceiling; the *sender's* half is the
+    optional ``max_fee`` payload key, which a transaction carries and signs, so a
+    builder or relay that assembles a transaction for someone else cannot charge
+    it more than the sender agreed to (``PROTOCOL.md`` 10.2). The effective cap is
+    the smaller of the two, and :func:`sccp.chain.tx.validate_transaction` reads
+    both in one place so a negative or absurd fee cannot be smuggled past either.
+
+    A network that sets this bounds the harm a buggy or malicious client can do to
+    *itself* -- a fee is debited from the sender, and the fee-burn slice means an
+    absurd one also destroys supply. The shipped networks leave it ``None``
+    because the stated ceiling is the mechanism and any positive cap is a policy
+    choice a launching operator should make deliberately rather than inherit. It
+    is a field rather than a constant because it changes which blocks are valid,
+    so it rides in ``rules_hash`` (audit D-14).
+    """
+    minimum_liquidity: int = Field(default=1_000, ge=1)
+    """Shares a new pool locks for its whole life and no one can ever redeem.
+
+    A pool's very first deposit sets the price of every share after it, so the
+    creator of a pool is the one party who can choose that price. Uniswap V2's
+    answer is to make the choice cost something: the first ``minimum_liquidity``
+    shares belong to nobody, so a depositor who lands one share still holds a
+    claim on a pool whose share count is at least this large, and a creator
+    cannot buy the pool back down to a price of "one share is worth everything"
+    (audit H-01). :func:`sccp.chain.tx._apply_remove_liquidity` iterates
+    ``pool.shares``, so the locked remainder is unreachable by construction: no
+    address owns it, no redemption names it, and ``pool.total_shares`` keeps it in
+    the denominator.
+
+    It was the module constant ``dex.MINIMUM_LIQUIDITY`` until 0.76.0, which meant
+    the one price-setting number in the DEX was not committed by ``rules_hash``
+    and could be changed by a release without any node noticing at connect
+    (``docs/audits/META_ANALYSIS_12_9_26.md`` section 7). ``dex`` still holds the
+    constant, as the value the pure helpers use when no parameter is supplied and
+    as the shipped networks' value here, so a caller that has a ``State`` always
+    prices against the network's rule.
+    """
     onboarding_rebate_bps: int = Field(default=0, ge=0, le=10_000)
     """Slice of each block's fees routed to the onboarding reserve, in basis points.
 
@@ -613,6 +653,31 @@ class NetworkParams(BaseModel):
     ``False`` for a zero total -- which is the safe direction: finality is an
     optimisation on top of settlement, never a prerequisite for it. Devnet keeps
     an explicit ``1`` so its pinned fixtures are unchanged.
+    """
+
+    attestation_window_epochs: int = Field(default=256, ge=1)
+    """How many epochs back a checkpoint may still be attested.
+
+    Finality attestations used to be unbounded in age: ``verify_attestations``
+    refused a checkpoint that was *newer* than the block carrying its attestations
+    but never one that was old, so a ``finality`` set could name a boundary from
+    any point in history. That made the epoch records unprunable -- the roster a
+    checkpoint is checked against lives in ``state.epochs``, and a block that
+    could still be validated kept the record alive (audit L-07, and the paragraph
+    that used to open :mod:`sccp.chain.retention` saying so).
+
+    This field is the missing bound. Past it an attestation is refused, so
+    :func:`sccp.chain.retention.prune_epochs` can drop every record older than the
+    window without ever invalidating a block that used to be valid. The rule is
+    checked against heights and this parameter only, so every node refuses the same
+    attestations at the same height, and the window itself is committed by
+    ``rules_hash`` like every other rule.
+
+    The default is deliberately far larger than any window a live chain needs:
+    finality is an optimisation on top of settlement (``docs/design/NO_BOND.md``
+    section 4), a checkpoint that old has long since been attested by anyone who
+    cared, and the cost of the choice is retention rather than safety. At twenty
+    blocks an epoch it keeps about a month of checkpoints attestable.
     """
 
     # Clocks and timeout settlement
@@ -804,6 +869,11 @@ class NetworkParams(BaseModel):
                 if amount > max_money:
                     raise ConfigError(f"{name} exceeds MAX_MONEY ({max_money})")
 
+        if self.fee_ceiling is not None and self.fee_ceiling < self.min_fee:
+            # A ceiling below the floor makes every transaction invalid, which is
+            # a chain that cannot be used rather than a chain with a fee policy.
+            raise ConfigError("fee_ceiling must not be below min_fee")
+
         # Standard chess is the network's own unit of account. It is always
         # first and always mirrors the network's own schedule, even when a
         # caller only lists the optional variants or overrides min_plies. A
@@ -916,7 +986,7 @@ TESTNET: Final = NetworkParams(
     max_block_bytes=1_048_576,
     max_pgn_bytes=262_144,
     max_tx_bytes=131_072,
-    genesis_hash="c32caa5a1d787aa5b8cbe5f9e90950b995722dd662d247edcc069eab946d7fb6",
+    genesis_hash="1c657b8bdd8072693683a7143c6b04e0b969d5ecd6219f27033761973e5977d9",
 )
 
 MAINNET: Final = NetworkParams(
@@ -959,7 +1029,7 @@ MAINNET: Final = NetworkParams(
     max_block_bytes=1_048_576,
     max_pgn_bytes=262_144,
     max_tx_bytes=131_072,
-    genesis_hash="4dbbfd2fc899e43b5f9ff0e986dcdeb168bce990800e3edab7ffeb7333935faa",
+    genesis_hash="0c513d62ad86087ed20895d01954c8eaf3d70272760c06ceba00375b51b13ffa",
 )
 
 DEVNET: Final = NetworkParams.model_validate(
@@ -1007,7 +1077,7 @@ DEVNET: Final = NetworkParams.model_validate(
         "drand_period_seconds": None,
         "drand_genesis_time": None,
         "genesis_timestamp": 1_700_000_000,
-        "genesis_hash": "abef67ac1ce80a4532b0c3e2cd2fc3b97ab59c8b5935b0d03be33a85a142b9c6",
+        "genesis_hash": "397ecd0d4aac0fea82956a36a88a4d6554e65cf54f13e5780199b562d32c8c1a",
     }
 )
 """In-process network for tests and CI: mock engines, zero seal difficulty."""

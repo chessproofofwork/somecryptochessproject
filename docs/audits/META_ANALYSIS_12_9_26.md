@@ -20,6 +20,8 @@
 | **Open** | Actionable today, not done. |
 | **Accepted** | Deliberately not doing it, with the reason written in a design page. |
 | **Blocked** | Cannot be done with the current dependency set; a revisit trigger is recorded. |
+| **Decided** | A choice was made, the choice is recorded in a design page, and what remains is scheduled work rather than an open question (`PQ-01`). |
+| **Done** (0.76.0) | Shipped in 0.76.0; the evidence column names the code and the test. |
 
 The directory's own rule holds here: *a finding stays open until a later document says
 otherwise* (`docs/audits/README.md`, "Adding a document"). This document is that later statement
@@ -48,19 +50,20 @@ new observation.
   with three different metric lists, and no part of it exists: `CAPACITY.md` §4 still lists all
   three as unmeasured, `docs/design/IMPLEMENTATION_PLAN.md:99` still lists the metric set without
   RSS or disk, and `grep -r prometheus src/sccp` is empty.
-* **Of the five cheap engineering items, two are done and three remain.** The module-graph
-  acyclicity test (`SYSTEM_DESIGN_AUDIT_12_3_26.md` §2.1, an unpriced remark with no ID) and the
-  witness-side self-match guard (`DEEPSEEK_AUDIT_12_8_26.md` §8.6) landed on 2026-12-09
-  (`tests/architecture/test_module_graph.py`, `WitnessService._is_seat`), also in `0.76.0`. What
-  is left — `epochs` retention (same §8.6), `max_fee` for ordinary transactions (same section)
-  and `MINIMUM_LIQUIDITY` sitting outside `NetworkParams` (`BUG_REPORT_12_5_26.md` §11, "what the
-  fixes do not do") — is three *consensus parameters*, so it is one coordinated `rules_hash`
-  change rather than three cleanups.
-* **One item is blocked upstream and should be decided before genesis, not after**: `PQ-01`,
-  a hash-based third signature leg — `cryptography` still ships no `slhdsa`
-  (`THREAT_MODEL.md:289`, `pyproject.toml:34`). It is now the highest-priority item in this
-  document, because every remaining P1 below it is a coordinated upgrade and this one is a
-  *decision* that changes bytes on the wire for everyone.
+* **The five cheap engineering items are all done.** The module-graph acyclicity test
+  (`SYSTEM_DESIGN_AUDIT_12_3_26.md` §2.1, an unpriced remark with no ID) and the witness-side
+  self-match guard (`DEEPSEEK_AUDIT_12_8_26.md` §8.6) landed on 2026-12-09
+  (`tests/architecture/test_module_graph.py`, `WitnessService._is_seat`), in `0.76.0`. The other
+  three — `epochs` retention (same §8.6), `max_fee` for ordinary transactions (same section) and
+  `MINIMUM_LIQUIDITY` sitting outside `NetworkParams` (`BUG_REPORT_12_5_26.md` §11, "what the
+  fixes do not do") — were three *consensus parameters*, so they shipped as one coordinated
+  `rules_hash` change in the same release, which is what regenerated the genesis documents once.
+* **`PQ-01` is decided rather than blocked**: genesis ships on `0x01` and the hash-based third
+  signature leg becomes a priced migration (`THREAT_MODEL.md` §6, `docs/design/PQ_MIGRATION.md`),
+  because `cryptography` still ships no `slhdsa` and nothing about the launch should wait on an
+  upstream release nobody has scheduled. Scheme byte `0x02` is reserved and refused, so the
+  migration starts from a fixed identifier; the freeze re-reads the binding question before it
+  pins a hash.
 
 ## 2. Documentation drift — P0, one pull request
 
@@ -89,11 +92,11 @@ pointers closes all of them; patching sentences one audit at a time is why this 
 
 | ID | Source | Recommendation | State | Evidence today | Suggested action | Pri |
 | --- | --- | --- | --- | --- | --- | --- |
-| *(no ID)* §2.1 | `SYSTEM_DESIGN_AUDIT_12_3_26.md` §2.1 | Pin the module graph's acyclicity with a test: "a one-line `import sccp.node` inside `chain/` would not be caught today" | **Open** | `tests/architecture/` holds five files: `test_module_boundaries.py` (three package contracts: `config` loads no chess, `protocol.match` loads no web framework, `witness` imports no `miner`), `test_size_budgets.py`, `test_complexity_ratchet.py`, `test_coverage_gates.py`, `test_typecheck_coverage.py`. None walks the import graph, so the property the audit measured (no module-level cycle; one-way edges `serialization`/`errors` → `crypto` → `protocol` → `chain` → actors → `node` → `cli`) is still unpinned | One test that builds the module graph in a subprocess (`pkgutil.walk_packages` + `importlib`) and fails on a cycle or on an edge pointing back up the tiers | P1 |
-| `L-07` (remainder) | `DEEPSEEK_AUDIT_12_8_26.md` §8.6, "still open, deliberately" | Bound `epochs` growth, as `availability`/`reveals` and settled timeout claims already are | **Open** | `chain/retention.py:18-22`: "`epochs` itself is deliberately not swept. A checkpoint at any past epoch … That part of `L-07` stays open on purpose." The other two sweeps landed: `prune_epoch_commitments` / `prune_settled_timeout_claims` (`chain/retention.py:76`, `:49`) are both called from the block-connect path (`chain/block.py:1122-1127`) | It needs a consensus parameter (a window that still keeps a past checkpoint attestable), so it belongs with the next `rules_hash` change rather than a cleanup commit | P1 |
-| `max_fee` | `DEEPSEEK_AUDIT_12_8_26.md` §2.2, §8.6 | A fee ceiling the sender states, so a relay or builder cannot overpay on its behalf | **Open** | `grep -rn max_fee src/sccp` → no hits. A fee is `min_fee`-floored and the wallet computes the amount | Design once: it is a payload plus `NetworkParams` change, therefore a `rules_hash` change | P1 |
-| Witness self-match | `DEEPSEEK_AUDIT_12_8_26.md` §8.6 | Stop the witness *service* co-signing a match it is itself a seat of | **Open** | `witness/service.py` builds and signs a `ClockBundle` for whatever the relay publishes about a match it tracks; nothing compares the bundle's seats with the service's own address. Consensus is safe — `H-03` made the chain refuse such evidence — but the service spends a round on a bundle the chain will drop | Compare the certificate's white/black addresses with the witness's own address before signing and refuse with a reason | P1 |
-| `MINIMUM_LIQUIDITY` | `BUG_REPORT_12_5_26.md` §11 ("what the fixes do not do") | The pool floor is a module constant, so it is not in `rules_hash`: a 0.63.1 and a 0.64.0 node split on the first `create_pool` | **Open** | `chain/dex.py:36` `MINIMUM_LIQUIDITY: Final = 1_000`; no such field in `config.py`, so it is not hashed into the ruleset | Move it into `NetworkParams` with an activation height the next time `rules_hash` moves — the report's own recommendation | P1 |
+| *(no ID)* §2.1 | `SYSTEM_DESIGN_AUDIT_12_3_26.md` §2.1 | Pin the module graph's acyclicity with a test: "a one-line `import sccp.node` inside `chain/` would not be caught today" | **Done** (0.76.0) | `tests/architecture/test_module_graph.py` extracts the import-time graph from the AST, fails on any cycle (and on an edge pointing back up the tiers), skips `if TYPE_CHECKING:` blocks and function-local imports, and tests that it does -- the `sccp.errors` case the audit described | Landed with the 12/08 documentation batch | P1 |
+| `L-07` (remainder) | `DEEPSEEK_AUDIT_12_8_26.md` §8.6, "still open, deliberately" | Bound `epochs` growth, as `availability`/`reveals` and settled timeout claims already are | **Done** (0.76.0) | Closed from the other end, which is what the analysis predicted it needed: `NetworkParams.attestation_window_epochs` (256) refuses a checkpoint more than that many epochs older than the block carrying its attestations (`chain/finality.py: verify_attestations`), and `retention.prune_epochs` drops every record past the window in the same sweep as the other two passes (`chain/block.py:1130`). `tests/unit/test_retention.py` pins the horizon, the strict edge and that a sweep moves no `state_root`; `tests/unit/test_chain_finality.py` pins the refusal | Shipped with the coordinated `rules_hash` change | P1 |
+| `max_fee` | `DEEPSEEK_AUDIT_12_8_26.md` §2.2, §8.6 | A fee ceiling the sender states, so a relay or builder cannot overpay on its behalf | **Done** (0.76.0) | `max_fee` is an optional payload key on the seven value-moving types (`chain/tx.py: ALLOWED`), enforced with the network's own `NetworkParams.fee_ceiling` in one place, `chain/tx.py: _check_fee`. `tests/unit/test_chain_tx.py` pins the stated ceiling, the network cap and the rejected shapes | Shipped with the coordinated `rules_hash` change | P1 |
+| Witness self-match | `DEEPSEEK_AUDIT_12_8_26.md` §8.6 | Stop the witness *service* co-signing a match it is itself a seat of | **Done** (0.76.0) | `WitnessService._is_seat` compares its own address with the certificate's two seats and records a refusal instead of signing a bundle the chain would drop (`H-03`). `tests/unit/test_witness.py` runs a witness whose key is the white seat of the match it is asked to observe | Landed with the 12/08 documentation batch | P1 |
+| `MINIMUM_LIQUIDITY` | `BUG_REPORT_12_5_26.md` §11 ("what the fixes do not do") | The pool floor is a module constant, so it is not in `rules_hash`: a 0.63.1 and a 0.64.0 node split on the first `create_pool` | **Done** (0.76.0) | `NetworkParams.minimum_liquidity` (1,000 on the shipped networks) is committed by `rules_hash` and read at every on-chain call site (`chain/tx.py: _validate_create_pool`/`_apply_create_pool`, `wallet/service.py`); `dex.MINIMUM_LIQUIDITY` is now only the pure helpers' default. `tests/unit/test_wallet_dex.py` pins both directions of the parameter | Shipped with the coordinated `rules_hash` change (no activation height needed: 0.76.0 is still before genesis, like `balance_invariant_height`) | P1 |
 | `P-03` | `CODE_REVIEW_12_8_26.md` §4.4, Appendix C | Split `verify_win_proof` (58 branches against the bar of 20) | **Accepted for now** | Appendix C: "Not done, on purpose" — splitting it in the commit that adds a coverage gate would confound which change moved a verdict. The score is recounted by `tests/architecture/test_complexity_ratchet.py` | Its own change, once `T-01`'s gate has been green for a release | P2 |
 | `T-01` (remainder) | §4.3, Appendix C | Consensus-core coverage at 92%, not 86% | **Partial** | `.github/workflows/ci.yml:70` gates `sccp.chain` + `sccp.protocol` at 86; `Makefile:50` reproduces it ("Consensus core gate … audit T-01"). Appendix C: "the gate exists, the 92% target does not" | Raise the floor release by release as tests land; the ratchet prevents a regression | P2 |
 | `C-05` option (b) | §4.1, Appendix C | An upper bound on a header timestamp, via `add(now=...)` | **Accepted for now** | Option (a) landed: `docs/design/PROTOCOL.md` §14.7 states the operational rule and the `HeaderChain` docstring repeats it. Appendix C: "(b) … still open, deliberately" | Revisit only if a light-client CVE class appears — it changes acceptance rules | P2 |
@@ -145,7 +148,7 @@ reader. Each row is verified in the tree, and each one is something the corpus *
 | `S-03` | same | **Applied** (documentation, as recommended) | Two paragraphs in `node/faucet.py`'s docstring: the key is public and the limits are in memory |
 | `S-04` | same | **Accepted (no finding)** | `EthHtlc.sol` came back clean; nothing to do |
 | `PQ-02`…`PQ-06` | `POST_QUANTUM_REVIEW_12_9_26.md` | **Applied** | Appendix A lists each landing spot: `THREAT_MODEL.md` §2/§4/§6, `PROTOCOL.md` 10.5, the `crypto/wallet.py` docstring, and three tests in `tests/unit/test_pq.py` |
-| `PQ-01` | same | **Blocked** | `THREAT_MODEL.md` §6 records the accepted risk and the trigger. Re-checked today: the venv's `cryptography` 50.0.2 exposes `asymmetric.mldsa`/`mlkem` and no `slhdsa`; the review checked 51.0.1, which is also still without it. Hand-rolled SPHINCS+ in consensus code stays refused. **Decide before genesis** whether a third leg is a launch blocker; after genesis it is a hard fork |
+| `PQ-01` | same | **Decided** (0.76.0) | `THREAT_MODEL.md` §6 now carries the decision itself, not just the accepted risk: genesis ships on `0x01`, the leg is a priced migration (`docs/design/PQ_MIGRATION.md`), and the freeze re-checks the binding before it pins a hash. Scheme byte `0x02` is reserved and refused (`PROTOCOL.md` 10.5, `tests/unit/test_pq.py`). The dependency finding stands: `cryptography` 50.0.2 (venv) and 51.0.1 both expose `mldsa`/`mlkem` and no `slhdsa`, and hand-rolled SPHINCS+ in consensus code stays refused |
 | `F-10`, `F-11` | `DEEPSEEK_AUDIT_11_28_26.md` | **Accepted** | Recorded as informational design observations with no action; nothing since has made them actionable |
 | `H-01`…`H-06`, `C-01`, `P-02`, `T-02`…`T-04`, `Y-01`…`Y-04` | five documents | **Applied** | Each has its own fix row in the originating appendix (`CODE_REVIEW_12_8_26.md` Appendix C, `DEEPSEEK_AUDIT_12_6_26.md` §2, `DEEPSEEK_AUDIT_12_8_26.md` §2, `POST_QUANTUM_REVIEW_12_9_26.md` Appendix A) |
 
@@ -177,8 +180,8 @@ still the work the corpus asks for.
 | **P0** | One documentation batch: a live reserve/identity page, `BOOTSTRAP.md` retitled as history with its dead link and hash removed, the fill rate, the identity-cost wording, the finality weight in three places (including `README.md:792-794`), the draw-rate sentence, the 5,050 disclosure | `GA-12-02` … `GA-12-07`, `A-18` (doc half) | 1 day | **Done** (0.76.0) |
 | **P1** | Module-graph acyclicity test in `tests/architecture/` | `SYSTEM_DESIGN_AUDIT_12_3_26.md` §2.1 | 2 hours | **Done** (0.76.0) |
 | **P1** | Witness service refuses to co-sign a match it is a seat of | `DEEPSEEK_AUDIT_12_8_26.md` §8.6 (witness guard) | 2 hours | **Done** (0.76.0) |
-| **P1** | The next `rules_hash` change carries three consensus edits together: `epochs` retention window, `max_fee`, `MINIMUM_LIQUIDITY` into `NetworkParams` | `L-07` remainder, `max_fee`, `BUG_REPORT_12_5_26.md` §11 | 1-2 weeks, coordinated | **Open** |
-| **P1** | Decide whether `PQ-01` blocks genesis. If it does, budget the third signature leg now; if it does not, record the waiver in `THREAT_MODEL.md` §6 | `PQ-01` | a decision, then weeks if taken | **Open** |
+| **P1** | The next `rules_hash` change carries three consensus edits together: `epochs` retention window, `max_fee`, `MINIMUM_LIQUIDITY` into `NetworkParams` | `L-07` remainder, `max_fee`, `BUG_REPORT_12_5_26.md` §11 | 1-2 weeks, coordinated | **Done** (0.76.0) |
+| **P1** | Decide whether `PQ-01` blocks genesis. If it does, budget the third signature leg now; if it does not, record the waiver in `THREAT_MODEL.md` §6 | `PQ-01` | a decision, then weeks if taken | **Done** (0.76.0) |
 | **P2** | Raise the consensus-core coverage floor 86 → 92 in steps, then split `verify_win_proof` | `T-01`, `P-03` | weeks, incremental | **Open** |
 | **P2** | One measurement harness: height, peers, mempool, faucet grants, process RSS and DB growth per epoch, plus a `k_max` block benchmark; record both in `CAPACITY.md` §4 with a retention/archival statement | `A-10`, `SYSTEM_DESIGN_AUDIT_12_3_26.md` §4.3-§4.5, `docs/design/IMPLEMENTATION_PLAN.md:99` (or move that row to "not planned") | 1 week | **Open** |
 | **P2** | Redundant drand hosts and RPC endpoints (a list, not one URL) | `A-13` | 2 days | **Open** |
@@ -191,10 +194,28 @@ still the work the corpus asks for.
 
 Applied on 2026-12-09, after this analysis was written: the P0 documentation batch
 (the new `docs/design/ONBOARDING.md`, `BOOTSTRAP.md` retitled as history, and the
-fill rate, identity cost, finality weight, draw rate and 5,050 ZQWX figures) and
-the two 2-hour P1 rows (the import-acyclicity test and the witness self-match
-guard). The remaining rows are unchanged, and `GOAL_ALIGNMENT_12_8_26.md` §9 now
-carries the closure record. Both batches ship as `sccp 0.76.0`.
+fill rate, identity cost, finality weight, draw rate and 5,050 ZQWX figures), the
+two 2-hour P1 rows (the import-acyclicity test and the witness self-match guard),
+and then the two P1 rows that were waiting on a decision rather than on time.
+
+The consensus bundle shipped as one `rules_hash` move on purpose, so the genesis
+documents were regenerated once (mainnet `0c513d62…`, testnet `1c657b8b…`, devnet
+`397ecd0d…`): `NetworkParams.minimum_liquidity` replaces the `dex.MINIMUM_LIQUIDITY`
+constant at every on-chain call site, `NetworkParams.fee_ceiling` plus the signed
+`max_fee` payload key close the "`fee` is unbounded above" note in
+`BUG_REPORT_12_5_26.md` §11, and `NetworkParams.attestation_window_epochs` is the
+bound that lets `retention.prune_epochs` drop epoch records at all -- the L-07
+remainder, closed from the attestation side rather than by a cleanup.
+
+The `PQ-01` decision was taken the other way from the tempting one: genesis is
+**not** blocked for the SLH-DSA leg. `THREAT_MODEL.md` §6 now carries the decision,
+the four budgets and the freeze-time re-check that can fail, scheme byte `0x02` is
+reserved and refused (`PROTOCOL.md` 10.5), and `docs/design/PQ_MIGRATION.md` is the
+standing order of work. What the release deliberately did not do is add the second
+scheme, a dual-verify path, an address version or a keyfile version.
+
+The remaining rows are unchanged, and `GOAL_ALIGNMENT_12_8_26.md` §9 now carries
+the closure record. Both batches ship as `sccp 0.76.0`.
 
 Three things the corpus says **not** to do, restated so they are not mistaken for omissions: do
 not hand-roll SPHINCS+ in consensus code (`POST_QUANTUM_REVIEW_12_9_26.md` §4), do not add a
@@ -215,18 +236,21 @@ everything else in the range is applied, accepted or blocked per §5.
 | `DEEPSEEK_AUDIT_12_3_26.md` | `C-01`, `H-02`, `L-03` … `L-05`, `I-06`, `I-07` | none |
 | `SYSTEM_DESIGN_AUDIT_12_3_26.md` | `D-01` … `D-15` | `D-11` partial only (its §2.1 acyclicity test landed 2026-12-09); its capacity rows are counted under `A-10` |
 | `BUG_REPORT_12_3_26.md` | `H-01`, `M-02`, `L-03` | none |
-| `BUG_REPORT_12_5_26.md` | `H-01`, `H-02`, `M-03`, `L-04`, `I-05` | `MINIMUM_LIQUIDITY` outside `NetworkParams` (from its §11) |
+| `BUG_REPORT_12_5_26.md` | `H-01`, `H-02`, `M-03`, `L-04`, `I-05` | none (`MINIMUM_LIQUIDITY` became `NetworkParams.minimum_liquidity` in 0.76.0) |
 | `DEEPSEEK_AUDIT_12_6_26.md` | `C-01`, `H-02`, `L-03` … `L-06`, `I-06`, `I-07` | none (its `L-07` note points at the 12-08 remainder) |
 | `BUG_REPORT_12_8_26.md` | `H-06`, `M-08` | none |
-| `DEEPSEEK_AUDIT_12_8_26.md` | `C-01`, `H-02` … `H-05`, `L-03` … `L-07`, `I-06`, `I-07` | `L-07` remainder, `max_fee` (the §8.6 witness self-match guard landed 2026-12-09) |
+| `DEEPSEEK_AUDIT_12_8_26.md` | `C-01`, `H-02` … `H-05`, `L-03` … `L-07`, `I-06`, `I-07` | none (the §8.6 witness self-match guard landed 2026-12-09; `L-07`'s remainder and `max_fee` landed in 0.76.0) |
 | `GOAL_ALIGNMENT_12_8_26.md` | `GA-12-01`, `A-01`, `A-02`, `A-07`, `A-08`, `A-11`, `A-14`, `A-16`, `A-17`, `A-19` (+ `GA-12-02` … `GA-12-07`) | `GA-12-01` fixed in 0.73.0 and `GA-12-02` … `GA-12-07` closed 2026-12-09; the inherited `A-11`, `A-17`, `A-19` remain |
 | `CODE_REVIEW_12_8_26.md` | `C-01` … `C-06`, `S-01` … `S-04`, `T-01` … `T-04`, `P-01` … `P-03`, `Y-01` … `Y-04` | `T-01` (the 92% target), `P-03`, `C-05` (b) |
-| `POST_QUANTUM_REVIEW_12_9_26.md` | `PQ-01` … `PQ-06` | `PQ-01` (blocked; decision pending) |
+| `POST_QUANTUM_REVIEW_12_9_26.md` | `PQ-01` … `PQ-06` | none (`PQ-01` is decided in 0.76.0: `0x01` at genesis, `PQ_MIGRATION.md` is the standing plan) |
 
-Tally, counted from the tables: §2-§4 hold 14 open, 4 partial and 2 accepted for now (`P-03`,
-`C-05` option (b)); §5 holds 16 applied, 3 applied differently, 3 accepted and 1 blocked (`PQ-01`).
-The six `GA-12-*` rows closed on 2026-12-09 are no longer counted; the two §7 P1
-rows applied the same day were never part of these tables.
+Tally, counted from the tables: §2-§4 hold 9 open, 4 partial, 2 accepted for now (`P-03`,
+`C-05` option (b)) and 5 done in 0.76.0; §5 holds 16 applied, 3 applied differently, 3
+accepted and 1 decided (`PQ-01`). Five rows moved out of the open set in 0.76.0 -- the
+import-graph test and the witness self-match guard with the documentation batch, the
+`epochs`/`max_fee`/`MINIMUM_LIQUIDITY` bundle and the `PQ-01` decision with the consensus
+one. The six `GA-12-*` rows closed on 2026-12-09 are no longer counted; the §7 rows
+applied on the same day were never part of these tables.
 
 ## 9. Method, and what this analysis does not know
 

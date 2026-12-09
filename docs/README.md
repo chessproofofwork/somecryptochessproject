@@ -94,6 +94,7 @@ what to do now, what to do afterwards, and how to prove the fix.
 | [`ONBOARDING.md`](design/ONBOARDING.md) | how a premine-free chain onboards: the bootstrap window, the proof-aware retarget, the onboarding reserve and the fee burn, and their fill rate |
 | [`BOOTSTRAP.md`](design/BOOTSTRAP.md) | historical (pre-11/30): the superseded premine/tranche policy, template-key custody and the renunciation paths |
 | [`THREAT_MODEL.md`](design/THREAT_MODEL.md) | assets, adversaries, each mitigation and its residual risk |
+| [`PQ_MIGRATION.md`](design/PQ_MIGRATION.md) | the standing plan for the SLH-DSA third signature leg: trigger, order, and what 0.76.0 already fixed |
 | [`ECONOMICS.md`](design/ECONOMICS.md) | issuance, fee routing, reward variance and what each attack costs |
 | [`IMPLEMENTATION_PLAN.md`](design/IMPLEMENTATION_PLAN.md) | prioritized next steps, acceptance criteria, working agreements |
 

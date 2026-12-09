@@ -453,3 +453,33 @@ def test_amounts_above_max_money_are_rejected() -> None:
     assert max_money is not None
     with pytest.raises(ValidationError):
         NetworkParams(**{**MAINNET.model_dump(), "subsidy": max_money + 1})
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("minimum_liquidity", 2),
+        ("fee_ceiling", 2_000),
+        ("attestation_window_epochs", 3),
+    ],
+)
+def test_the_0_76_rules_ride_in_the_digest(field: str, value: int) -> None:
+    """Each field is consensus, so changing it must change ``rules_hash``.
+
+    All three shipped in one ``rules_hash`` change on purpose: moving the digest
+    once regenerates the genesis documents once (audit D-14, META_ANALYSIS 7).
+    """
+    assert MAINNET.model_copy(update={field: value}).rules_hash != MAINNET.rules_hash
+
+
+def test_the_shipped_networks_leave_the_fee_ceiling_unset() -> None:
+    """The stated ``max_fee`` is the mechanism; a cap is an operator's choice."""
+    for params in NETWORKS.values():
+        assert params.fee_ceiling is None
+
+
+def test_the_pool_floor_defaults_to_the_shipped_constant() -> None:
+    from sccp.chain import dex
+
+    for params in NETWORKS.values():
+        assert params.minimum_liquidity == dex.MINIMUM_LIQUIDITY

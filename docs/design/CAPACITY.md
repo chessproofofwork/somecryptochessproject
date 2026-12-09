@@ -88,3 +88,13 @@ the next decision:
   2.1 is where the real numbers come from.
 * **Memory and disk.** SQLite snapshot growth and the per-block mempool scan are
   cheap at testnet size and unmeasured at mainnet size.
+* **A hash-based third signature leg (SLH-DSA, FIPS 205).** Every number in this
+  page is for `0x01` (Ed25519 + ML-DSA-65). The leg `THREAT_MODEL.md` §6 defers is
+  10³–10⁴× the verification cost of an Ed25519 signature by published estimates and
+  **unmeasured here**: no vetted Python implementation is installed, and
+  hand-rolling FIPS 205 is refused (`POST_QUANTUM_REVIEW_12_9_26.md` §4). Step 1 of
+  [`PQ_MIGRATION.md`](PQ_MIGRATION.md) is a throwaway benchmark -- one
+  SLH-DSA-128s verification over a 1 MiB block's worth of signatures against the
+  same block's worth of `0x01` hybrids -- and its result belongs here, because it
+  is what would settle `k`, the size caps and the fee floor for a chain that
+  accepts `0x02`.

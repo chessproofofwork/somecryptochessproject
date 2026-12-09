@@ -454,6 +454,35 @@ def test_finality_state_survives_a_snapshot_round_trip(
     assert restored.state_root() == chain.state.state_root()
 
 
+def test_a_checkpoint_older_than_the_attestation_window_is_refused(
+    live_chain: Any, protocol_accounts: Any
+) -> None:
+    """The bound that makes ``retention.prune_epochs`` safe.
+
+    An epoch record holds the roster a checkpoint is verified against, so the only
+    way to prune records is to bound how old an attested checkpoint may be. The
+    edge is inclusive: at exactly ``attestation_window_epochs`` the checkpoint
+    still verifies, which is the record the sweep keeps.
+    """
+    chain = live_chain.chain
+    block_hash_hex, full = _checkpoint(chain, protocol_accounts)
+    params = chain.params
+    checkpoint = FinalityCheckpoint(height=3, block_hash=block_hash_hex, state=chain.state)
+
+    inside = 3 + params.attestation_window_epochs * params.epoch_length
+    assert verify_attestations(
+        checkpoint, full, network=params.network_id, block_height=inside
+    ).threshold_met
+
+    with pytest.raises(FinalityError, match="epochs old"):
+        verify_attestations(
+            checkpoint,
+            full,
+            network=params.network_id,
+            block_height=inside + params.epoch_length,
+        )
+
+
 def test_one_third_is_not_a_quorum_and_two_thirds_is() -> None:
     assert threshold_reached(1, 3) is False
     assert threshold_reached(2, 3) is True

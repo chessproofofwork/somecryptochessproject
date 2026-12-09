@@ -361,10 +361,12 @@ class WalletService:
         pool_id = dex.pool_id(resolved_a, resolved_b)
         if pool_id in self.state.pools:
             raise WalletServiceError(f"pool {pool_id} already exists")
-        if not dex.locks_minimum_liquidity(amount_a, amount_b):
+        if not dex.locks_minimum_liquidity(
+            amount_a, amount_b, minimum_liquidity=self.state.params.minimum_liquidity
+        ):
             raise WalletServiceError(
                 "the initial deposit is too small: a pool locks its first "
-                f"{dex.MINIMUM_LIQUIDITY} shares and this one would mint "
+                f"{self.state.params.minimum_liquidity} shares and this one would mint "
                 f"{dex.initial_shares(amount_a, amount_b)}"
             )
         resolved_fee = self.required_fee(fee)

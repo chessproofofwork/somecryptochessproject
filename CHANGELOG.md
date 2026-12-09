@@ -7,10 +7,21 @@ not itemised here.
 
 ## [0.76.0] - 2026-12-09
 
-The documentation batch for the 2026-12-08 goal audit, plus two of the small
-structural items the earlier audits left open. Nothing here changes a consensus
-rule, a wire format, an address version or a genesis document: every source edit
-is a docstring, a guard on the witness service, or a new architecture test.
+The documentation batch for the 2026-12-08 goal audit, two of the small
+structural items the earlier audits left open, and the two P1 rows that were
+waiting on a decision rather than on time: the coordinated consensus bundle and
+the post-quantum genesis decision.
+
+The bundle is the part to read carefully. It changes three consensus rules at
+once, on purpose, so the `rules_hash` moves once and the genesis documents are
+regenerated once: the pool floor becomes `NetworkParams.minimum_liquidity`, the
+fee gains a ceiling (`NetworkParams.fee_ceiling` and a signed `max_fee` payload
+key), and finality attestations become bounded in age
+(`NetworkParams.attestation_window_epochs`), which is what finally lets a node
+prune epoch records. Every pinned genesis hash therefore moves: mainnet
+`4dbbfd2f…` → `0c513d62…`, testnet `c32caa5a…` → `1c657b8b…`, devnet `abef67ac…` →
+`397ecd0d…`. Address versions, keyfile versions and the signature blob do not
+change.
 
 `docs/design/ONBOARDING.md` is the new live page for the onboarding mechanism --
 the bootstrap window, the proof-aware retarget, the softer availability windows,
@@ -75,6 +86,39 @@ document the README called history and, in part, nowhere at all.
   are locked capital", §16.3's per-identity fee argument, the self-play sentence
   in §1 -- and the `bond` field that `GET /v1/accounts/{address}` has not returned
   since the bond-free rewrite.
+
+- **The pool floor is a network parameter (`H-01`, `META_ANALYSIS_12_9_26.md` §7).**
+  `NetworkParams.minimum_liquidity` (1,000 on the shipped networks) now commits the
+  shares a new pool locks, at every on-chain call site
+  (`chain/tx.py:_validate_create_pool`/`_apply_create_pool`,
+  `wallet/service.py`); `dex.MINIMUM_LIQUIDITY` survives as the pure helpers'
+  default and as the shipped value. The one price-setting number in the DEX was
+  previously outside `rules_hash`, so a release could have moved it without any
+  node noticing at connect. `tests/unit/test_wallet_dex.py` pins both directions.
+- **A fee ceiling, stated by the sender and enforced by the chain
+  (`BUG_REPORT_12_5_26.md` §11).** Seven value-moving transaction types
+  (`transfer`, `create_pool`, `add_liquidity`, `remove_liquidity`, `swap`,
+  `swap_commit`, `htlc_lock`) now accept an optional `max_fee` payload key; the
+  rule is `min_fee <= fee <= min(max_fee, fee_ceiling)`, checked once for every
+  type in `chain/tx.py:_check_fee`. A service or relay that assembles a
+  transaction for someone else can no longer raise `fee` past what its sender
+  signed, and a network may cap fees outright with `NetworkParams.fee_ceiling`
+  (`None` on all three shipped networks: the stated ceiling is the mechanism).
+- **Finality attestations are bounded in age, so epoch records can be pruned
+  (`L-07` remainder).** `NetworkParams.attestation_window_epochs` (256) refuses a
+  checkpoint more than that many epochs older than the block carrying its
+  attestations, and `chain/retention.py:prune_epochs` drops every epoch record
+  past the window in the same deterministic sweep as the other two retention
+  passes. `epochs` was the last write-only map in the ledger; it stayed one only
+  because an attestation could name a boundary from any point in history.
+- **`PQ-01` is decided: genesis is not blocked for a hash-based third signature
+  leg.** `THREAT_MODEL.md` §6 records the decision, the four budgets (wire, CPU,
+  dependency, migration) and the freeze-time re-check that can fail; scheme byte
+  `0x02` is reserved and refused (`PROTOCOL.md` 10.5,
+  `tests/unit/test_pq.py`); `docs/design/PQ_MIGRATION.md` is the standing order of
+  work, from the benchmark that prices the leg to the lockstep release that ships
+  it. No second scheme, dual-verify path, address version or keyfile version was
+  added: the migration is a deliberate change, and the tree says so.
 
 ## [0.75.0] - 2026-12-09
 
