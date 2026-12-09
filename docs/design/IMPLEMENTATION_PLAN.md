@@ -151,6 +151,11 @@ and the measurement a long testnet run provides.
 | **Rehearse operations** | Mainnet operations need runbooks that have been exercised under failure. | Incident, upgrade, key-rotation, backup/restore and genesis-ceremony runbooks are rehearsed and timed. |
 | **Make the launch decision** | Testnet success does not automatically justify mainnet. | An explicit go/no-go record covers audit results, soak data, legal/licensing review and the option to remain testnet-only. |
 
+[`MAINNET_BLOCKERS.md`](MAINNET_BLOCKERS.md) is this section's executable form: it turns each row
+above into a gate with a "done when" a stranger can check, and adds the four items this table did not
+name — bridge testing, token-creation testing, the country restriction and the sanctions screening
+that the "legal/licensing review" half of the launch decision actually consists of.
+
 ---
 
 ## 3. Areas for potential improvement
