@@ -207,9 +207,9 @@ class SignedMatch:
 @pytest.fixture()
 def protocol_params() -> NetworkParams:
     """Devnet parameters with a one-ply proof threshold (its own rule set)."""
-    from support import test_params
+    from support import default_params
 
-    return test_params()
+    return default_params()
 
 
 @pytest.fixture()

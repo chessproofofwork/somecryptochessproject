@@ -14,7 +14,7 @@ from sccp.config import DEVNET
 from sccp.crypto.pq import hybrid_sign_domain
 from sccp.errors import RelayError, RelayUnavailable
 from sccp.miner.engine_miner import EngineMiner, MinerConfig, RelayClient, RelayPool
-from sccp.miner.matchmaker import Matchmaker, create_app
+from sccp.miner.matchmaker import MATCH_SEATS, Matchmaker, create_app
 from sccp.protocol.transcript import certificate_payload
 from sccp.serialization import Domain
 from sccp.transport import client_for
@@ -25,7 +25,7 @@ def _relay(signed_match: Any) -> Matchmaker:
         account.address: f"mock-v1:{index:016d}"
         for index, account in enumerate(signed_match.accounts.values(), start=1)
     }
-    return Matchmaker(
+    relay = Matchmaker(
         signed_match.params,
         beacon=signed_match.beacon,
         roster=signed_match.roster,
@@ -34,6 +34,10 @@ def _relay(signed_match: Any) -> Matchmaker:
         book=signed_match.book,
         timeout_seconds=300,
     )
+    # A relay that follows a node is told the epoch's clock-witness count on its
+    # first poll; without one the pairing gate is closed by design (audit S-02).
+    relay.set_witness_coverage(signed_match.params.clock_witness_quorum + MATCH_SEATS)
+    return relay
 
 
 def _account(signed_match: Any, address: str) -> Any:

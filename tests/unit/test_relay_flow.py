@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import stat
 from pathlib import Path
 
@@ -33,7 +34,7 @@ def _engines(signed_match) -> dict[str, str]:
 
 
 def _relay(signed_match, *, store: Path | None = None, clock=None, timeout: int = 300):
-    return Matchmaker(
+    relay = Matchmaker(
         signed_match.params,
         beacon=signed_match.beacon,
         roster=signed_match.roster,
@@ -44,6 +45,10 @@ def _relay(signed_match, *, store: Path | None = None, clock=None, timeout: int 
         clock=clock,
         timeout_seconds=timeout,
     )
+    # A relay that follows a node is told the epoch's clock-witness count on its
+    # first poll; without one the pairing gate is closed by design (audit S-02).
+    relay.set_witness_coverage(signed_match.params.clock_witness_quorum + MATCH_SEATS)
+    return relay
 
 
 def _account_for(signed_match, address: str):
@@ -311,6 +316,9 @@ def test_relay_config_document_opens_a_round(signed_match, tmp_path: Path) -> No
         },
         "timeout_seconds": 60,
         "open_round": 0,
+        # A relay that opens a round from its document has to know the epoch's
+        # witness count first: the pairing gate is fail-closed (audit S-02).
+        "witness_coverage": signed_match.params.clock_witness_quorum + MATCH_SEATS,
     }
     state = Matchmaker.from_document(
         document,
@@ -319,6 +327,9 @@ def test_relay_config_document_opens_a_round(signed_match, tmp_path: Path) -> No
     )
     assert len(state.matches()) == 1
     assert state.matches()[0].status == SessionStatus.PENDING.value
+
+    with pytest.raises(RelayError, match="witness_coverage must be a non-negative integer"):
+        Matchmaker.from_document(dict(document, witness_coverage=-1), params=signed_match.params)
 
     broken = dict(document)
     broken["roster"] = {
@@ -329,13 +340,20 @@ def test_relay_config_document_opens_a_round(signed_match, tmp_path: Path) -> No
         Matchmaker.from_document(broken, params=signed_match.params)
 
 
-def test_the_relay_refuses_to_pair_without_clock_witnesses(signed_match, tmp_path: Path) -> None:
+def test_the_relay_refuses_to_pair_without_clock_witnesses(
+    signed_match, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
     """Coverage must clear the quorum *plus* the match's own two seats.
 
     A roster seat is a witness of its epoch, but neither seat of a match may
     witness that match (audit H-03), so the two witnesses a pairing consumes are
     not available to it: the gate compares the reported count with
     ``clock_witness_quorum + MATCH_SEATS`` (PROTOCOL.md 8.4, 10.4).
+
+    An *unknown* count is refused too, and logged once (audit S-02): a relay that
+    cannot read the node's ``witnesses`` field used to pair exactly the matches
+    whose flags could never be settled. Only ``require_witnesses = False`` -- the
+    ``--allow-unwitnessed-rounds`` escape hatch -- opens the gate without a count.
     """
     document: dict[str, object] = {
         "network": signed_match.params.network_id,
@@ -356,7 +374,18 @@ def test_the_relay_refuses_to_pair_without_clock_witnesses(signed_match, tmp_pat
 
     unknown = Matchmaker.from_document(document, params=signed_match.params)
     assert unknown.witness_coverage is None, "a relay that does not follow a node cannot know"
-    assert unknown.open_round(0), "an unknown count is not zero coverage"
+    assert unknown.witness_coverage_ok is False, "unknown coverage is not coverage (S-02)"
+    with caplog.at_level(logging.WARNING, logger="sccp.miner.matchmaker"):
+        with pytest.raises(RelayError, match="no reported clock-witness count"):
+            unknown.open_round(0)
+        # Said once per epoch, not once per attempt: the second refusal is silent.
+        with pytest.raises(RelayError, match="no reported clock-witness count"):
+            unknown.open_round(0)
+    assert unknown.matches() == []
+    assert len([r for r in caplog.records if "clock-witness count" in r.getMessage()]) == 1
+    # The escape hatch is the only way past a gate with no count to compare.
+    assert unknown.set_witness_coverage(needed) is True
+    assert unknown.open_round(0)
 
     short = Matchmaker.from_document(document, params=signed_match.params)
     assert short.set_witness_coverage(needed - 1) is False
@@ -369,6 +398,7 @@ def test_the_relay_refuses_to_pair_without_clock_witnesses(signed_match, tmp_pat
 
     covered = Matchmaker.from_document(document, params=signed_match.params)
     assert covered.set_witness_coverage(needed) is True
+    assert covered.witness_coverage_ok is True
     assert covered.open_round(0)
 
     devnet = Matchmaker.from_document(
@@ -403,6 +433,9 @@ def test_relay_restarts_over_its_own_store(signed_match, tmp_path: Path) -> None
         },
         "timeout_seconds": 60,
         "round_seconds": 60,
+        # A scheduled round pairs from the document before the first node poll, so
+        # it needs the epoch's witness count (audit S-02).
+        "witness_coverage": signed_match.params.clock_witness_quorum + MATCH_SEATS,
     }
     store = tmp_path / "relay.json"
     first = Matchmaker.from_document(document, params=signed_match.params, store=store)

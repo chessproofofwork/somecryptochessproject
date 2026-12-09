@@ -1055,10 +1055,15 @@ def _check_body(work: State, params: NetworkParams, block: Block) -> None:
         _fail(BlockFailure.SCHEMA, f"the block body is not canonical JSON: {exc}")
     if size > params.max_block_bytes:
         _fail(BlockFailure.SIZE, f"block is {size} bytes, cap is {params.max_block_bytes}")
-    if header.merkle_root != merkle_root_of(block):
-        _fail(BlockFailure.MERKLE, "merkle_root does not match the block body")
 
-    ids = [txid(block.coinbase), *(txid(tx) for tx in block.transactions)]
+    # One encoding pass for both answers below. ``merkle_root_of`` and the
+    # duplicate scan want the same txids, and a txid is a canonical encode plus a
+    # hash, so asking twice encodes every transaction twice on the ingest path
+    # (audit P-02). ``body_root`` is the same construction ``merkle_root_of`` uses.
+    ids = [txid(tx) for tx in ((block.coinbase,) if block.coinbase is not None else ())]
+    ids.extend(txid(tx) for tx in block.transactions)
+    if header.merkle_root != body_root([*ids, *(proof.proof_id for proof in block.proofs)]):
+        _fail(BlockFailure.MERKLE, "merkle_root does not match the block body")
     if len(set(ids)) != len(ids):
         _fail(BlockFailure.DUPLICATE, "the block repeats a transaction id")
     for tx in block.transactions:
@@ -1179,6 +1184,151 @@ def apply_block_body(
     return fees
 
 
+@dataclass(frozen=True, slots=True)
+class BlockRewards:
+    """What a block's rewards pay, computed once (audit C-01).
+
+    The same struct is the validator's expectation and the producer's
+    instruction: :func:`settle_block_rewards` builds it, :func:`apply_block_rewards`
+    credits it, ``connect_block`` compares :attr:`coinbase_value` against the
+    coinbase the block carries, and the builder passes that value *and*
+    :attr:`variant_rewards` to :func:`~sccp.chain.tx.make_coinbase`. There is one
+    arithmetic, so there is one answer.
+    """
+
+    subsidy: int
+    """The native subsidy this block mints, before the witness slice."""
+    witness_payouts: dict[str, int]
+    """The time-forfeit slice, split across the witnesses that earned it."""
+    witness_slice: int
+    """``sum(witness_payouts.values())``: subtracted from the coinbase."""
+    reserve_share: int
+    """The fee slice credited to the onboarding reserve."""
+    burn_share: int
+    """The fee slice credited to nobody and recorded in ``burned``."""
+    fees: int
+    """The fees the block's transactions paid."""
+    coinbase_value: int
+    """What the coinbase transaction must pay (see :func:`settle_block_rewards`)."""
+    variant_rewards: dict[str, int]
+    """Token rewards keyed by asset id, credited to the miner's immature queue."""
+
+
+def open_block_view(
+    work: State, params: NetworkParams, header: BlockHeader, *, tip_hash: str | None = None
+) -> None:
+    """Advance ``work`` from the parent's view to the child block's, in place.
+
+    ``connect_block`` and :class:`~sccp.miner.block_builder.BlockBuilder` both
+    apply a body to a scratch copy of the parent, and the fields they prime are
+    consensus: a producer that primes a different set than the validator is a
+    producer whose own node refuses its blocks. This is the one place that
+    advances them (audits C-02, C-03).
+
+    Call it *after* everything parent-scoped -- ``_check_header_shape``,
+    ``_check_timestamp``, ``_check_difficulty``, the epoch helpers (which take an
+    explicit ``height`` precisely because ``work.height`` is still the parent's)
+    and ``_check_body`` -- and *before* :func:`apply_block_body`, which is the
+    first code that must see the child's view. ``State.matchable()`` and the
+    epoch helpers read ``state.height``, so advancing it early changes what the
+    body is checked against.
+
+    ``tip_hash`` is passed only when the caller has the finished header hash: a
+    validator does, a builder's provisional header has no merkle root yet. It
+    commits no leaf (``State.state_root`` covers accounts, pools, hash locks,
+    swap commits, tokens and the finality record), so which of the two passes it
+    cannot change a root.
+    """
+    window = recent_timestamp_window(params)
+    work.height = header.height
+    if tip_hash is not None:
+        work.tip_hash = tip_hash
+    work.timestamps = [*work.timestamps, header.timestamp][-window:]
+    work.proof_counts = [*work.proof_counts, header.proofs_settled][-window:]
+
+
+def settle_block_rewards(
+    work: State,
+    params: NetworkParams,
+    header: BlockHeader,
+    proofs: Sequence[WinProof],
+    *,
+    fees: int,
+    minted: int,
+) -> BlockRewards:
+    """Compute every reward a block pays, without crediting any of it (audit C-01).
+
+    ``work`` is the state *after* :func:`apply_block_body`, because a token
+    registered by the block's own transactions is already part of the registry
+    its variant rewards are minted against. ``minted`` is the supply before this
+    block -- the parent's figure, as the subsidy schedule requires; the body path
+    does not mint, but taking it as a parameter keeps that a decision rather than
+    an assumption.
+
+    The caller decides what to do with the result: the validator compares
+    :attr:`BlockRewards.coinbase_value` against the coinbase the block carries and
+    then calls :func:`apply_block_rewards`; the builder writes the same value into
+    the coinbase it builds and credits the same struct.
+    """
+    height = header.height
+    subsidy = minted_subsidy(params, height, proofs=proofs, minted=minted)
+    payouts = witness_forfeit_payouts(work, params, proofs, subsidy)
+    witness_slice = sum(payouts.values())
+    # A slice of the fees funds the onboarding reserve instead of the miner, so a
+    # zero-balance newcomer's first transactions can be paid from recycled fees
+    # rather than a premine. Minting is unchanged: the slice only moves fees the
+    # block already collected (docs/design/BOOTSTRAP.md).
+    reserve_share = (
+        fees * params.onboarding_rebate_bps // 10_000
+        if params.onboarding_rebate_active(height)
+        else 0
+    )
+    # A further slice of the fees may be burned: credited to no account, so it
+    # leaves circulating supply and is recorded in ``burned`` for display. Like
+    # the reserve slice it only moves fees the block already collected -- minting
+    # is unchanged (docs/design/BOOTSTRAP.md).
+    burn_share = fees * params.fee_burn_bps // 10_000 if params.fee_burn_active(height) else 0
+    return BlockRewards(
+        subsidy=subsidy,
+        witness_payouts=payouts,
+        witness_slice=witness_slice,
+        reserve_share=reserve_share,
+        burn_share=burn_share,
+        fees=fees,
+        coinbase_value=subsidy - witness_slice + fees - reserve_share - burn_share,
+        variant_rewards=minted_variant_rewards(
+            params,
+            height,
+            proofs=proofs,
+            minted_assets=work.minted_assets,
+            variants=work.variant_params(),
+        ),
+    )
+
+
+def apply_block_rewards(
+    work: State, params: NetworkParams, header: BlockHeader, rewards: BlockRewards
+) -> None:
+    """Credit :func:`settle_block_rewards`' struct to ``work``, in this order.
+
+    The miner's coinbase matures over ``coinbase_maturity``; the witness slice is
+    paid as spendable service income *and* counted as minted, so total issuance is
+    the subsidy plus the fees either way; the reserve slice is a balance the
+    reserve may spend; the burn slice is a counter and no balance; the token
+    rewards mature like the native coinbase.
+    """
+    work.credit_coinbase(header.miner, rewards.coinbase_value, header.height)
+    for address, amount in rewards.witness_payouts.items():
+        work.ensure(address).balance += amount
+        work.minted += amount
+    if rewards.reserve_share:
+        work.ensure(onboarding_reserve_address(params)).balance += rewards.reserve_share
+    if rewards.burn_share:
+        work.burned += rewards.burn_share
+    for asset, amount in rewards.variant_rewards.items():
+        work.credit_asset_coinbase(header.miner, asset, amount, header.height)
+
+
 def connect_block(
     block: Block,
     *,
@@ -1248,65 +1398,30 @@ def connect_block(
 
     _check_body(work, params, block)
 
-    work.height = header.height
-    work.tip_hash = hash_hex
-    work.timestamps = [*work.timestamps, header.timestamp][-recent_timestamp_window(params) :]
-    work.proof_counts = [*work.proof_counts, header.proofs_settled][
-        -recent_timestamp_window(params) :
-    ]
+    # Everything above this line is parent-scoped: the difficulty, timestamp and
+    # epoch checks must see the parent's window, `_check_body` judges a body whose
+    # effects are not applied, and the epoch helpers take an explicit `height`
+    # because `work.height` is still the parent's. `open_block_view` is the one
+    # place these four fields become the child's, and it must stay immediately
+    # before `apply_block_body` -- the first code that has to see them as the
+    # child's (audit C-03).
+    open_block_view(work, params, header, tip_hash=hash_hex)
     fees = apply_block_body(work, params, header, block.transactions, block.proofs, book=book)
     _check_variant_rewards(work, params, block)
 
-    subsidy = minted_subsidy(params, header.height, proofs=block.proofs, minted=parent_state.minted)
-    payouts = witness_forfeit_payouts(work, params, block.proofs, subsidy)
-    witness_slice = sum(payouts.values())
-    # A slice of the fees funds the onboarding reserve instead of the miner, so a
-    # zero-balance newcomer's first transactions can be paid from recycled fees
-    # rather than a premine. Minting is unchanged: the slice only moves fees the
-    # block already collected (docs/design/BOOTSTRAP.md).
-    reserve_share = (
-        fees * params.onboarding_rebate_bps // 10_000
-        if params.onboarding_rebate_active(header.height)
-        else 0
+    rewards = settle_block_rewards(
+        work, params, header, block.proofs, fees=fees, minted=parent_state.minted
     )
-    # A further slice of the fees may be burned: credited to no account, so it
-    # leaves circulating supply and is recorded in ``burned`` for display. Like
-    # the reserve slice it only moves fees the block already collected -- minting
-    # is unchanged (docs/design/BOOTSTRAP.md).
-    burn_share = (
-        fees * params.fee_burn_bps // 10_000 if params.fee_burn_active(header.height) else 0
-    )
-    expected_value = subsidy - witness_slice + fees - reserve_share - burn_share
     coinbase = block.coinbase
     assert coinbase is not None  # _check_body rejected the alternative
-    if coinbase.payload.get("amount") != expected_value:
+    if coinbase.payload.get("amount") != rewards.coinbase_value:
         _fail(
             BlockFailure.COINBASE,
-            f"coinbase pays {coinbase.payload.get('amount')}, expected {expected_value} "
-            f"(subsidy {subsidy} - witness slice {witness_slice} + fees {fees})",
+            f"coinbase pays {coinbase.payload.get('amount')}, expected "
+            f"{rewards.coinbase_value} (subsidy {rewards.subsidy} - witness slice "
+            f"{rewards.witness_slice} + fees {rewards.fees})",
         )
-    work.credit_coinbase(header.miner, expected_value, header.height)
-    # Pay the time-forfeit witnesses their subsidy slice. The miner's coinbase was
-    # reduced by exactly ``witness_slice`` above, so total issuance is unchanged;
-    # the witnesses receive a spendable service fee, not a maturing block reward.
-    for address, amount in payouts.items():
-        work.ensure(address).balance += amount
-        work.minted += amount
-
-    if reserve_share:
-        work.ensure(onboarding_reserve_address(params)).balance += reserve_share
-    if burn_share:
-        work.burned += burn_share
-
-    rewards = minted_variant_rewards(
-        params,
-        header.height,
-        proofs=block.proofs,
-        minted_assets=work.minted_assets,
-        variants=work.variant_params(),
-    )
-    for asset, amount in rewards.items():
-        work.credit_asset_coinbase(header.miner, asset, amount, header.height)
+    apply_block_rewards(work, params, header, rewards)
 
     if header.finality is not None:
         if checkpoint is None:
@@ -1349,8 +1464,10 @@ __all__ = [
     "HEADER_VERSION",
     "MAX_FUTURE_SECONDS",
     "BlockFailure",
+    "BlockRewards",
     "ConnectedBlock",
     "apply_block_body",
+    "apply_block_rewards",
     "block_hash",
     "block_size",
     "block_subsidy",
@@ -1366,8 +1483,10 @@ __all__ = [
     "header_payload",
     "merkle_root_of",
     "minted_subsidy",
+    "open_block_view",
     "proofless_allowed",
     "required_proofs",
+    "settle_block_rewards",
     "verify_body_merkle_path",
     "witness_forfeit_payouts",
 ]

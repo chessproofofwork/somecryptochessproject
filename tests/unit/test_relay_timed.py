@@ -24,7 +24,7 @@ from sccp.crypto.address import encode_address
 from sccp.crypto.pq import generate_hybrid_keypair, hybrid_sign_domain
 from sccp.errors import RelayError
 from sccp.miner.engine_miner import EngineMiner, MinerConfig, RelayClient
-from sccp.miner.matchmaker import Matchmaker, SessionStatus, create_app
+from sccp.miner.matchmaker import MATCH_SEATS, Matchmaker, SessionStatus, create_app
 from sccp.protocol.clocks import (
     FIXED_TIME_CONTROL,
     sign_move,
@@ -81,7 +81,7 @@ def _relay(
     timeout: int = 300,
 ) -> Matchmaker:
     clock = time or FakeTime()
-    return Matchmaker(
+    relay = Matchmaker(
         signed_match.params,
         beacon=signed_match.beacon,
         roster=signed_match.roster,
@@ -94,6 +94,10 @@ def _relay(
         timeout_seconds=timeout,
         witness_keypair=witness,
     )
+    # A relay that follows a node is told the epoch's clock-witness count on its
+    # first poll; without one the pairing gate is closed by design (audit S-02).
+    relay.set_witness_coverage(signed_match.params.clock_witness_quorum + MATCH_SEATS)
+    return relay
 
 
 def _account(signed_match: Any, address: str) -> Any:
@@ -483,6 +487,9 @@ def test_a_relay_config_document_carries_the_witness_and_schedule(
         },
         "timeout_seconds": 60,
         "round_seconds": 900,
+        # The schedule opens round 0 at startup, before any node poll, so the
+        # epoch's witness count has to come from the document (audit S-02).
+        "witness_coverage": DEVNET.clock_witness_quorum + MATCH_SEATS,
     }
     state = Matchmaker.from_document(
         document,
@@ -493,6 +500,7 @@ def test_a_relay_config_document_carries_the_witness_and_schedule(
     )
     assert state.witness == encode_address(witness.public_key_bytes, DEVNET)
     assert state.round_seconds == 900.0
+    assert state.witness_coverage == DEVNET.clock_witness_quorum + MATCH_SEATS
     # A schedule with no explicit open_round opens round 0 at startup.
     assert state.current_round == 0
     assert [view.status for view in state.matches()] == ["pending"]

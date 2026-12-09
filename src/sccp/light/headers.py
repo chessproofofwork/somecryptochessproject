@@ -30,6 +30,15 @@ branch, because the work a block earns depends on the proofs its body carries
 It therefore follows the single branch it is served, verifies that the branch
 is internally consistent from the pinned genesis, and refuses anything that
 does not extend the tip. Fork choice is the job of the node it reads from.
+
+The operational rule that follows: **point a light client at a node you trust.**
+On mainnet a hostile server can serve an abandoned branch or misdeclare its
+difficulty, and the client survives both as liveness problems -- it re-syncs.
+On a network whose ``seal_bits`` is ``0`` (testnet and devnet in :mod:`sccp.config`)
+it is stronger than that, because there is no seal to check at all: a hostile
+server can fabricate a whole chain from genesis with any bodies it likes, and a
+headers-only client cannot tell it from the real one. A reader on such a network
+is that node's reader and nothing more (PROTOCOL.md 14.7, audit C-05).
 """
 
 from __future__ import annotations

@@ -20,7 +20,7 @@ from sccp.crypto.address import encode_address
 from sccp.crypto.pq import generate_hybrid_keypair, hybrid_sign_domain
 from sccp.miner import engine_miner as engine_miner_module
 from sccp.miner.engine_miner import EngineMiner, MinerConfig
-from sccp.miner.matchmaker import Matchmaker, create_app
+from sccp.miner.matchmaker import MATCH_SEATS, Matchmaker, create_app
 from sccp.protocol.clocks import FIXED_TIME_CONTROL, sign_move, verify_clock_evidence
 from sccp.protocol.models import ClockEvidence, MoveMessage
 from sccp.protocol.transcript import certificate_payload
@@ -57,7 +57,7 @@ def _engines(signed_match: Any) -> dict[str, str]:
 
 
 def _relay(signed_match: Any, *, time: FakeTime, witness: Any = None) -> Matchmaker:
-    return Matchmaker(
+    relay = Matchmaker(
         signed_match.params,
         beacon=signed_match.beacon,
         roster=signed_match.roster,
@@ -69,6 +69,10 @@ def _relay(signed_match: Any, *, time: FakeTime, witness: Any = None) -> Matchma
         timeout_seconds=300,
         witness_keypair=witness,
     )
+    # A relay that follows a node is told the epoch's clock-witness count on its
+    # first poll; without one the pairing gate is closed by design (audit S-02).
+    relay.set_witness_coverage(signed_match.params.clock_witness_quorum + MATCH_SEATS)
+    return relay
 
 
 def _account(signed_match: Any, address: str) -> Any:

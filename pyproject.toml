@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "sccp"
-version = "0.73.0"
+version = "0.74.0"
 description = "Some Crypto Chess Project: a cryptocurrency whose proof of work is winning chess games"
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -100,7 +100,7 @@ minversion = "9.0"
 testpaths = ["tests"]
 asyncio_mode = "strict"
 asyncio_default_fixture_loop_scope = "function"
-addopts = "-ra -q -m 'not engine and not adversarial and not slow and not network and not container'"
+addopts = "-ra -q -m 'not engine and not adversarial and not container'"
 # CI invokes the `pytest` console script rather than `python -m pytest`, which
 # does not add the repository root to sys.path. The tests import root-level
 # helper packages such as `deploy`, and `tests/` itself for shared helpers that
@@ -109,10 +109,12 @@ pythonpath = [".", "tests"]
 markers = [
   "engine: needs a real UCI engine binary (deselected by default)",
   "adversarial: cheat/self-play/tamper suites (deselected by default)",
-  "slow: long-running (deselected by default)",
-  "network: needs real sockets or the internet (deselected by default)",
   "container: builds the Docker image and runs containers (deselected by default)",
 ]
+# A test that returns a value instead of asserting is green by not existing -- the
+# "test" `test_light.py::test_params` was exactly that until audit T-03 renamed the
+# helper. Making the warning an error is what keeps the next one from landing.
+filterwarnings = ["error::pytest.PytestReturnNotNoneWarning"]
 
 [tool.coverage.run]
 branch = true
@@ -152,3 +154,4 @@ files = ["src/sccp"]
 strict = true
 warn_unreachable = true
 pretty = true
+

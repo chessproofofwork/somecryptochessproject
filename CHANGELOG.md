@@ -7,6 +7,110 @@ not itemised here.
 
 ## [Unreleased]
 
+## [0.74.0] - 2026-12-08
+
+The fixes for the 2026-12-08 whole-tree code review
+(`docs/audits/CODE_REVIEW_12_8_26.md`, commit `cee6744`). Nothing here changes a
+block's *validity* except one parameter default, so this is a normal upgrade
+rather than a coordinated one -- with one caveat worth reading: the relay now
+refuses to pair an epoch whose clock-witness count it does not know, which is a
+behaviour change for a relay started without a node to poll.
+
+### Security
+
+- **A proof flood no longer holds the node's write lock (S-01).** `POST /v1/proofs`
+  used to run the whole chess replay inside `NodeService.write_lock`, which is the
+  lock `ingest_block` needs, so an expensive admission delayed a peer's block: the
+  audit measured 1.45 s of blocked ingest for a 1.5 s replay. `announce_proof` now
+  takes the lock only to snapshot the pool's projection, replays against that
+  snapshot *outside* the lock, and retakes it for the cheap uniqueness re-check and
+  the insert (`Mempool.check_proof` / `admit_proof` / `proof_view`). A duplicate or
+  an over-full pool is still refused before any CPU is spent, and two concurrent
+  admissions of one game cannot both land. Regression tests:
+  `tests/unit/test_node_concurrency.py`; probe: `docs/audits/probes/lock_hold_poc.py`,
+  which now prints `ingest_block did NOT wait`.
+- **Unknown clock-witness coverage now fails closed (S-02).** `Matchmaker` treated
+  "the node did not report `witnesses`" as permission to pair, which is exactly the
+  case where a stalled game's flag cannot be settled. It now refuses, logs once per
+  epoch, and exposes `witness_coverage`/`witness_coverage_ok` in the relay's
+  `/v1/status`. `require_witnesses: false` (`--allow-unwitnessed-rounds`) remains the
+  escape hatch, and a document may carry a startup `witness_coverage` for a relay
+  that pairs before its first poll; `relay_config_from_chain` fills it in from the
+  node it already asked.
+
+### Fixed
+
+- **A block's rewards are computed once, by one function (C-01, C-02, C-03).**
+  `settle_block_rewards` now owns the coinbase value, the witness slice, the
+  reserve and burn shares and the token rewards, and `apply_block_rewards` makes
+  the credits in one order; `open_block_view` advances `height`, `tip_hash`,
+  `timestamps` and `proof_counts` for both the validator and the builder. The
+  producer and the validator had two copies of the arithmetic that were already
+  ordered differently, and the builder primed two of the four fields.
+- **`finality_min_weight` defaults to `0` (C-04).** The audit H-05 hole is no longer
+  closed by two literal overrides: a `NetworkParams` for `mainnet` or `testnet` with
+  a positive floor is refused at load. Devnet keeps its explicit `1`, so its pinned
+  fixtures are unchanged.
+- **Block validation encodes each transaction once, not three times (P-02).**
+  `_check_body` derives the merkle root and the duplicate-id scan from one `txid`
+  pass.
+
+### Changed
+
+- **The consensus core has its own coverage gate (T-01).** CI gained
+  `--cov=sccp.chain --cov=sccp.protocol --cov-fail-under=86`, the narrower floor the
+  review asked for on top of the 85% aggregate. The review's target was 92% and the
+  subset measures 86.9% today, so the gate lands at today's floor and only moves up;
+  a gate that is red on arrival protects nothing.
+- **The size ratchet covers eight modules instead of three (P-01).** `chain/tx.py`,
+  `miner/engine_miner.py`, `miner/matchmaker.py`, `chain/block.py` and
+  `wallet/service.py` are budgeted at their current size, and `Mempool`,
+  `Matchmaker` and `WalletService` gained method-count budgets.
+- **The complexity scores in `# noqa: C901  complexity N` are enforced (Y-02).**
+  `tests/architecture/test_complexity_ratchet.py` recounts every score with `ruff`
+  and fails when the comment understates the real number. Two comments did:
+  `verify_win_proof` is 58 (not 57) and `context_from_document` is 32 (not 26).
+- **The Docker smoke test runs weekly (Y-01).** `tests/e2e/test_container_smoke.py`
+  builds the shipped image and boots a devnet node in it, and no workflow ran it.
+  A scheduled `container` job does now; the `slow` and `network` markers, which
+  matched no test, are gone.
+- **A light client's trust model is written down (C-05).** `docs/design/PROTOCOL.md`
+  §14.7 and the `HeaderChain` docstring now say what a headers-only client relies on
+  and that on a `seal_bits = 0` network it is its server's reader. The faucet's
+  module docstring says the same about its public key (S-03).
+- **Hygiene.** The `test_params` test helper is now `default_params` (it was
+  collected as a test that asserted nothing), `PytestReturnNotNoneWarning` is an
+  error, and `docs/audits/README.md` is an index of every audit with ISO dates, the
+  finding IDs it opened and where each was last re-checked (T-03, Y-03).
+
+### Added
+
+- **Four property suites for the functions that are pure (T-04).**
+  `tests/property/test_state_tree_properties.py` (order independence, presence and
+  absence proofs, delete), `test_fork_choice_properties.py` (fork choice is a strict
+  total order over work then hash), `test_difficulty_properties.py` (a slow window
+  never makes the next block harder, a fast one never makes it easier, a short
+  window is refused) and a header round-trip in `test_serialization_properties.py`.
+
+### Not in this release
+
+`protocol/verification.verify_win_proof`'s nine-way split (P-03) is untouched: it
+is a 58-branch refactor of the function that decides whether a game pays a block
+reward, the review's own ordering puts it after the coverage gate, and doing it in
+the same commit as the gate would leave nobody able to tell which of the two broke.
+
+**`mypy` over `tests/` is also untouched (T-02).** The review estimated "a few dozen
+errors on the first run"; it is **436 in 71 files**, and two thirds of them are not
+in the tests: `strict = true` over the suite also pulls `deploy/` in through test
+imports, and `tests/` has no `__init__.py`, so a `[[tool.mypy.overrides]]` keyed on
+`tests.*` does not match the module names mypy infers (161 of the 436 are bare
+`no-untyped-def` in files the override was supposed to relax). That is a scoping
+job before it is a typing job -- add the package marker or key the overrides on the
+inferred names first, then take the suites the review names
+(`test_block_*`, `test_chain_*`, `test_state_*`, `test_light*`, `test_poc_*`) and
+work outwards. Nine of those suites alone carry 129 errors today, so this is a
+release of its own rather than a footnote to this one.
+
 ## [0.73.0] - 2026-12-08
 
 A premine-free chain can now start itself. This is a consensus change: it alters

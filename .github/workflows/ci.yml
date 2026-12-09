@@ -53,6 +53,16 @@ jobs:
       - name: Coverage gate (crypto and serialization >= 95%)
         run: pytest -q --cov=sccp.crypto --cov=sccp.serialization --cov-fail-under=95
 
+      # The aggregate bar above is a floor for breadth; the consensus core sits
+      # inside it, so a module that decides whether a block is valid can lose
+      # coverage while the total stays green (audit T-01). This gate is the
+      # narrower one the 2026-12-08 review asked for. The number is the subset's
+      # measured value when the gate landed (86.9%), not the 92% target that
+      # finding names: the gate is a ratchet, so it holds today's floor while the
+      # remaining decisions are closed, and only ever moves up.
+      - name: Coverage gate (consensus core >= 86%)
+        run: pytest -q --cov=sccp.chain --cov=sccp.protocol --cov-fail-under=86
+
   # src/web is a separate toolchain (TypeScript + Vite), so it gets its own job
   # rather than a step in `check`: a red explorer build must not hide behind a
   # Python matrix, and the two run in parallel. The commit is the same input the
@@ -148,3 +158,35 @@ jobs:
         env:
           SCCP_STOCKFISH: ./bin/stockfish-linux-x86-64-universal
         run: pytest -m engine tests/integration -q
+
+  # The Dockerfile and docker-compose.yml are shipped artefacts with no other
+  # coverage: `tests/e2e/test_container_smoke.py` builds the image from the tree,
+  # boots a devnet node in it and mines past `coinbase_maturity`. It is gated twice
+  # (the `container` marker and `SCCP_RUN_CONTAINER_E2E=1`), so it cannot slow a
+  # normal run, and until this job existed nothing ran it at all -- a Dockerfile
+  # change shipped untested (audit Y-01). Weekly is the right cadence: it needs no
+  # engine binary and no secrets, only Docker, which GitHub's runner image has.
+  container:
+    name: docker smoke
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: |
+            pyproject.toml
+            requirements.lock
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e ".[dev]"
+
+      - name: Build the image and boot a devnet node in it
+        env:
+          SCCP_RUN_CONTAINER_E2E: "1"
+        run: pytest -m container tests/e2e -q

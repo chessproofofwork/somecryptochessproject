@@ -1810,13 +1810,32 @@ class NodeService:
         )
 
     def announce_proof(self, proof: WinProof) -> ProofAccepted:
-        """Admit a win proof after the same checks a block would apply."""
+        """Admit a win proof after the same checks a block would apply.
+
+        The chess replay is the expensive half of admission -- hundreds of
+        milliseconds for a large PGN, and it is the caller's CPU, not ours --
+        so it runs *outside* :attr:`write_lock` (audit S-01): the lock is taken
+        only long enough to snapshot the pool's projection, released for the
+        replay, then taken again for the cheap uniqueness re-check and the
+        insert. Ingesting a peer's block while a proof is being replayed
+        therefore waits for a dict lookup, not for a whole game. The window that
+        opens -- a proof valid against height *h* inserted after a block landed
+        -- is one admission already tolerates, because a proof is judged against
+        the pool's projection rather than the tip; what the second lock keeps
+        true is that one game never enters the pool twice.
+        """
         if proof.network != self.params.network_id:
             raise ProtocolError(
                 f"proof is for {proof.network!r}, this node is {self.params.network_id!r}"
             )
         with self.write_lock:
-            proof_id = self.mempool.add_proof(proof)
+            view = self.mempool.proof_view()
+        # Expensive, and deliberately unlocked. ``check_proof`` includes the cheap
+        # checks, so a duplicate or an over-full pool is refused before the replay
+        # rather than after it.
+        self.mempool.check_proof(proof, view)
+        with self.write_lock:
+            proof_id = self.mempool.admit_proof(proof)
         return ProofAccepted(network=self.params.network_id, proof_id=proof_id)
 
     def add_transcript(self, transcript: Transcript) -> None:

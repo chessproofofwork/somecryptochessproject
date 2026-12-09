@@ -125,6 +125,17 @@ choose the same name and ticker; it is a salt, not a ticker. The printable
 ticker is the token's ``symbol`` and may be reused by another registration.
 """
 
+PUBLIC_NETWORK_IDS: Final[frozenset[str]] = frozenset({"mainnet", "testnet"})
+"""Networks that are expected to carry real value, and so refuse a finality floor.
+
+``finality_min_weight = 1`` hands a vote to every free identity, which is the
+seat-count quorum the bond-free design exists to remove (audit H-05). Testnet is
+on this list for the same reason mainnet is: it is the network a wallet or an
+exchange integrates against, so its finality rule must be the one mainnet runs.
+Devnet is deliberately excluded -- it is a fixture chain whose pinned documents
+predate the fix (audit C-04).
+"""
+
 
 def token_variant_name(ticket: str) -> str:
     """The internal variant name for a registration serial.
@@ -586,21 +597,22 @@ class NetworkParams(BaseModel):
     """
     dex_fee_bps: int = Field(default=30, ge=0, le=1_000)
     """Constant-product swap fee, in basis points, paid to liquidity providers."""
-    finality_min_weight: int = Field(default=1, ge=0)
+    finality_min_weight: int = Field(default=0, ge=0)
     """Smallest finality weight any eligible seat carries; ``0`` means wins only.
 
     Weight is ``max(finality_min_weight, wins)`` (docs/design/NO_BOND.md §4). A
     floor of ``1`` gives every free identity one vote, which is exactly the
     zero-bond seat-count quorum the bond-free design set out to remove: 60
     zero-win seats outvote 3 honest miners with 10 wins each (audit H-05). The
-    public networks therefore run ``0``, so weight is settled wins and nothing
-    else and a checkpoint attests only as far as its seats have actually won. A
-    roster whose seats have no wins at all cannot finalise anything --
-    ``threshold_reached`` returns ``False`` for a zero total -- which is the safe
-    direction: finality is an optimisation on top of settlement, never a
-    prerequisite for it. The field stays ``ge=0`` rather than ``gt=0`` so the
-    floor can also be set for a tiny bootstrap roster instead of being applied
-    unconditionally. Devnet keeps ``1`` so its pinned fixtures are unchanged.
+    default is therefore ``0`` -- the public networks' value -- and
+    ``NetworkParams`` refuses a public network that raises it, so the hole cannot
+    come back through a ``model_copy`` or a hand-built params object (audit
+    C-04). With ``0``, weight is settled wins and nothing else and a checkpoint
+    attests only as far as its seats have actually won. A roster whose seats have
+    no wins at all cannot finalise anything -- ``threshold_reached`` returns
+    ``False`` for a zero total -- which is the safe direction: finality is an
+    optimisation on top of settlement, never a prerequisite for it. Devnet keeps
+    an explicit ``1`` so its pinned fixtures are unchanged.
     """
 
     # Clocks and timeout settlement
@@ -750,6 +762,15 @@ class NetworkParams(BaseModel):
     def _check_invariants(self) -> Self:
         if self.retarget_interval % self.epoch_length != 0:
             raise ConfigError("retarget_interval must be a multiple of epoch_length")
+        if self.finality_min_weight > 0 and self.network_id in PUBLIC_NETWORK_IDS:
+            # The default is 0 and the shipped public networks already pass 0; this
+            # is the guard that keeps a hand-built params object, a model_copy or a
+            # fourth network from reopening the H-05 hole (audit C-04).
+            raise ConfigError(
+                f"finality_min_weight must be 0 on {self.network_id!r}: a floor of 1 gives "
+                "every free identity a finality vote, so 60 zero-win seats outvote 3 miners "
+                "with 10 wins each (audit H-05)"
+            )
         if not self.k_min <= self.wins_required <= self.k_max:
             raise ConfigError("wins_required must satisfy k_min <= k <= k_max")
         if self.min_plies > self.max_plies:

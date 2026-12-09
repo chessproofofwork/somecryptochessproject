@@ -13,6 +13,20 @@ faucet and is called out in ``docs/operations/RUNBOOK.md``. The CLI's offline
 ``sccp faucet send`` remains available to an operator who already holds the
 public faucet key; the HTTP endpoint is the abuse-limited path for everyone
 else.
+
+Two consequences of that key being *public* are worth writing down, because they
+are properties of the design rather than things to fix (audit S-03):
+
+- the limits restrain honest clients only. Anyone who reads this repository can
+  derive the same keypair from the published seed and spend the faucet's genesis
+  balance directly, so a restarted node hands out grants it already gave and a
+  scripted spender can drain the balance without touching this module. That is
+  the point of a testnet faucet -- it is a tap, not a treasury -- and
+  :meth:`Faucet.__post_init__` is what keeps it off every other network.
+- any future plan that gives testnet coins *value* (a tournament prize pool, a
+  snapshot, a redeemable) is broken by construction, because the funds backing
+  it are anyone's. A valuable allocation needs a key this repository does not
+  publish, which means a different mechanism from this one.
 """
 
 from __future__ import annotations

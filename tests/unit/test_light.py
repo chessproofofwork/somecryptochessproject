@@ -44,7 +44,7 @@ from sccp.node.service import NodeService
 from sccp.protocol.models import BlockHeader, FinalityAttestation, FinalitySet
 from sccp.transport import client_for
 from sccp.wallet.service import WalletService
-from support import test_params
+from support import default_params
 
 FAUCET = faucet_keypair("devnet")
 FAUCET_ADDRESS = encode_address(FAUCET.public_key_bytes, DEVNET)
@@ -172,7 +172,7 @@ def mined(devnet_chain: object, mine_block: Callable[..., object]) -> object:
 
 
 def test_header_chain_accepts_the_pinned_genesis(devnet_chain: object) -> None:
-    chain = HeaderChain(params=test_params())
+    chain = HeaderChain(params=default_params())
     header = chain.add(_header(devnet_chain, 0))
     assert header.block_hash == devnet_chain.genesis_hash
     assert (chain.height, len(chain)) == (0, 1)
@@ -193,19 +193,19 @@ def test_the_genesis_hash_is_the_only_thing_taken_on_faith() -> None:
 def test_a_header_from_another_network_is_refused(devnet_chain: object) -> None:
     foreign = _header(devnet_chain, 0).model_copy(update={"network": "testnet"})
     with pytest.raises(LightClientError) as caught:
-        HeaderChain(params=test_params()).add(foreign)
+        HeaderChain(params=default_params()).add(foreign)
     assert _reason(caught) is LightFailure.NETWORK
 
 
 def test_an_unknown_header_version_is_refused(devnet_chain: object) -> None:
     future = _header(devnet_chain, 0).model_copy(update={"version": HEADER_VERSION + 1})
     with pytest.raises(LightClientError) as caught:
-        HeaderChain(params=test_params()).add(future)
+        HeaderChain(params=default_params()).add(future)
     assert _reason(caught) is LightFailure.VERSION
 
 
 def test_a_header_that_skips_a_height_is_refused(mined: object) -> None:
-    chain = HeaderChain(params=test_params())
+    chain = HeaderChain(params=default_params())
     chain.add(_header(mined, 0))
     with pytest.raises(LightClientError) as caught:
         chain.add(_header(mined, 2))
@@ -215,7 +215,7 @@ def test_a_header_that_skips_a_height_is_refused(mined: object) -> None:
 
 def test_a_header_that_names_the_wrong_parent_is_refused(mined: object) -> None:
     """A reorg cannot be expressed: the parent must be the header just verified."""
-    chain = HeaderChain(params=test_params())
+    chain = HeaderChain(params=default_params())
     chain.add(_header(mined, 0))
     spliced = _header(mined, 1).model_copy(update={"prev_hash": "22" * 32})
     with pytest.raises(LightClientError) as caught:
@@ -224,7 +224,7 @@ def test_a_header_that_names_the_wrong_parent_is_refused(mined: object) -> None:
 
 
 def test_a_header_in_the_wrong_epoch_is_refused(mined: object) -> None:
-    chain = HeaderChain(params=test_params())
+    chain = HeaderChain(params=default_params())
     chain.add(_header(mined, 0))
     wrong = _header(mined, 1).model_copy(update={"epoch": epoch_of(1, DEVNET) + 1})
     with pytest.raises(LightClientError) as caught:
@@ -233,7 +233,7 @@ def test_a_header_in_the_wrong_epoch_is_refused(mined: object) -> None:
 
 
 def test_a_timestamp_the_median_time_past_forbids_is_refused(mined: object) -> None:
-    chain = HeaderChain(params=test_params())
+    chain = HeaderChain(params=default_params())
     genesis = chain.add(_header(mined, 0))
     stale = _header(mined, 1).model_copy(update={"timestamp": genesis.timestamp})
     with pytest.raises(LightClientError) as caught:
@@ -243,7 +243,7 @@ def test_a_timestamp_the_median_time_past_forbids_is_refused(mined: object) -> N
 
 def test_a_difficulty_the_schedule_did_not_authorise_is_refused(mined: object) -> None:
     """The retarget is replayed from this client's own headers, not taken on faith."""
-    chain = HeaderChain(params=test_params())
+    chain = HeaderChain(params=default_params())
     genesis = chain.add(_header(mined, 0))
     inflated = _header(mined, 1).model_copy(update={"wins_required": genesis.wins_required + 1})
     with pytest.raises(LightClientError) as caught:
@@ -253,7 +253,7 @@ def test_a_difficulty_the_schedule_did_not_authorise_is_refused(mined: object) -
 
 def test_finality_that_contradicts_the_clients_own_headers_is_refused(mined: object) -> None:
     """A set naming a block this client did not verify is a rewrite, not finality."""
-    chain = HeaderChain(params=test_params())
+    chain = HeaderChain(params=default_params())
     chain.add(_header(mined, 0))
     chain.add(_header(mined, 1))
     forged = FinalitySet(
@@ -508,7 +508,7 @@ def test_sync_gives_up_after_the_page_budget(mined: object) -> None:
 def test_a_page_must_ask_for_at_least_one_header() -> None:
     """A page size of zero is refused when the client is built, not per request."""
     with pytest.raises(LightClientError) as caught:
-        LightClient(params=test_params(), transport=_Unused(), page=0)
+        LightClient(params=default_params(), transport=_Unused(), page=0)
     assert _reason(caught) is LightFailure.TRANSPORT
 
 
@@ -603,7 +603,7 @@ def test_a_proof_above_the_verified_height_is_refused(mined: object) -> None:
     try:
         with _light(service) as (client, _wire):
             client.sync()
-            client.chain = HeaderChain(params=test_params())
+            client.chain = HeaderChain(params=default_params())
             client.chain.add(_header(mined, 0))
             with pytest.raises(LightClientError) as caught:
                 client.account(FAUCET_ADDRESS)
@@ -836,7 +836,7 @@ def test_a_body_that_is_not_json_is_reported_by_the_transport() -> None:
 
 def test_a_page_that_is_not_a_header_page_is_the_transports_failure() -> None:
     """A wrong shape is parsed where it arrives: ``_page`` only reports parsing."""
-    client = LightClient(params=test_params(), transport=_WrongShape(), page=1)
+    client = LightClient(params=default_params(), transport=_WrongShape(), page=1)
     with pytest.raises(LightClientError) as caught:
         client.sync()
     assert _reason(caught) is LightFailure.TRANSPORT

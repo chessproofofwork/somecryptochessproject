@@ -16,7 +16,7 @@ from sccp.config import DEVNET, NetworkParams
 GENESIS_DIR = Path(__file__).resolve().parent.parent / "genesis"
 
 
-def test_params() -> NetworkParams:
+def default_params() -> NetworkParams:
     """Devnet with a one-ply proof threshold, as its own rule set (audit D-14).
 
     ``model_copy`` would leave the embedded variant records at their production
@@ -61,7 +61,7 @@ def open_test_node(params: NetworkParams | None = None) -> Any:
     from sccp.chain.mempool import Mempool
     from sccp.node.service import NodeService
 
-    resolved = params or test_params()
+    resolved = params or default_params()
     block, state = load_test_genesis(GENESIS_DIR / "devnet.json", resolved)
     chain = Chain(params=resolved, genesis_block=block, genesis_state=state)
     return NodeService(

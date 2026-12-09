@@ -16,7 +16,7 @@ from sccp.miner.epoch_follower import (
     relay_config_from_chain,
     relay_config_from_epoch,
 )
-from sccp.miner.matchmaker import Matchmaker
+from sccp.miner.matchmaker import MATCH_SEATS, Matchmaker
 from sccp.protocol.beacon import compute_beacon
 
 EPOCH = 3
@@ -31,7 +31,7 @@ def _engines(signed_match) -> dict[str, str]:
 
 
 def _relay(signed_match) -> Matchmaker:
-    return Matchmaker(
+    relay = Matchmaker(
         signed_match.params,
         beacon=signed_match.beacon,
         roster=signed_match.roster,
@@ -39,6 +39,10 @@ def _relay(signed_match) -> Matchmaker:
         engines=_engines(signed_match),
         book=signed_match.book,
     )
+    # A relay that follows a node is told the epoch's clock-witness count on its
+    # first poll; without one the pairing gate is closed by design (audit S-02).
+    relay.set_witness_coverage(signed_match.params.clock_witness_quorum + MATCH_SEATS)
+    return relay
 
 
 class _StubNode:
@@ -179,6 +183,7 @@ def test_a_node_witness_count_must_be_a_usable_count(signed_match) -> None:
         node = _StubNode(height=0)
         node.status = lambda bad=bad: {"height": 0, "witnesses": bad}
         follower, state = _follower(signed_match, node)
+        state.witness_coverage = None  # nothing polled yet
         with pytest.raises(RelayError, match="usable 'witnesses'"):
             follower.step()
         assert state.witness_coverage is None

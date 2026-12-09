@@ -933,6 +933,12 @@ def _solo_table(
         timeout_seconds=SOLO_TIMEOUT_SECONDS,
         witness_keypair=witness,
     )
+    # The solo table is a local demo: two seats, one signing witness and no node to
+    # poll, so there is no coverage count to compare against. The gate is asked to
+    # stand down rather than guess -- the same explicit choice the deploy stacks
+    # make with `require_witnesses: false` -- because an unknown count otherwise
+    # closes it (audit S-02).
+    relay.require_witnesses = False
     relay.open_round(options.round)
     app = create_relay_app(relay)
     human_http = client_for(app, base_url=SOLO_URL)

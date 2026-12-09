@@ -36,7 +36,7 @@ from sccp.config import (
 from sccp.crypto.address import encode_address
 from sccp.crypto.pq import hybrid_keypair_from_seed
 from sccp.errors import StateError
-from sccp.miner.matchmaker import Matchmaker
+from sccp.miner.matchmaker import MATCH_SEATS, Matchmaker
 from sccp.protocol.beacon import commitment, compute_beacon
 from sccp.protocol.models import Beacon, BeaconReveal, OpeningRef, RosterMember
 from sccp.protocol.pairing import RosterEntry, match_id, pair
@@ -259,6 +259,9 @@ def test_relay_opens_a_chess960_session_with_a_beacon_position() -> None:
         engines=engines,
         variants={C960_VARIANT: C960},
     )
+    # A relay that follows a node is told the epoch's clock-witness count on its
+    # first poll; without one the pairing gate is closed by design (audit S-02).
+    matchmaker.set_witness_coverage(DEVNET.clock_witness_quorum + MATCH_SEATS)
     sessions = matchmaker.open_round(0)
     assert len(sessions) == 2
     chess960_sessions = [

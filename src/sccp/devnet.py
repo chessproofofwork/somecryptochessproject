@@ -421,6 +421,11 @@ def _relay_for_epoch(
         timeout_seconds=timeout_seconds,
         witness_keypair=witness_keypair,
     )
+    # This harness registers no witnesses and runs no witness service, which is the
+    # configuration `deploy/bootstrap_devnet_stack.py` ships, and it is why that
+    # stack passes `require_witnesses: false` too. The pairing gate is otherwise
+    # closed until a node reports a count (audit S-02), and nothing here ever will.
+    relay.require_witnesses = False
     relay_http = httpx.Client(
         transport=ASGITransport(create_matchmaker_app(relay)),
         base_url="http://relay",

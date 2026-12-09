@@ -19,21 +19,20 @@ from dataclasses import dataclass
 from sccp.chain.block import (
     HEADER_VERSION,
     apply_block_body,
+    apply_block_rewards,
     block_hash,
     epoch_beacon,
     expected_drand_round,
     merkle_root_of,
-    minted_subsidy,
-    minted_variant_rewards,
+    open_block_view,
     proofless_allowed,
     required_proofs,
-    witness_forfeit_payouts,
+    settle_block_rewards,
 )
 from sccp.chain.chain import Chain, Reorg
 from sccp.chain.difficulty import (
     Difficulty,
     next_difficulty,
-    recent_timestamp_window,
     seal_valid,
 )
 from sccp.chain.finality import apply_finality_set
@@ -44,7 +43,7 @@ from sccp.chain.state import (
     State,
     first_matchable_epoch,
 )
-from sccp.chain.tx import make_coinbase, onboarding_reserve_address
+from sccp.chain.tx import make_coinbase
 from sccp.config import NetworkParams
 from sccp.crypto.address import encode_address
 from sccp.crypto.pq import HybridKeypair
@@ -281,46 +280,20 @@ class BlockBuilder:
         if body is None:
             return None
         transactions, work, fees = body
-        subsidy = minted_subsidy(params, height, proofs=proofs, minted=self.chain.state.minted)
-        rewards = minted_variant_rewards(
-            params,
-            height,
-            proofs=proofs,
-            minted_assets=work.minted_assets,
-            variants=work.variant_params(),
+        # One call, shared with the validator: the coinbase value and the variant
+        # rewards are the same arithmetic ``connect_block`` checks the coinbase
+        # against, and ``apply_block_rewards`` makes the same credits in the same
+        # order (audit C-01).
+        rewards = settle_block_rewards(
+            work, params, provisional, proofs, fees=fees, minted=self.chain.state.minted
         )
-        # The time-forfeit witness slice is taken out of the subsidy and paid to
-        # the settling witnesses; the miner's coinbase is reduced by exactly that
-        # slice, mirroring ``connect_block`` (docs/design/NO_BOND.md §6).
-        payouts = witness_forfeit_payouts(work, params, proofs, subsidy)
-        witness_slice = sum(payouts.values())
-        # Mirror ``connect_block``: a slice of the fees funds the onboarding
-        # reserve instead of the miner (docs/design/BOOTSTRAP.md).
-        reserve_share = (
-            fees * params.onboarding_rebate_bps // 10_000
-            if params.onboarding_rebate_active(height)
-            else 0
-        )
-        # Mirror ``connect_block``: a slice of the fees is burned (credited to no
-        # account, recorded in ``burned``) rather than paid to the miner.
-        burn_share = fees * params.fee_burn_bps // 10_000 if params.fee_burn_active(height) else 0
-        value = subsidy - witness_slice + fees - reserve_share - burn_share
         coinbase = make_coinbase(
             miner,
-            value,
+            rewards.coinbase_value,
             params.network_id,
-            variant_rewards=rewards,
+            variant_rewards=rewards.variant_rewards,
         )
-        work.credit_coinbase(miner, value, height)
-        for address, amount in payouts.items():
-            work.ensure(address).balance += amount
-            work.minted += amount
-        if reserve_share:
-            work.ensure(onboarding_reserve_address(params)).balance += reserve_share
-        if burn_share:
-            work.burned += burn_share
-        for asset, amount in rewards.items():
-            work.credit_asset_coinbase(miner, asset, amount, height)
+        apply_block_rewards(work, params, provisional, rewards)
 
         if self.finality is not None:
             checkpoint = self.chain.finality_checkpoint_at(
@@ -382,10 +355,11 @@ class BlockBuilder:
                 # empty, or emptied by the drops above, there is no block.
                 return None
             work = self.chain.state.copy()
-            work.height = header.height
-            work.timestamps = [*work.timestamps, header.timestamp][
-                -recent_timestamp_window(self.params) :
-            ]
+            # The validator's own view of the child block: height, timestamps,
+            # tip and proof window, advanced by the one function both paths call
+            # (audits C-02, C-03). Anything this omits is a field the body path
+            # would see differently here than in ``connect_block``.
+            open_block_view(work, self.params, header)
             try:
                 fees = apply_block_body(
                     work, self.params, header, transactions, proofs, book=self.chain.book

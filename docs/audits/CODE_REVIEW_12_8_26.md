@@ -883,33 +883,43 @@ worth re-checking only if the fee split changes), **S-04** (a clean read of
 ### A.1 What it does, and what it does not claim
 
 `docs/audits/probes/lock_hold_poc.py` uses the real `NodeService` built by
-`tests/support.open_test_node`, replaces `Mempool.add_proof` — at the *class* level,
-because `Mempool` is a slotted class — with a stand-in that sleeps 1.5 s and then
-calls the real method, submits a proof from a worker thread, and times
+`tests/support.open_test_node`, replaces `Mempool._check_proof` — at the *class*
+level, because `Mempool` is a slotted class — with a stand-in that sleeps 1.5 s and
+then refuses, submits a proof from a worker thread, and times
 `service.ingest_block` from the main thread.
+
+`_check_proof` is the expensive half of admission in **both** the reviewed code and
+the fix (in 0.73.0 it ran inside the lock, from 0.74.0 it runs outside it), so one
+probe measures either. The probe was originally written against `add_proof`, which
+0.74.0 no longer routes through; switching to the inner step is what keeps the "did
+the lock get held?" question answerable across the fix.
 
 It does **not** claim:
 
 * that 1.5 s is how long a real replay takes (that depends on the PGN and the engine);
-* that a *valid* proof is needed (the lock is taken before any validation, which is
-  the property under test — an invalid proof holds it just as long);
+* that a *valid* proof is needed (the replay is what is being timed, and the stand-in
+  replaces it — an invalid proof spends the same wall clock);
 * anything about a flooded or multi-client scenario (that argument is in S-01 and rests
   on `RequestGuard` being keyed per client).
 
-It **does** claim: `ingest_block` cannot proceed while a proof admission is in
-progress, and the delay equals the admission time. That is the whole finding.
+It **does** claim: at `cee6744`, `ingest_block` could not proceed while a proof
+admission was in progress, and the delay equalled the admission time. That is the
+whole finding.
 
 ### A.2 Source
 
 The listing replaces the module docstring with its first line; from
 `from __future__ import annotations` to the end it is the file on disk verbatim
-(`docs/audits/probes/lock_hold_poc.py`, 83 lines in total).
+(`docs/audits/probes/lock_hold_poc.py`). It is the 0.74.0 file: A.3 records the one
+change to it, the stand-in moving from `add_proof` to `_check_proof` so that the
+same probe answers for both versions.
 
 ```python
-"""S-01 PoC: an expensive proof admission holds the node-wide write lock."""
+S-01 probe: does an expensive proof admission hold the node-wide write lock?
 
 from __future__ import annotations
 
+import contextlib
 import sys
 import threading
 import time
@@ -917,25 +927,26 @@ from types import SimpleNamespace
 
 sys.path.insert(0, "tests")
 
-from support import open_test_node  # noqa: E402
+from sccp.chain.mempool import Mempool
+from sccp.errors import MempoolError
+from support import open_test_node
 
 REPLAY_SECONDS = 1.5
 
 service = open_test_node()
 print(f"network={service.params.network_id}")
 
-Mempool = type(service.mempool)
-real_add_proof = Mempool.add_proof
 
-
-def slow_add_proof(self: object, proof: object) -> str:
-    """Stand in for the chess replay that admission performs under the lock."""
+def slow_check_proof(self: object, proof: object, state: object) -> None:
+    """Stand in for the chess replay that admission performs."""
     time.sleep(REPLAY_SECONDS)
-    return real_add_proof(self, proof)  # type: ignore[arg-type]
+    raise MempoolError("stand-in replay verdict")
 
 
-# ``Mempool`` is a slotted class, so the stand-in is installed on the class.
-Mempool.add_proof = slow_add_proof  # type: ignore[method-assign]
+# ``Mempool`` is a slotted class, so the stand-in is installed on the class. This
+# is the expensive half of admission in both versions -- inside ``write_lock`` in
+# 0.73.0, outside it in 0.74.0 -- so one probe answers for either.
+Mempool._check_proof = slow_check_proof  # type: ignore[method-assign]
 
 started = threading.Event()
 
@@ -943,20 +954,27 @@ started = threading.Event()
 def submit_proof() -> None:
     started.set()
     try:
-        service.announce_proof(SimpleNamespace(network=service.params.network_id))
-    except Exception as exc:  # noqa: BLE001 - the failure is expected, the timing is the point
+        service.announce_proof(
+            SimpleNamespace(
+                proof_id="a" * 64,
+                game_hash="b" * 64,
+                network=service.params.network_id,
+                model_dump=lambda **_: {},
+            )
+        )
+    except Exception as exc:
         print(f"  proof rejected after the replay: {type(exc).__name__}")
 
 
 worker = threading.Thread(target=submit_proof, daemon=True)
 worker.start()
 started.wait()
-time.sleep(0.05)  # let the worker take the lock
+time.sleep(0.05)  # let the worker take the lock, if it takes one
 
 t0 = time.monotonic()
 try:
     service.ingest_block(SimpleNamespace())
-except Exception as exc:  # noqa: BLE001
+except Exception as exc:
     waited = time.monotonic() - t0
     print(f"  ingest_block raised {type(exc).__name__} after {waited:.2f}s")
     print(
@@ -968,14 +986,15 @@ worker.join()
 
 # Control: the same ingest with nothing holding the lock.
 t1 = time.monotonic()
-try:
+with contextlib.suppress(Exception):
     service.ingest_block(SimpleNamespace())
-except Exception:  # noqa: BLE001
-    pass
 print(f"control: ingest_block returned in {time.monotonic() - t1:.3f}s with the lock free")
 ```
 
-### A.3 Measured output (this machine, `python docs/audits/probes/lock_hold_poc.py`)
+### A.3 Measured output
+
+Before the fix (`cee6744`, 0.73.0; this machine, `python docs/audits/probes/lock_hold_poc.py`,
+with the probe's stand-in on `add_proof`):
 
 ```
 network=devnet
@@ -985,26 +1004,45 @@ network=devnet
 control: ingest_block returned in 0.000s with the lock free
 ```
 
-The two `AttributeError`s are expected and are part of the design of the PoC: the
-proof is a `SimpleNamespace` with only a `network` field, and `ingest_block` is given
-an empty one. They are reached *after* the timing has been taken — the point is that
-neither call got past the lock until the replay finished, and the control line shows
-the same call returning in 0.000 s once nothing holds it.
+After the fix (0.74.0, same command, stand-in on `_check_proof`):
+
+```
+network=devnet
+  ingest_block raised AttributeError after 0.00s
+  ingest_block did NOT wait: the proof did not hold the lock
+  proof rejected after the replay: MempoolError
+control: ingest_block returned in 0.000s with the lock free
+```
+
+The `AttributeError`s are expected and are part of the design of the probe: the proof
+is a `SimpleNamespace` with only the fields admission reads, and `ingest_block` is
+given an empty one. They are reached *after* the timing has been taken — the point is
+that neither call got past the lock until the replay finished, and the control line
+shows the same call returning in 0.000 s once nothing holds it.
 
 ### A.4 The fix, as a test
 
-The regression test for S-01 should assert the *inverse*: with an expensive admission
-in flight, a concurrent `ingest_block` completes in well under the admission time.
+The regression test for S-01 asserts the *inverse*: with an expensive admission in
+flight, a concurrent `ingest_block` completes in well under the admission time. It
+exists as of 0.74.0, in `tests/unit/test_node_concurrency.py`:
 
 ```python
-def test_block_ingest_is_not_blocked_by_an_in_flight_proof_admission() -> None:
-    service = open_test_node()
-    # ... an admission that takes ~1.5 s, as above ...
-    # assert the ingest returns in < 0.5 s, i.e. before the admission finishes
+def test_a_proof_replay_does_not_hold_the_write_lock(devnet_chain, monkeypatch) -> None:
+    service = _service(devnet_chain)
+    # ... a stand-in replay that takes REPLAY_SECONDS and sets an event when it
+    #     starts, so the measurement is "ingest while the replay sleeps" ...
+    assert not replay_over.is_set(), "the ingest outlasted the replay; the test proves nothing"
+    assert waited < REPLAY_SECONDS / 2, "...the proof path is holding write_lock again"
 ```
 
-Until that test exists, S-01 is unenforced — which is why it is finding number one in
-§5 rather than a note.
+A second test in the same file, `test_two_admissions_of_one_game_land_once`, pins the
+half of the fix that is easiest to lose: both threads pass the cheap checks against
+the same snapshot and both replays succeed, so only the re-check under the second
+lock keeps one game out of the pool twice.
+
+Both were checked against the old code as well — with `announce_proof` restored to its
+0.73.0 shape the first test fails with `ingest_block waited 1.01s` — so the regression
+is caught rather than assumed.
 
 
 ## Appendix B — Per-module coverage
@@ -1128,4 +1166,49 @@ adds up to, and the difference is the 36 all-green modules' statements.
 *End of review. Nothing in `src/`, `tests/` or the deploy configuration was modified;
 the only files this pass wrote are this document and
 `docs/audits/probes/lock_hold_poc.py`.*
+
+
+## Appendix C — What 0.74.0 did with these findings
+
+The review above is the record of the tree at `cee6744` and has not been rewritten
+(apart from Appendix A.3, which now carries both probe runs). This appendix is the
+follow-up, and it is deliberately blunt about what a fix does *not* buy: several rows
+below say "partly", "not done" or "not done, on purpose", and those reasons are the
+useful part.
+
+| Finding | What landed in 0.74.0 | Verdict |
+| --- | --- | --- |
+| **S-01** | `announce_proof` snapshots the pool's projection under `write_lock`, replays outside it, and retakes the lock for the uniqueness re-check and the insert (`Mempool.check_proof` / `admit_proof` / `proof_view`). Two regression tests in `tests/unit/test_node_concurrency.py`; the probe now prints `ingest_block did NOT wait` | **Fixed**, with the regression test the review asked for (A.4) |
+| **C-01** | `settle_block_rewards` + `apply_block_rewards` in `chain/block.py`; the validator and the builder both call them | **Fixed**: one arithmetic, one credit order |
+| **C-02** | `open_block_view` sets all four fields, and both paths call it | **Fixed**: the builder now primes `proof_counts` too, which is inert today and no longer an omission |
+| **C-03** | The ordering invariant is stated at the call site and inside `open_block_view`'s docstring | **Fixed** as documentation, which is what the finding asked for |
+| **C-04** | `finality_min_weight` defaults to `0`; a `mainnet`/`testnet` params object with a positive floor is refused at load (`PUBLIC_NETWORK_IDS`) | **Fixed**, and the invariant is now enforced rather than remembered |
+| **C-05** | `docs/design/PROTOCOL.md` §14.7 and the `HeaderChain` docstring state the operational rule | **Fixed** by option (a). Option (b) — `add(now=...)` — is still open, deliberately: it changes a light client's acceptance rules, which is not a review-response change |
+| **C-06** | Nothing; the finding was "these are not bugs" | **No action**, by definition |
+| **S-02** | Unknown coverage refuses to pair, logs once per epoch, and is visible in `/v1/status`. `relay_config_from_chain` fills the count in from the node it already asked, and a document may carry a startup `witness_coverage`. The devnet harness and the solo play table opt out explicitly (`require_witnesses = False`), matching the deploy stack | **Fixed** fail-closed. The cost is that a relay started with no node and no count now waits: that is the intended answer, and it is in `CHANGELOG.md` |
+| **S-03** | Two paragraphs in `node/faucet.py`'s docstring | **Fixed** (documentation), as recommended |
+| **S-04** | Nothing; the contract came back clean | **No action** |
+| **T-01** | CI gained `--cov=sccp.chain --cov=sccp.protocol --cov-fail-under=86`. The subset measures 86.9% today | **Partly done**: the gate exists, the 92% target does not. Closing ~430 decisions is a release of its own, and a red gate protects nothing |
+| **T-02** | Nothing | **Not done**, with the measurement recorded in `CHANGELOG.md`: 436 errors in 71 files, not "a few dozen", and the override the review prescribes (`module = "tests.*"`) does not match the module names mypy infers from a `tests/` tree with no `__init__.py` (161 of the 436 are `no-untyped-def` that the override was meant to relax). Scoping comes first |
+| **T-03** | `tests/support.test_params` → `default_params`; `PytestReturnNotNoneWarning` is an error in `pyproject.toml` | **Fixed** |
+| **T-04** | Three new property suites (`state_tree`, fork choice, `difficulty`) and a header round-trip | **Fixed**: 14 new properties over the four bullets |
+| **P-01** | Five file budgets and three method budgets added at current size | **Fixed** |
+| **P-02** | `_check_body` derives the merkle root and the duplicate scan from one `txid` pass | **Fixed**: one third of the encoding on the ingest path |
+| **P-03** | Nothing | **Not done, on purpose.** A 58-branch split of the function that decides whether a game pays a block reward, in the same commit as a new coverage gate, would leave nobody able to tell which change broke a verdict. The review's own ordering puts it after T-01 |
+| **Y-01** | A scheduled `container` job in `ci.yml`; `slow` and `network` markers deleted | **Fixed** |
+| **Y-02** | `tests/architecture/test_complexity_ratchet.py` recounts every recorded score with `ruff --ignore-noqa` | **Fixed**, and it immediately caught two stale scores: `verify_win_proof` was recorded as 57 and is 58, `context_from_document` as 26 and is 32 |
+| **Y-03** | `docs/audits/README.md`: every document, ISO date, the IDs it opened, and where each was last re-checked | **Fixed** |
+| **Y-04** | Nothing; the finding was "do not change these" | **No action** |
+
+Two things the table above cannot show, and that matter more than the row count:
+
+* **Nothing here required a consensus change**, so 0.74.0 is a normal upgrade rather
+  than a coordinated one. `finality_min_weight`'s *default* moved, but the shipped
+  networks already passed its value explicitly, so no block hash, genesis document or
+  `rules_hash` moved.
+* **The behavioural change is S-02's**, and it is the one to tell an operator about: a
+  relay that cannot learn the epoch's clock-witness count now refuses to pair where it
+  used to pair anyway. `--allow-unwitnessed-rounds` is the switch, and the deploy
+  stack already sets it.
+
 
