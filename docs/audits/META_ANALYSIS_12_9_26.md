@@ -33,28 +33,34 @@ new observation.
   the tree, and the two Highs the design review raised (`D-01`, `D-02`) are closed with tests.
   What remains divides into documentation drift, unmeasured capacity, deferred structure, and
   work that is externally gated (external audit, mainnet, soak).
-* **The largest live risk is that the project's own pages are wrong.**
-  `GA-12-02` … `GA-12-07` are six documentation findings from 2026-12-08 that were
-  left open by design and are still open today — including three pages that state a finality
-  weight (`max(1, wins)`) the code deliberately rejected as an attack
-  (`README.md:792-794`, `THREAT_MODEL.md:16`, `NO_BOND.md:144-146`; code: `config.py:600` and
-  `chain/finality.py:125-141`). A reader implementing from those pages rebuilds the `H-05` Sybil
-  quorum. It is the only class of open item where being wrong is cheap to fix and expensive to
-  leave.
+* **The largest live risk *was* that the project's own pages were wrong — it is retired.**
+  `GA-12-02` … `GA-12-07` were six documentation findings from 2026-12-08 that were left open by
+  design, including three pages stating a finality weight (`max(1, wins)`) the code deliberately
+  rejected as an attack (`README.md:792-794`, `THREAT_MODEL.md:16`, `NO_BOND.md:144-146`; code:
+  `config.py:600` and `chain/finality.py:125-141`) — a reader implementing from those pages
+  rebuilt the `H-05` Sybil quorum. All six are fixed (§2) and ship in `0.76.0`, with the prose
+  pointing at one live page, `docs/design/ONBOARDING.md`. The bullet stays first because this is
+  the only class of item where being wrong was cheap to fix and expensive to leave, and because
+  three separate audits had reported three different copies of the same paragraph before one page
+  absorbed them.
 * **The largest unmeasured risk is capacity at mainnet parameters.** Four documents ask for the
   same instrument — a soak that records RSS and database size, plus a block at the `k` ceiling —
   with three different metric lists, and no part of it exists: `CAPACITY.md` §4 still lists all
   three as unmeasured, `docs/design/IMPLEMENTATION_PLAN.md:99` still lists the metric set without
   RSS or disk, and `grep -r prometheus src/sccp` is empty.
-* **Five engineering items are genuinely open and cheap**: the module-graph acyclicity test
-  the design review asked for (`SYSTEM_DESIGN_AUDIT_12_3_26.md` §2.1, an unpriced remark with no
-  ID), `epochs` retention (`DEEPSEEK_AUDIT_12_8_26.md` §8.6), `max_fee` for ordinary
-  transactions (same section), a witness-side self-match guard (same section), and
-  `MINIMUM_LIQUIDITY` sitting outside `NetworkParams` (`BUG_REPORT_12_5_26.md` §11, "what the
-  fixes do not do").
+* **Of the five cheap engineering items, two are done and three remain.** The module-graph
+  acyclicity test (`SYSTEM_DESIGN_AUDIT_12_3_26.md` §2.1, an unpriced remark with no ID) and the
+  witness-side self-match guard (`DEEPSEEK_AUDIT_12_8_26.md` §8.6) landed on 2026-12-09
+  (`tests/architecture/test_module_graph.py`, `WitnessService._is_seat`), also in `0.76.0`. What
+  is left — `epochs` retention (same §8.6), `max_fee` for ordinary transactions (same section)
+  and `MINIMUM_LIQUIDITY` sitting outside `NetworkParams` (`BUG_REPORT_12_5_26.md` §11, "what the
+  fixes do not do") — is three *consensus parameters*, so it is one coordinated `rules_hash`
+  change rather than three cleanups.
 * **One item is blocked upstream and should be decided before genesis, not after**: `PQ-01`,
   a hash-based third signature leg — `cryptography` still ships no `slhdsa`
-  (`THREAT_MODEL.md:289`, `pyproject.toml:34`).
+  (`THREAT_MODEL.md:289`, `pyproject.toml:34`). It is now the highest-priority item in this
+  document, because every remaining P1 below it is a coordinated upgrade and this one is a
+  *decision* that changes bytes on the wire for everyone.
 
 ## 2. Documentation drift — P0, one pull request
 
@@ -156,30 +162,32 @@ per-audit is what produces the drift in §2; doing them per-subject is one chang
 | External trust edges | `A-13` (11/30), `H-04` (12/08, bridge RPC), `PQ-03` (12/09, quantum beacon) | One disclosure set (`THREAT_MODEL.md` §2/§4/§6) plus one code change: a *list* of drand hosts and RPC endpoints instead of one each |
 | Measurement of a long run | `CAPACITY.md` §4, `SYSTEM_DESIGN_AUDIT_12_3_26.md` §4.4-§4.5, `docs/design/IMPLEMENTATION_PLAN.md:99`, `GOAL_ALIGNMENT_11_30_26.md:1038` | One harness. Four documents describe the same soak with three different metric lists, and the union (height, peers, mempool, faucet, RSS, disk) is what should be recorded once |
 | Deliberate divergences that will look like open items | `SYSTEM_DESIGN_AUDIT_12_3_26.md` item 9 (feature bits) vs `D-14`'s `rules_hash`; `POST_QUANTUM_REVIEW_12_9_26.md` `PQ-04` vs `PROTOCOL.md` 10.5 | Not work: bookkeeping. Both are recorded in §5 so a future reader does not re-open them, and both are *pairs* — `THREAT_MODEL.md` §6 and `PROTOCOL.md` 10.5 must move together, as must `UPGRADE.md` and `rules_hash` |
-| "Sybil resistance is economic" prose | `A-06` (three sentences overclaim, 11/30), `A-11` (deployment is not decentralized), `GA-12-04` (12/08) | Four passages make the same argument (`README.md` §1 matrix, §3.3, §8, `NO_BOND.md` §4-6); three are stale. Make §3.3 canonical and have the other three point at it |
+| "Sybil resistance is economic" prose | `A-06` (three sentences overclaim, 11/30), `A-11` (deployment is not decentralized), `GA-12-04` (12/08) | Four passages made the same argument (`README.md` §1 matrix, §3.3, §8, `NO_BOND.md` §4-6); three were stale. Resolved by `GA-12-04` on 2026-12-09, but **not** the way this row proposed: rather than making §3.3 canonical, all four now state the reserve-subsidised cost in one sentence and point at `docs/design/ONBOARDING.md`. Do not re-canonicalise §3.3 without moving the page |
 
 ## 7. Prioritized backlog
 
 Every row is one unit of work; "closes" lists the IDs from §2-§5 it retires. The ordering follows
 what `GOAL_ALIGNMENT_11_30_26.md` §11 and `GOAL_ALIGNMENT_12_8_26.md` §9 already imply, with the
-documentation batch pulled ahead of everything because it is the only P0 left.
+documentation batch pulled ahead of everything because it is the only P0 left. The **State**
+column records what shipped in `0.76.0`; a row marked **Open** is unchanged from this analysis and
+still the work the corpus asks for.
 
-| Pri | Work | Closes | Effort |
-| --- | --- | --- | --- |
-| **P0** | One documentation batch: a live reserve/identity page, `BOOTSTRAP.md` retitled as history with its dead link and hash removed, the fill rate, the identity-cost wording, the finality weight in three places (including `README.md:792-794`), the draw-rate sentence, the 5,050 disclosure | `GA-12-02` … `GA-12-07`, `A-18` (doc half) | 1 day |
-| **P1** | Module-graph acyclicity test in `tests/architecture/` | `SYSTEM_DESIGN_AUDIT_12_3_26.md` §2.1 | 2 hours |
-| **P1** | Witness service refuses to co-sign a match it is a seat of | `DEEPSEEK_AUDIT_12_8_26.md` §8.6 (witness guard) | 2 hours |
-| **P1** | The next `rules_hash` change carries three consensus edits together: `epochs` retention window, `max_fee`, `MINIMUM_LIQUIDITY` into `NetworkParams` | `L-07` remainder, `max_fee`, `BUG_REPORT_12_5_26.md` §11 | 1-2 weeks, coordinated |
-| **P1** | Decide whether `PQ-01` blocks genesis. If it does, budget the third signature leg now; if it does not, record the waiver in `THREAT_MODEL.md` §6 | `PQ-01` | a decision, then weeks if taken |
-| **P2** | Raise the consensus-core coverage floor 86 → 92 in steps, then split `verify_win_proof` | `T-01`, `P-03` | weeks, incremental |
-| **P2** | One measurement harness: height, peers, mempool, faucet grants, process RSS and DB growth per epoch, plus a `k_max` block benchmark; record both in `CAPACITY.md` §4 with a retention/archival statement | `A-10`, `SYSTEM_DESIGN_AUDIT_12_3_26.md` §4.3-§4.5, `docs/design/IMPLEMENTATION_PLAN.md:99` (or move that row to "not planned") | 1 week |
-| **P2** | Redundant drand hosts and RPC endpoints (a list, not one URL) | `A-13` | 2 days |
-| **P2** | A second, independently operated seed document, with the bundled list pointing at both | `A-11`, P4 | hours, needs a second operator |
-| **P2** | Minimum-roster break-even section in `ECONOMICS.md`, citing `GOAL_ALIGNMENT_12_8_26.md` §2.2 for the launch numbers | `A-19`, `A-05` | 2 days |
-| **P2** | Extract the first `D-11` seam (views) when `node/service.py` next changes | `D-11` | 1 week, opportunistic |
-| **P3** | 30-day soak, then parameter freeze, external audit and the go/no-go | P5, `A-05`, `A-17`, the soak row | 6-12 weeks, gated |
-| **P3** | Custodian handoff: three real keys replace the templates, new genesis hash published | `A-18` (launch gate) | gated |
-| **P3** | Revisit `C-05` (b) and `A-12` only if their premises change (a light-client CVE class; more than one witness operator) | `C-05` (b), `A-12` | — |
+| Pri | Work | Closes | Effort | State |
+| --- | --- | --- | --- | --- |
+| **P0** | One documentation batch: a live reserve/identity page, `BOOTSTRAP.md` retitled as history with its dead link and hash removed, the fill rate, the identity-cost wording, the finality weight in three places (including `README.md:792-794`), the draw-rate sentence, the 5,050 disclosure | `GA-12-02` … `GA-12-07`, `A-18` (doc half) | 1 day | **Done** (0.76.0) |
+| **P1** | Module-graph acyclicity test in `tests/architecture/` | `SYSTEM_DESIGN_AUDIT_12_3_26.md` §2.1 | 2 hours | **Done** (0.76.0) |
+| **P1** | Witness service refuses to co-sign a match it is a seat of | `DEEPSEEK_AUDIT_12_8_26.md` §8.6 (witness guard) | 2 hours | **Done** (0.76.0) |
+| **P1** | The next `rules_hash` change carries three consensus edits together: `epochs` retention window, `max_fee`, `MINIMUM_LIQUIDITY` into `NetworkParams` | `L-07` remainder, `max_fee`, `BUG_REPORT_12_5_26.md` §11 | 1-2 weeks, coordinated | **Open** |
+| **P1** | Decide whether `PQ-01` blocks genesis. If it does, budget the third signature leg now; if it does not, record the waiver in `THREAT_MODEL.md` §6 | `PQ-01` | a decision, then weeks if taken | **Open** |
+| **P2** | Raise the consensus-core coverage floor 86 → 92 in steps, then split `verify_win_proof` | `T-01`, `P-03` | weeks, incremental | **Open** |
+| **P2** | One measurement harness: height, peers, mempool, faucet grants, process RSS and DB growth per epoch, plus a `k_max` block benchmark; record both in `CAPACITY.md` §4 with a retention/archival statement | `A-10`, `SYSTEM_DESIGN_AUDIT_12_3_26.md` §4.3-§4.5, `docs/design/IMPLEMENTATION_PLAN.md:99` (or move that row to "not planned") | 1 week | **Open** |
+| **P2** | Redundant drand hosts and RPC endpoints (a list, not one URL) | `A-13` | 2 days | **Open** |
+| **P2** | A second, independently operated seed document, with the bundled list pointing at both | `A-11`, P4 | hours, needs a second operator | **Open** |
+| **P2** | Minimum-roster break-even section in `ECONOMICS.md`, citing `GOAL_ALIGNMENT_12_8_26.md` §2.2 for the launch numbers | `A-19`, `A-05` | 2 days | **Open** |
+| **P2** | Extract the first `D-11` seam (views) when `node/service.py` next changes | `D-11` | 1 week, opportunistic | **Open** |
+| **P3** | 30-day soak, then parameter freeze, external audit and the go/no-go | P5, `A-05`, `A-17`, the soak row | 6-12 weeks, gated | **Open** |
+| **P3** | Custodian handoff: three real keys replace the templates, new genesis hash published | `A-18` (launch gate) | gated | **Open** |
+| **P3** | Revisit `C-05` (b) and `A-12` only if their premises change (a light-client CVE class; more than one witness operator) | `C-05` (b), `A-12` | — | **Open** |
 
 Applied on 2026-12-09, after this analysis was written: the P0 documentation batch
 (the new `docs/design/ONBOARDING.md`, `BOOTSTRAP.md` retitled as history, and the
