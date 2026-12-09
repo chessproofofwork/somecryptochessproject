@@ -1,0 +1,239 @@
+# Meta-analysis of the audit corpus — 2026-12-09
+
+| | |
+| --- | --- |
+| **Date** | 2026-12-09 |
+| **Snapshot** | `d2f23f1` (`main`, after the `POST_QUANTUM_REVIEW_12_9_26.md` response), `sccp 0.75.0` |
+| **Scope** | Every document in `docs/audits/` except this one and `README.md` (14 audits, security reviews and goal-alignment passes between 2026-11-28 and 2026-12-09) |
+| **Question** | Which recommendations in that corpus are still *relevant* and still *not applied* to this tree? |
+| **Method** | Read each document's own disposition appendix (`Appendix B`/`Appendix C`, "Definition of done", "Still open" sections), then re-check every claim that appendix calls open — and every one it calls closed where a doc could drift independently of the code — against the source at the snapshot above. Commands are in §9. |
+| **What this is not** | Not an audit: no new findings are raised and no ID below is mine. Every row is a recommendation the corpus already made, restated with its present state. Where the tree diverges from a document in a way no audit named, it is flagged **doc drift (new)** inside the row that asked for the page to be true. |
+| **Paths** | Design pages are cited by filename and live in `docs/design/` (`NO_BOND.md`, `THREAT_MODEL.md`, `BOOTSTRAP.md`, `ECONOMICS.md`, `CAPACITY.md`, `PROTOCOL.md`, `IMPLEMENTATION_PLAN.md`); runbooks in `docs/operations/` (`REBOOTSTRAP.md`); audit documents in `docs/audits/`; code paths are relative to `src/sccp/` (`chain/storage.py`, `chain/finality.py`, `cli/node.py`). Line numbers are anchors into the snapshot above. |
+
+## 0. How to read the state column
+
+| State | Meaning |
+| --- | --- |
+| **Applied** | Implemented and pinned by a test the originating document names. Nothing to do. |
+| **Applied differently** | Closed by a mechanism other than the one proposed; listed in §5 so it stops reappearing as an open item. |
+| **Partial** | Part shipped; the remainder is named in the row. |
+| **Open** | Actionable today, not done. |
+| **Accepted** | Deliberately not doing it, with the reason written in a design page. |
+| **Blocked** | Cannot be done with the current dependency set; a revisit trigger is recorded. |
+
+The directory's own rule holds here: *a finding stays open until a later document says
+otherwise* (`docs/audits/README.md`, "Adding a document"). This document is that later statement
+for everything it lists, so an item marked **Applied** below should not be re-argued without a
+new observation.
+
+## 1. Bottom line
+
+* **Nothing open is a consensus-safety bug.** Every finding the corpus rated High in a security
+  audit (`H-01`…`H-06` across five documents, `F-01`/`F-02`, `C-01`/`H-02`, `S-01`) is closed in
+  the tree, and the two Highs the design review raised (`D-01`, `D-02`) are closed with tests.
+  What remains divides into documentation drift, unmeasured capacity, deferred structure, and
+  work that is externally gated (external audit, mainnet, soak).
+* **The largest live risk is that the project's own pages are wrong.**
+  `GA-12-02` … `GA-12-07` are six documentation findings from 2026-12-08 that were
+  left open by design and are still open today — including three pages that state a finality
+  weight (`max(1, wins)`) the code deliberately rejected as an attack
+  (`README.md:792-794`, `THREAT_MODEL.md:16`, `NO_BOND.md:144-146`; code: `config.py:600` and
+  `chain/finality.py:125-141`). A reader implementing from those pages rebuilds the `H-05` Sybil
+  quorum. It is the only class of open item where being wrong is cheap to fix and expensive to
+  leave.
+* **The largest unmeasured risk is capacity at mainnet parameters.** Four documents ask for the
+  same instrument — a soak that records RSS and database size, plus a block at the `k` ceiling —
+  with three different metric lists, and no part of it exists: `CAPACITY.md` §4 still lists all
+  three as unmeasured, `docs/design/IMPLEMENTATION_PLAN.md:99` still lists the metric set without
+  RSS or disk, and `grep -r prometheus src/sccp` is empty.
+* **Five engineering items are genuinely open and cheap**: the module-graph acyclicity test
+  the design review asked for (`SYSTEM_DESIGN_AUDIT_12_3_26.md` §2.1, an unpriced remark with no
+  ID), `epochs` retention (`DEEPSEEK_AUDIT_12_8_26.md` §8.6), `max_fee` for ordinary
+  transactions (same section), a witness-side self-match guard (same section), and
+  `MINIMUM_LIQUIDITY` sitting outside `NetworkParams` (`BUG_REPORT_12_5_26.md` §11, "what the
+  fixes do not do").
+* **One item is blocked upstream and should be decided before genesis, not after**: `PQ-01`,
+  a hash-based third signature leg — `cryptography` still ships no `slhdsa`
+  (`THREAT_MODEL.md:289`, `pyproject.toml:34`).
+
+## 2. Documentation drift — P0, one pull request
+
+These are `GOAL_ALIGNMENT_12_8_26.md`'s open checklist (§13, "Definition of done"). All six are
+verifiable in the tree today; none needs a code change.
+
+| ID | Source | Recommendation | State | Evidence today | Suggested action | Pri |
+| --- | --- | --- | --- | --- | --- | --- |
+| **GA-12-02** | `GOAL_ALIGNMENT_12_8_26.md` §5.3 | State the reserve's *fill rate* instead of "once any settled block carries a fee" | **Open** | `docs/operations/REBOOTSTRAP.md:51` still reads "Once any settled block carries a fee, the reserve funds everyone after that." The audit's arithmetic (10% of a `min_fee` fee = 100 units per transaction; onboarding = 3,000 units) gives ~27 settled fee-paying transactions per sponsored newcomer | Replace the sentence with the rate and the derivation | P0 |
+| **GA-12-03** | §5.4 | Give the onboarding reserve and fee burn a live design page; retitle `BOOTSTRAP.md` as pre-11/30 history; drop its dead link and stale hash | **Open** | `BOOTSTRAP.md:234` is still the only design text for the reserve (`## 8. Recovery controls (premine-free, current)`); `BOOTSTRAP.md:18` still links `genesis/mainnet-premine.json`; `BOOTSTRAP.md:49` still quotes `8e32ae…` while `MAINNET.genesis_hash` is `4dbbfd…`; `README.md:111-120` still names `NO_BOND.md` as "the rationale" although the word *reserve* never appears there | Move §8 into `NO_BOND.md` (or a new `ONBOARDING.md`), retitle the rest, delete the dead link and hash, repoint the README | P0 |
+| **GA-12-04** | §3.2 | Describe identity cost as reserve-subsidised and fee-volume-bounded, not as a fee a newcomer pays | **Open** | `README.md:141` (matrix row 1: "the per-identity availability/reveal fees …"), `README.md:266-270` (§3.3 item 1: the fee sentence sits at `:268`, "an identity keeps paying availability/reveal fees"), `README.md:786-787` ("the per-identity availability/reveal fees"). The code pays those fees for a zero-balance account (`chain/tx.py:271`, `_onboarding_sponsored`) | Use the audit's suggested wording in all three places | P0 |
+| **GA-12-05** | §6.3 | Restate the shipped finality weight and stop naming `wins_window` | **Open, and wider than recorded** | `NO_BOND.md:144-146` ("The default is `max(1, wins)`") — `chain/finality.py:128-129` cites §4 as normative; `NO_BOND.md:256-257` lists `wins_window` as a shipped knob (`grep wins_window src/sccp` → 0 hits); `NO_BOND.md:317` offers it again; `THREAT_MODEL.md:16` repeats the stale default. **Doc drift (new), not in the 12-08 checklist:** `README.md:794` also says "a seat's weight is `max(1, wins)`". Code: `finality_min_weight = 0` (`config.py:600`) and a public network refuses a positive floor, `eligible_weights` (`chain/finality.py:125-141`) | Fix §4/§8/§10, the threat-model preamble and `README.md:792-794`; keep `NO_BOND.md:199` and `:348-351`, which are already correct | P0 |
+| **GA-12-06** | §3.3 | Make the draw-rate sentence match `difficulty.py` | **Open** | `README.md:308` still says "Difficulty retargeting accounts for the observed draw rate"; `chain/difficulty.py` has no draw term — a draw reaches it only as a longer block interval | Use the audit's wording | P0 |
+| **GA-12-07** | §6.4 | Disclose the proofless bootstrap window's value (5,050 ZQWX on mainnet over 101 blocks) | **Partial** | The goal bullet now describes the window and its height (`README.md:113-118`) but never states the amount; the matrix row "The genesis grant has no custodian" (`README.md:151`) still says only "there is no premine to hold" | Add the one sentence the audit drafted, beside the goal bullet or the matrix row | P0 |
+
+Cross-audit note: the onboarding reserve is described in four places (`README.md` §1,
+`README.md` §3.3 + matrix, `REBOOTSTRAP.md` §1, `BOOTSTRAP.md` §8), and three different audits
+have now reported a different one of them (11/30 `A-14`/`A-18`, 12/08
+`GA-12-02`/`GA-12-03`/`GA-12-04`, `DEEPSEEK_AUDIT_12_8_26.md` `H-04`). One live page plus four
+pointers closes all of them; patching sentences one audit at a time is why this keeps returning.
+
+## 3. Engineering items still open
+
+| ID | Source | Recommendation | State | Evidence today | Suggested action | Pri |
+| --- | --- | --- | --- | --- | --- | --- |
+| *(no ID)* §2.1 | `SYSTEM_DESIGN_AUDIT_12_3_26.md` §2.1 | Pin the module graph's acyclicity with a test: "a one-line `import sccp.node` inside `chain/` would not be caught today" | **Open** | `tests/architecture/` holds five files: `test_module_boundaries.py` (three package contracts: `config` loads no chess, `protocol.match` loads no web framework, `witness` imports no `miner`), `test_size_budgets.py`, `test_complexity_ratchet.py`, `test_coverage_gates.py`, `test_typecheck_coverage.py`. None walks the import graph, so the property the audit measured (no module-level cycle; one-way edges `serialization`/`errors` → `crypto` → `protocol` → `chain` → actors → `node` → `cli`) is still unpinned | One test that builds the module graph in a subprocess (`pkgutil.walk_packages` + `importlib`) and fails on a cycle or on an edge pointing back up the tiers | P1 |
+| `L-07` (remainder) | `DEEPSEEK_AUDIT_12_8_26.md` §8.6, "still open, deliberately" | Bound `epochs` growth, as `availability`/`reveals` and settled timeout claims already are | **Open** | `chain/retention.py:18-22`: "`epochs` itself is deliberately not swept. A checkpoint at any past epoch … That part of `L-07` stays open on purpose." The other two sweeps landed: `prune_epoch_commitments` / `prune_settled_timeout_claims` (`chain/retention.py:76`, `:49`) are both called from the block-connect path (`chain/block.py:1122-1127`) | It needs a consensus parameter (a window that still keeps a past checkpoint attestable), so it belongs with the next `rules_hash` change rather than a cleanup commit | P1 |
+| `max_fee` | `DEEPSEEK_AUDIT_12_8_26.md` §2.2, §8.6 | A fee ceiling the sender states, so a relay or builder cannot overpay on its behalf | **Open** | `grep -rn max_fee src/sccp` → no hits. A fee is `min_fee`-floored and the wallet computes the amount | Design once: it is a payload plus `NetworkParams` change, therefore a `rules_hash` change | P1 |
+| Witness self-match | `DEEPSEEK_AUDIT_12_8_26.md` §8.6 | Stop the witness *service* co-signing a match it is itself a seat of | **Open** | `witness/service.py` builds and signs a `ClockBundle` for whatever the relay publishes about a match it tracks; nothing compares the bundle's seats with the service's own address. Consensus is safe — `H-03` made the chain refuse such evidence — but the service spends a round on a bundle the chain will drop | Compare the certificate's white/black addresses with the witness's own address before signing and refuse with a reason | P1 |
+| `MINIMUM_LIQUIDITY` | `BUG_REPORT_12_5_26.md` §11 ("what the fixes do not do") | The pool floor is a module constant, so it is not in `rules_hash`: a 0.63.1 and a 0.64.0 node split on the first `create_pool` | **Open** | `chain/dex.py:36` `MINIMUM_LIQUIDITY: Final = 1_000`; no such field in `config.py`, so it is not hashed into the ruleset | Move it into `NetworkParams` with an activation height the next time `rules_hash` moves — the report's own recommendation | P1 |
+| `P-03` | `CODE_REVIEW_12_8_26.md` §4.4, Appendix C | Split `verify_win_proof` (58 branches against the bar of 20) | **Accepted for now** | Appendix C: "Not done, on purpose" — splitting it in the commit that adds a coverage gate would confound which change moved a verdict. The score is recounted by `tests/architecture/test_complexity_ratchet.py` | Its own change, once `T-01`'s gate has been green for a release | P2 |
+| `T-01` (remainder) | §4.3, Appendix C | Consensus-core coverage at 92%, not 86% | **Partial** | `.github/workflows/ci.yml:70` gates `sccp.chain` + `sccp.protocol` at 86; `Makefile:50` reproduces it ("Consensus core gate … audit T-01"). Appendix C: "the gate exists, the 92% target does not" | Raise the floor release by release as tests land; the ratchet prevents a regression | P2 |
+| `C-05` option (b) | §4.1, Appendix C | An upper bound on a header timestamp, via `add(now=...)` | **Accepted for now** | Option (a) landed: `docs/design/PROTOCOL.md` §14.7 states the operational rule and the `HeaderChain` docstring repeats it. Appendix C: "(b) … still open, deliberately" | Revisit only if a light-client CVE class appears — it changes acceptance rules | P2 |
+| `D-11` | `SYSTEM_DESIGN_AUDIT_12_3_26.md` `D-11`, §5.3 item 13 | Split `NodeService` and `State` along the seams (finality, faucet, ingest, indexing) | **Partial** | `D-11`'s own resolution: `tests/architecture/test_size_budgets.py` pins length and method counts and records the extraction order (views → sync → registries); no seam has been extracted yet | Take the first seam when `node/service.py` next needs a feature; the budget test makes growth deliberate | P2 |
+
+## 4. Measurement, goals and operations still open
+
+Nothing here is a code defect. Each row is a claim the corpus says cannot be supported yet, and
+the cheapest way to support it or to stop making it.
+
+| ID | Source | Recommendation | State | Evidence today | Suggested action | Pri |
+| --- | --- | --- | --- | --- | --- | --- |
+| `A-10` + §4.5 | `GOAL_ALIGNMENT_11_30_26.md:352-366`; `SYSTEM_DESIGN_AUDIT_12_3_26.md` §4.4-§4.5; `CAPACITY.md` §4 | Benchmark snapshot and disk growth and publish a retention/archival policy | **Open** | `CAPACITY.md` §4 still says snapshot growth and the per-block mempool scan are "cheap at testnet size and unmeasured at mainnet size". Nothing in `tests/` or `scripts/` records RSS or database size; `sccp chain stats` reports `database_bytes` (`cli/chain.py:147`, `chain/storage.py:365`) but nothing captures it over time | A soak harness that samples `database_bytes` and process RSS per epoch into a CSV, plus a one-page retention/archival statement for operators | P2 |
+| k-ceiling block | `SYSTEM_DESIGN_AUDIT_12_3_26.md` §4.3 | Measure a block at the proof ceiling (`k_max`), not at `k = 3` | **Open** | `CAPACITY.md` §4 lists it as unmeasured. `k_max` appears in tests only as a retarget bound (`tests/unit/test_chain_difficulty.py:148-261`) and a `NetworkParams` sanity check (`test_config.py:376`); nothing builds a block at the ceiling and times it | One benchmark that builds a `k_max` block with maximum-size PGNs and asserts a time budget; record the number in `CAPACITY.md` | P2 |
+| Metrics surface | `docs/design/IMPLEMENTATION_PLAN.md:99` (plan row, not an audit ID) | "Node and relay expose Prometheus metrics; a dashboard and alerts cover stalled height, peer loss, relay failure, mempool growth and faucet abuse" | **Open** | `grep -rn prometheus src/sccp` → no hits; the row is still a plan item. Height, peer count, mempool depth and faucet grants are read through logs and ad-hoc HTTP calls | Either implement it or move the row to "not planned" — an unmet plan row is the kind of drift §2 is about | P2 |
+| 30-day soak | `GOAL_ALIGNMENT_11_30_26.md` §11 P5, `:1038`; `docs/design/IMPLEMENTATION_PLAN.md` §2.1 (`:100`, "Run failure and soak drills") and §3.3 | Run the 30-day testnet soak and use it to decide self-play return, reward variance, time-to-first-win, bond and subsidy | **Open, gated** | `GOAL_ALIGNMENT_12_8_26.md` §6.5 keeps it as the parameter-setting measurement; nothing in the repo runs or records a long-lived net | Externally gated on a stable deployed network; when it starts, the instrument in the `A-10` row is what makes it reportable | P3 |
+| `A-12` | `GOAL_ALIGNMENT_11_30_26.md:427-450` | Witness quorum is a key count, not independent operators: measure/publish operator independence | **Open, partially mitigated by disclosure** | The mechanism still counts seats; `README.md:184` now discloses that witnesses are operator-run and the roster is small, which is the second half of the recommendation. Nothing measures independence | When more than one operator runs witnesses, publish the roster with operator attribution; until then the disclosure stands | P2 |
+| `A-13` | `GOAL_ALIGNMENT_11_30_26.md:448-468` | Disclose the external trust edges; support redundant drand sources and RPC endpoints | **Partial** | Disclosure is thorough (`THREAT_MODEL.md:123`, `:115`, `:128` describe the drand-outage liveness edge and the beacon's pinned verifier). Redundancy is not implemented: `DrandFeed` takes one `base_url` defaulting to a single quicknet host (`node/drand.py:36`, `:46`), and the bridge takes one `rpc_url` (`bridge/config.py:38`, `bridge/eth.py:171-182`) | Redundancy is cheap and local: accept a list of drand hosts with the same pinned key (the verifier already rejects a wrong key or round) and a list of RPC URLs for the bridge with the chain-id check it already does per request | P2 |
+| `A-17` | `GOAL_ALIGNMENT_11_30_26.md:583-605` | External audit, mainnet, and a calibrated security budget before calling the asset safe | **Open, gated** | `README.md:156` marks the matrix row *Partial* ("no mainnet has launched and no external audit has closed"); `docs/design/IMPLEMENTATION_PLAN.md` §2.4 (`:149-152`) records both halves — "Commission external review … The protocol and code have not been independently audited" and "Make the launch decision … an explicit go/no-go record"; `GOAL_ALIGNMENT_12_8_26.md` §6.5 re-lists it as inherited | Not actionable in code; keep the disclosure and do not close the matrix row early | P3 |
+| `A-19` | `GOAL_ALIGNMENT_11_30_26.md:635-645` | Model the post-cap security budget and a minimum viable roster | **Open** | `ECONOMICS.md:50` states there is no tail emission and no fee-funded security budget after the cap; `GOAL_ALIGNMENT_12_8_26.md` §6.5 sharpens it: at launch there are no fees, so the reserve and burn are both zero and the subsidy is the only revenue | A short section in `ECONOMICS.md` with a minimum-roster break-even: seal work, subsidy, and what happens to fork cost when the roster falls below it | P2 |
+| `A-18` | `GOAL_ALIGNMENT_11_30_26.md:607-633` | Disclose the genesis grant's beneficiary and control; replace template keys before genesis freeze | **Partial** | Prices and the three-tranche policy exist in `BOOTSTRAP.md` §8, but the 11/30 text still stands: "The manifest entries are templates, not final custody … remain findings until that replacement is published and the 30-day soak calibrates the bond." Resolved in documentation terms by GA-12-03 | Fold the disclosure into the live reserve page GA-12-03 asks for; the custody handoff is a launch gate, not a code change | P2 |
+| P4 | `GOAL_ALIGNMENT_11_30_26.md` §11 table (`:847`), `A-11` (`:396-426`) | Decentralization hardening: measured independent relays, seeds, witnesses, mirrors | **Open, disclosed** | `README.md:150` marks the matrix row *Partial* ("Venue and operations are decentralized", "the public relay, seed publisher, explorer origin and witness keys are still operator-run"); `data/seeds.json` bundles one publisher ("SCCP testnet project") and one peer. The CLI unions repeatable `--seed-file` documents (`cli/node.py:325-338`, `:502-503`), so a second publisher is a one-file change | Publish a second, independently operated seed document and point the bundled list at both; that is the part of P4 that does not wait on operators | P2 |
+| P5 | `GOAL_ALIGNMENT_11_30_26.md:848` | Audit, soak, parameter freeze, launch decision | **Open by definition** | `docs/design/IMPLEMENTATION_PLAN.md` §2.4 keeps the same gates; `GOAL_ALIGNMENT_12_8_26.md` §9 keeps the order | Nothing to do until P0-P2 close; listed so the corpus's own gate is not quietly forgotten | P3 |
+
+## 5. Closed, applied differently, or accepted — do not re-raise
+
+The point of this section is to stop the same recommendation being re-opened by the next
+reader. Each row is verified in the tree, and each one is something the corpus *did* ask for.
+
+| ID | Source | State | Where it is closed |
+| --- | --- | --- | --- |
+| `D-01` | `SYSTEM_DESIGN_AUDIT_12_3_26.md` | **Applied** | `DEFAULT_STATE_WINDOW = 4` and the `state_window` parameter (`chain/chain.py:35`, `:111`); retained states are bounded by the window rather than one per block |
+| `D-02` | same | **Applied** | Every logical write is one explicit `BEGIN IMMEDIATE` transaction (`chain/storage.py:14-20`, `:114`); `blocks.tip` and `meta.tip` can no longer tear apart |
+| `D-06` | same | **Applied differently** | The snapshot path was made real rather than deleted: `restore` starts from a snapshot instead of genesis and says so (`chain/chain.py:454-470`). The audit allowed either fix |
+| `D-07` | same | **Applied** | `CREATE INDEX … blocks_height` (`chain/storage.py:100`) and `Chain.block_at_height` (`chain/chain.py:320`) — no more parent-walk |
+| `D-08`, `D-12` | same | **Applied differently** | No `sccp/wire` package was created; the DTOs moved into `protocol/` (`MatchView` at `protocol/match.py:35`) and `src/sccp/light/` imports nothing from `sccp.node`, which was the property that mattered |
+| `D-09` | same | **Applied** | `config` imports `sccp.variants` (chess-free) and no longer pulls python-chess (`config.py:14-24`), so the package cycle is gone rather than argued about |
+| `D-13` | same | **Applied** | `src/sccp/node/run.py` is the library entry point and `tests/unit/test_node_run.py` drives the runtime directly |
+| `D-14` | same | **Applied differently** | Feature bits were not added; `NetworkParams.rules_hash` commits every consensus field *including the activation heights* and the genesis header commits that hash — its docstring names `D-14` (`config.py:729-738`) |
+| `D-15` | same | **Applied** | Schema version 2 drops `blocks.tip`; the tip is `meta.tip` and the migration removes the inert column (`chain/storage.py:48`, `:194-209`) |
+| `L-04` | `DEEPSEEK_AUDIT_11_29_26.md` | **Applied** | `deploy/explorer/nginx.conf` sets CSP, `X-Content-Type-Options` and the framing/referrer headers |
+| `L-03` | `DEEPSEEK_AUDIT_11_29_26.md` | **Applied** | Keyfile KDF cost is bounded on both clients: `MIN_SCRYPT_N`/`MAX_SCRYPT_*`/`MAX_SCRYPT_WORK` and the constructor check (`crypto/wallet.py:82-86`, `:128-130`) |
+| `L-03` | `DEEPSEEK_AUDIT_12_3_26.md` | **Applied** | A deposit carries `min_shares` in its allowed payload (`chain/tx.py:530`), the bound is enforced at apply time (`chain/tx.py:982-986`), the wallet defaults it (`wallet/service.py:399-410`, floor applied at `:434`), and `PROTOCOL.md:1025` documents it |
+| `A-07` | `GOAL_ALIGNMENT_11_30_26.md` | **Applied** | The goals and the matrix say "decisive only" beside the archive claim (`GOAL_ALIGNMENT_12_8_26.md` §4.2 records the closure) |
+| `A-09` | same | **Accepted (disclosed)** | Permanence is bounded in the goal itself ("only as permanent as the chain's finality", `README.md:103-105`) and marked *Partial* in the matrix (`README.md:145`, "testnet resets still drop games and mainnet has never run"); the remaining gap is mainnet, not wording |
+| `A-20` | same | **Applied** | A light client ships (`src/sccp/light/`), which is the substantive half of "ship a light client or a signed checkpoint feed" |
+| `S-01` | `CODE_REVIEW_12_8_26.md` | **Applied** | Proof replay left the node-wide write lock; two regression tests in `tests/unit/test_node_concurrency.py` |
+| `S-02` | same | **Applied** | Unknown witness coverage now fails closed, logs once per epoch and is visible in `/v1/status` |
+| `S-03` | same | **Applied** (documentation, as recommended) | Two paragraphs in `node/faucet.py`'s docstring: the key is public and the limits are in memory |
+| `S-04` | same | **Accepted (no finding)** | `EthHtlc.sol` came back clean; nothing to do |
+| `PQ-02`…`PQ-06` | `POST_QUANTUM_REVIEW_12_9_26.md` | **Applied** | Appendix A lists each landing spot: `THREAT_MODEL.md` §2/§4/§6, `PROTOCOL.md` 10.5, the `crypto/wallet.py` docstring, and three tests in `tests/unit/test_pq.py` |
+| `PQ-01` | same | **Blocked** | `THREAT_MODEL.md` §6 records the accepted risk and the trigger. Re-checked today: the venv's `cryptography` 50.0.2 exposes `asymmetric.mldsa`/`mlkem` and no `slhdsa`; the review checked 51.0.1, which is also still without it. Hand-rolled SPHINCS+ in consensus code stays refused. **Decide before genesis** whether a third leg is a launch blocker; after genesis it is a hard fork |
+| `F-10`, `F-11` | `DEEPSEEK_AUDIT_11_28_26.md` | **Accepted** | Recorded as informational design observations with no action; nothing since has made them actionable |
+| `H-01`…`H-06`, `C-01`, `P-02`, `T-02`…`T-04`, `Y-01`…`Y-04` | five documents | **Applied** | Each has its own fix row in the originating appendix (`CODE_REVIEW_12_8_26.md` Appendix C, `DEEPSEEK_AUDIT_12_6_26.md` §2, `DEEPSEEK_AUDIT_12_8_26.md` §2, `POST_QUANTUM_REVIEW_12_9_26.md` Appendix A) |
+
+## 6. Overlaps and one contradiction
+
+The corpus is not redundant, but seven subjects are reported from different angles. Doing them
+per-audit is what produces the drift in §2; doing them per-subject is one change each.
+
+| Subject | Who reported it | Consolidation |
+| --- | --- | --- |
+| The finality weight | `GA-12-05` (12/08), `A-16`'s parameter work (11/30), `DEEPSEEK_AUDIT_12_8_26.md` `H-05`/`C-04` (code side) | One edit set: `NO_BOND.md` §4/§8/§10 + `THREAT_MODEL.md:16` + `README.md:792-794`. The code is finished (`config.py:600`, `chain/finality.py:125-141`); only the prose lags. This is the corpus's only **direct contradiction**: three pages state a weight the code rejects as an attack |
+| The onboarding reserve | `A-14`/`A-18` (11/30), `H-04` (12/08 security), `GA-12-02`/`GA-12-03`/`GA-12-04` (12/08 goals) | One live page (reserve mechanics, fill rate, identity cost) with four pointers. The security audit's `H-04` and the goal audit's `GA-12-04` are the same defect: the README's identity-cost argument is no longer the mechanism |
+| Post-bond economics and cost accounting | `A-05` (incentive unproven), `A-14` (premine), `A-16` (finality gadget), `A-18`, `A-19` (11/30) vs `GOAL_ALIGNMENT_12_8_26.md` §2.2 arithmetic (`GA-12-01`) and `ECONOMICS.md` | The 11/30 numbers describe a bond that no longer exists; the 12/08 arithmetic (reserve fill rate, the 5,050 window, no fees at launch) supersedes them. `ECONOMICS.md` should cite §2.2 rather than restate the pre-`NO_BOND` figures, and `A-05`/`A-19` both resolve into the soak and the break-even section |
+| External trust edges | `A-13` (11/30), `H-04` (12/08, bridge RPC), `PQ-03` (12/09, quantum beacon) | One disclosure set (`THREAT_MODEL.md` §2/§4/§6) plus one code change: a *list* of drand hosts and RPC endpoints instead of one each |
+| Measurement of a long run | `CAPACITY.md` §4, `SYSTEM_DESIGN_AUDIT_12_3_26.md` §4.4-§4.5, `docs/design/IMPLEMENTATION_PLAN.md:99`, `GOAL_ALIGNMENT_11_30_26.md:1038` | One harness. Four documents describe the same soak with three different metric lists, and the union (height, peers, mempool, faucet, RSS, disk) is what should be recorded once |
+| Deliberate divergences that will look like open items | `SYSTEM_DESIGN_AUDIT_12_3_26.md` item 9 (feature bits) vs `D-14`'s `rules_hash`; `POST_QUANTUM_REVIEW_12_9_26.md` `PQ-04` vs `PROTOCOL.md` 10.5 | Not work: bookkeeping. Both are recorded in §5 so a future reader does not re-open them, and both are *pairs* — `THREAT_MODEL.md` §6 and `PROTOCOL.md` 10.5 must move together, as must `UPGRADE.md` and `rules_hash` |
+| "Sybil resistance is economic" prose | `A-06` (three sentences overclaim, 11/30), `A-11` (deployment is not decentralized), `GA-12-04` (12/08) | Four passages make the same argument (`README.md` §1 matrix, §3.3, §8, `NO_BOND.md` §4-6); three are stale. Make §3.3 canonical and have the other three point at it |
+
+## 7. Prioritized backlog
+
+Every row is one unit of work; "closes" lists the IDs from §2-§5 it retires. The ordering follows
+what `GOAL_ALIGNMENT_11_30_26.md` §11 and `GOAL_ALIGNMENT_12_8_26.md` §9 already imply, with the
+documentation batch pulled ahead of everything because it is the only P0 left.
+
+| Pri | Work | Closes | Effort |
+| --- | --- | --- | --- |
+| **P0** | One documentation batch: a live reserve/identity page, `BOOTSTRAP.md` retitled as history with its dead link and hash removed, the fill rate, the identity-cost wording, the finality weight in three places (including `README.md:792-794`), the draw-rate sentence, the 5,050 disclosure | `GA-12-02` … `GA-12-07`, `A-18` (doc half) | 1 day |
+| **P1** | Module-graph acyclicity test in `tests/architecture/` | `SYSTEM_DESIGN_AUDIT_12_3_26.md` §2.1 | 2 hours |
+| **P1** | Witness service refuses to co-sign a match it is a seat of | `DEEPSEEK_AUDIT_12_8_26.md` §8.6 (witness guard) | 2 hours |
+| **P1** | The next `rules_hash` change carries three consensus edits together: `epochs` retention window, `max_fee`, `MINIMUM_LIQUIDITY` into `NetworkParams` | `L-07` remainder, `max_fee`, `BUG_REPORT_12_5_26.md` §11 | 1-2 weeks, coordinated |
+| **P1** | Decide whether `PQ-01` blocks genesis. If it does, budget the third signature leg now; if it does not, record the waiver in `THREAT_MODEL.md` §6 | `PQ-01` | a decision, then weeks if taken |
+| **P2** | Raise the consensus-core coverage floor 86 → 92 in steps, then split `verify_win_proof` | `T-01`, `P-03` | weeks, incremental |
+| **P2** | One measurement harness: height, peers, mempool, faucet grants, process RSS and DB growth per epoch, plus a `k_max` block benchmark; record both in `CAPACITY.md` §4 with a retention/archival statement | `A-10`, `SYSTEM_DESIGN_AUDIT_12_3_26.md` §4.3-§4.5, `docs/design/IMPLEMENTATION_PLAN.md:99` (or move that row to "not planned") | 1 week |
+| **P2** | Redundant drand hosts and RPC endpoints (a list, not one URL) | `A-13` | 2 days |
+| **P2** | A second, independently operated seed document, with the bundled list pointing at both | `A-11`, P4 | hours, needs a second operator |
+| **P2** | Minimum-roster break-even section in `ECONOMICS.md`, citing `GOAL_ALIGNMENT_12_8_26.md` §2.2 for the launch numbers | `A-19`, `A-05` | 2 days |
+| **P2** | Extract the first `D-11` seam (views) when `node/service.py` next changes | `D-11` | 1 week, opportunistic |
+| **P3** | 30-day soak, then parameter freeze, external audit and the go/no-go | P5, `A-05`, `A-17`, the soak row | 6-12 weeks, gated |
+| **P3** | Custodian handoff: three real keys replace the templates, new genesis hash published | `A-18` (launch gate) | gated |
+| **P3** | Revisit `C-05` (b) and `A-12` only if their premises change (a light-client CVE class; more than one witness operator) | `C-05` (b), `A-12` | — |
+
+Three things the corpus says **not** to do, restated so they are not mistaken for omissions: do
+not hand-roll SPHINCS+ in consensus code (`POST_QUANTUM_REVIEW_12_9_26.md` §4), do not add a
+feature-bit mechanism beside `rules_hash` (`D-14`'s resolution), and do not tighten a light-client
+acceptance rule as part of a review response (`C-05` option (a) stands alone).
+
+## 8. Coverage — what each document leaves behind
+
+Counted from the ID ranges in `docs/audits/README.md`. "Open" means listed in §2-§4 above;
+everything else in the range is applied, accepted or blocked per §5.
+
+| Document | IDs it opened | Still open or partial today |
+| --- | --- | --- |
+| `DEEPSEEK_AUDIT_11_28_26.md` | `F-01` … `F-13` | none (`F-10`, `F-11` accepted as informational) |
+| `DEEPSEEK_AUDIT_11_29_26.md` | `H-01`, `M-02`, `L-03`, `L-04`, `I-05`, `I-06` | none |
+| `GOAL_ALIGNMENT_11_30_26.md` | `A-01` … `A-21` | `A-05` (folded into the soak and the break-even section), `A-10`, `A-12`, `A-13`, `A-17`, `A-18`, `A-19`, P4, P5 (`A-09` accepted by disclosure) |
+| `CODE_REVIEW_12_3_26.md` | `H-01`, `M-02`, `M-03`, `L-04`, `I-05` … `I-08` | none (`I-05` is `C-05` in the 12/08 review; only option (b) is open) |
+| `DEEPSEEK_AUDIT_12_3_26.md` | `C-01`, `H-02`, `L-03` … `L-05`, `I-06`, `I-07` | none |
+| `SYSTEM_DESIGN_AUDIT_12_3_26.md` | `D-01` … `D-15` | the §2.1 acyclicity test (no ID); `D-11` partial; its capacity rows are counted under `A-10` |
+| `BUG_REPORT_12_3_26.md` | `H-01`, `M-02`, `L-03` | none |
+| `BUG_REPORT_12_5_26.md` | `H-01`, `H-02`, `M-03`, `L-04`, `I-05` | `MINIMUM_LIQUIDITY` outside `NetworkParams` (from its §11) |
+| `DEEPSEEK_AUDIT_12_6_26.md` | `C-01`, `H-02`, `L-03` … `L-06`, `I-06`, `I-07` | none (its `L-07` note points at the 12-08 remainder) |
+| `BUG_REPORT_12_8_26.md` | `H-06`, `M-08` | none |
+| `DEEPSEEK_AUDIT_12_8_26.md` | `C-01`, `H-02` … `H-05`, `L-03` … `L-07`, `I-06`, `I-07` | `L-07` remainder, `max_fee`, witness self-match guard (§8.6) |
+| `GOAL_ALIGNMENT_12_8_26.md` | `GA-12-01`, `A-01`, `A-02`, `A-07`, `A-08`, `A-11`, `A-14`, `A-16`, `A-17`, `A-19` (+ `GA-12-02` … `GA-12-07`) | `GA-12-02` … `GA-12-07` (all six), plus the inherited `A-11`, `A-17`, `A-19` |
+| `CODE_REVIEW_12_8_26.md` | `C-01` … `C-06`, `S-01` … `S-04`, `T-01` … `T-04`, `P-01` … `P-03`, `Y-01` … `Y-04` | `T-01` (the 92% target), `P-03`, `C-05` (b) |
+| `POST_QUANTUM_REVIEW_12_9_26.md` | `PQ-01` … `PQ-06` | `PQ-01` (blocked; decision pending) |
+
+Tally, counted from the tables: §2-§4 hold 19 open, 5 partial and 2 accepted for now (`P-03`,
+`C-05` option (b)); §5 holds 16 applied, 3 applied differently, 3 accepted and 1 blocked (`PQ-01`).
+
+## 9. Method, and what this analysis does not know
+
+Reproduction, from the repository root:
+
+```bash
+grep -n '^## \|^### \|^#### ' docs/audits/*.md          # every heading and ID
+sed -n '/Appendix C/,$p' docs/audits/CODE_REVIEW_12_8_26.md | head -60   # densest status table
+grep -rn 'finality_min_weight' src/sccp/config.py        # the weight, the default, the refusal
+grep -rn 'max(1, wins)' README.md docs/ src/             # where the superseded rule still lives
+grep -rn 'prune_epoch_commitments\|prune_settled_timeout_claims' src/sccp
+grep -rn 'max_fee\|MINIMUM_LIQUIDITY' src/sccp
+ls tests/architecture/
+.venv/bin/python -c "from cryptography.hazmat.primitives.asymmetric import mldsa, mlkem"  # ok
+.venv/bin/python -c "from cryptography.hazmat.primitives.asymmetric import slhdsa"        # ImportError
+```
+
+Limits, stated plainly:
+
+* **No probe was re-run.** The executable reproductions in `probes/` (`S-01`'s lock hold, the
+  cold-start runs) were taken as reported; this analysis re-read code and documents, not timings.
+* **"Applied" is a reading, not an execution.** Every citation points at the line that does the
+  thing; nothing here re-runs the named test. Where an appendix's own verdict was "partly", it is
+  reproduced as *Partial* rather than upgraded.
+* **Line numbers move.** They are correct as of this tree and drift with the next edit; the symbol
+  names beside them are the durable part.
+* **Doc drift beyond the checklist is not exhaustive.** `GA-12-05`'s `README.md:792-794` was found
+  by grepping for the superseded rule across `docs/`, which is cheap; the same sweep was not run
+  for every claim on every page, so more drift of that kind may exist. The P0 row in §7 (one
+  canonical page per mechanism, pointers elsewhere) is what shrinks that surface.
