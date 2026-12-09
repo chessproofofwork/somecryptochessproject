@@ -5,48 +5,17 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
-## [Unreleased]
-
-The consensus core's coverage floor reaches the 92% the 2026-12-08 review asked
-for, by writing the tests that were missing rather than by moving the number.
-
-### Changed
-
-- **The consensus-core coverage gate is 92%, not 86% (`T-01`).** The floor lives
-  in three places and they move together: `.github/workflows/ci.yml` (the step
-  CI runs), `Makefile: cov-consensus` (the target a developer runs) and
-  `tests/architecture/test_coverage_gates.py`, which asserts that CI still gates
-  `sccp.chain` + `sccp.protocol`, that no floor is ever *lowered*, and that a
-  Makefile target reproduces each one. The measured value is 92.15% over 6,334
-  statements and 2,458 branches; the gate now holds that instead of the 86.9% it
-  landed at.
-- **`TimeControlPeriod` is exported.** It is the element type of
-  `TimeControl.periods` and every caller that builds a multi-period control needs
-  it, so leaving it out of `sccp.protocol.models.__all__` made the public model
-  surface narrower than the models themselves.
-
-### Tests
-
-- **Twelve refusal suites for the consensus core**, taking `sccp.chain` +
-  `sccp.protocol` from 86.9% to 92.15% and the whole suite from 1,909 to 2,157
-  tests. Each one is the *other* half of a module whose happy path was already
-  covered: `test_chain_genesis_document` (one case per shape the genesis parser
-  and applier refuse, because a genesis hash is a network's identity),
-  `test_verification`'s proof and context refusals (certificate binding, seat
-  binding, replay, duplicate claims), `check_proof`'s rule set in
-  `test_chain_block` (variant, roster, claim window, low-ply, duplicate
-  settlement), the timeout claim/dispute/slash evidence, `test_beacon_refusals`,
-  `test_clocks_refusals` (tags, controls, moves, checkpoints),
-  `test_pairing_refusals`, `test_opening_ref_refusals`, `test_state_tree_refusals`
-  (proof steps, leaves and branches), `test_chain_record_validation` (a snapshot is
-  an input), `test_chain_pool_math` and `test_protocol_model_refusals`.
-
 ## [0.76.0] - 2026-12-09
 
 The documentation batch for the 2026-12-08 goal audit, two of the small
 structural items the earlier audits left open, and the two P1 rows that were
 waiting on a decision rather than on time: the coordinated consensus bundle and
 the post-quantum genesis decision.
+
+It also closes the coverage half of `T-01`. The consensus core's floor goes
+86% → 92%, and it goes up because the missing tests were written rather than
+because the number moved: twelve refusal suites took `sccp.chain` +
+`sccp.protocol` from 86.9% to 92.20% and the suite from 1,909 to 2,158 tests.
 
 The bundle is the part to read carefully. It changes three consensus rules at
 once, on purpose, so the `rules_hash` moves once and the genesis documents are
@@ -86,6 +55,23 @@ document the README called history and, in part, nowhere at all.
   and tests that it does, because `sccp.errors` is exactly that case: it names
   `chain`, `light` and `protocol` failure classes for annotations only and must
   keep loading none of them at runtime.
+- **Twelve refusal suites for the consensus core (`T-01`).** Each one is the
+  *other* half of a module whose happy path was already covered, so the suite now
+  pins what the code refuses as well as what it accepts:
+  `test_chain_genesis_document` (one case per shape the genesis parser and
+  applier refuse, because a genesis hash is a network's identity),
+  `test_verification`'s proof and context refusals (certificate binding, seat
+  binding, replay, duplicate claims), `check_proof`'s own rule set in
+  `test_chain_block` (variant, roster, winner-is-miner, claim window, low-ply,
+  duplicate settlement), the timeout claim/dispute/slash evidence,
+  `test_beacon_refusals`, `test_clocks_refusals` (control tags, control bounds,
+  move bounds, checkpoint witnesses), `test_pairing_refusals`,
+  `test_opening_ref_refusals`, `test_state_tree_refusals` (proof steps, leaves and
+  branches), `test_chain_record_validation` (a snapshot is an input, so every
+  record in it re-validates), `test_chain_pool_math` (idempotent removals,
+  cross-network proofs, `Difficulty` bounds) and `test_protocol_model_refusals`
+  (the model layer raises `ValidationError` where the chain raises
+  `ProtocolError`).
 
 ### Security
 
@@ -98,8 +84,42 @@ document the README called history and, in part, nowhere at all.
   covers it by running a witness whose key is the white seat of the match it is
   asked to observe.
 
+### Fixed
+
+- **A claim could name its own claimant as the flagged seat (`chain/timeout.py`).**
+  The "a seat cannot flag itself" refusal compared `flagged`, a colour, with
+  `claim.last_move.seat`, an address, so it could never fire -- and nothing after
+  it caught the case either: `claimant_ms` is read from the seat *other* than the
+  flagged one, so a receipt naming the claimant passed both clock checks. Such a
+  claim really was accepted, against nothing worse than well-formed evidence: a
+  real, witness-signed receipt of the claimant's own zero clock
+  (`tests/unit/test_chain_timeout.py: test_a_seat_cannot_flag_itself`, which fails
+  with "DID NOT RAISE" on the old code). The comparison is now
+  `final.seat == claim.last_move.seat`, address against address.
+
+  The accepted claim opened a record whose `accused` is the claimant itself, and an
+  open claim on a match blocks every other one for the whole dispute window
+  (`timeout.py:215`), so the effect was a self-inflicted forfeit record plus an
+  hour (mainnet) in which the opponent could not file a genuine claim. No claim
+  that honest play produces changes verdict -- the claimant is the seat that signed
+  the last move, and a receipt naming that seat says nothing about the opponent.
+  `rules_hash` does not move (it hashes `NetworkParams`), and 0.76.0 is still
+  before genesis, so no activation height is needed.
+
 ### Changed
 
+- **The consensus-core coverage gate is 92%, not 86% (`T-01`).** The floor lives
+  in three places and they move together: `.github/workflows/ci.yml` (the step CI
+  runs), `Makefile: cov-consensus` (the target a developer runs) and
+  `tests/architecture/test_coverage_gates.py`, which asserts that CI still gates
+  `sccp.chain` + `sccp.protocol`, that no floor is ever *lowered*, and that a
+  Makefile target reproduces each one. The measured value is 92.20% over 6,334
+  statements and 2,458 branches; the gate now holds that instead of the 86.9% it
+  landed at. `docs/audits/META_ANALYSIS_12_9_26.md` records `T-01` as done.
+- **`TimeControlPeriod` is exported.** It is the element type of
+  `TimeControl.periods` and every caller that builds a multi-period control needs
+  it, so leaving it out of `sccp.protocol.models.__all__` made the public model
+  surface narrower than the models themselves.
 - **`BOOTSTRAP.md` is now pre-11/30 history.** It is retitled, its banner says no
   line in it is a current instruction, its dead `genesis/mainnet-premine.json`
   link is gone and its `8e32ae…` pin is marked retired with the current pin named

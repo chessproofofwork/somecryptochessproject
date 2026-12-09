@@ -691,13 +691,41 @@ def test_a_flag_receipt_must_belong_to_the_claim(signed_match: Any, timeout_stat
         timeout.validate_claim(timeout_state, tx, HEIGHT)
 
 
-# ``validate_claim`` also carries a "a seat cannot flag itself" refusal, and it is
-# unreachable: ``flagged`` is a colour and ``claim.last_move.seat`` is an address, so
-# the comparison below it is never true. The rule it states is enforced by the
-# witness filter instead -- ``independent_witness_keys`` removes both certificate
-# seats, so a seat can never supply the quorum that proves its own forfeit (H-03).
-# There is deliberately no test for it here: a test would have to fabricate a
-# ``SignedMove`` whose ``seat`` is a colour, which no honest caller can produce.
+def test_a_seat_cannot_flag_itself(signed_match: Any, timeout_state: State) -> None:
+    """The claimant signed the last move, so it cannot also be the flagged seat.
+
+    The evidence is otherwise well formed -- a real receipt from the standing
+    witness at the ply right after the claimant's move -- so the refusal that fires
+    is the self-flag rule and not a later signature or clock-amount check. Until
+    this comparison used ``final.seat`` (an address) rather than ``flagged`` (a
+    colour) it could never be true, and such a claim was accepted: ``claimant_ms``
+    is read from the seat *other* than the flagged one, so both clock checks
+    passed.
+    """
+    certificate = signed_match.certificate
+    carol = signed_match.accounts["carol"]
+    receipt = sign_receipt(
+        FlagReceipt(
+            match_id=certificate.match_id,
+            ply=len(certificate.opening.moves) + 1,
+            seat=certificate.white,
+            received_at_ms=1_000_000,
+            white_ms=0,
+            black_ms=1_500_000,
+        ),
+        carol.keypair,
+        network=certificate.network,
+    )
+    evidence = build_clock_evidence(
+        network=certificate.network,
+        time_control=FIXED_TIME_CONTROL,
+        receipts=(),
+        final=receipt,
+        signers=((carol.address, carol.keypair),),
+    )
+    tx = _claim_tx(signed_match, evidence=evidence)
+    with pytest.raises(TimeoutClaimError, match="cannot flag itself"):
+        timeout.validate_claim(timeout_state, tx, HEIGHT)
 
 
 def test_a_flag_receipt_must_name_a_seat_of_the_certificate(
