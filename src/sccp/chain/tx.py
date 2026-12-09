@@ -244,7 +244,7 @@ ONBOARDING_TX_TYPES: frozenset[TxType] = frozenset(
 These are the three transactions a miner submits to become matchable
 (``register`` -> ``availability`` -> ``reveal``). They are the only types the
 onboarding reserve may pay a fee for; every other type still has to cover its own
-fee from the sender's balance (docs/design/BOOTSTRAP.md).
+fee from the sender's balance (docs/design/ONBOARDING.md).
 """
 
 
@@ -277,7 +277,7 @@ def _onboarding_sponsored(
     sender cannot cover the fee but whose reserve can. A funded account is never
     sponsored, so the reserve cannot be drained by someone who could simply pay,
     and it only ever spends fees that other participants already paid into it --
-    it mints nothing (docs/design/BOOTSTRAP.md).
+    it mints nothing (docs/design/ONBOARDING.md).
 
     The sponsored fee is capped at :attr:`~sccp.config.NetworkParams.min_fee`:
     the reserve pays the *onboarding* price, never an amount the newcomer names.
@@ -511,7 +511,13 @@ def _credit_trade_asset(state: State, address: str, asset: str, amount: int) -> 
 # -- per-type validation ------------------------------------------------------
 
 ALLOWED: dict[TxType, frozenset[str]] = {
-    TxType.TRANSFER: frozenset({"to", "amount", "asset", "public_key"}),
+    # ``max_fee`` is the sender's own fee ceiling (PROTOCOL.md 10.2): an optional
+    # key every value-moving type accepts and no witness type does, because it
+    # exists for a transaction a service builds and the sender signs -- a builder
+    # that raises ``fee`` above the stated ceiling is refused rather than trusted.
+    # It is enforced once, in ``validate_transaction``, next to the network's own
+    # ``fee_ceiling``.
+    TxType.TRANSFER: frozenset({"to", "amount", "asset", "public_key", "max_fee"}),
     TxType.REGISTER: frozenset({"public_key", "engine", "variant"}),
     TxType.REGISTER_WITNESS: frozenset({"public_key"}),
     TxType.UPDATE_REGISTRATION: frozenset({"engine", "public_key"}),
@@ -525,11 +531,13 @@ ALLOWED: dict[TxType, frozenset[str]] = {
     ),
     TxType.SLASH_EVIDENCE: frozenset({"proof_id", "evidence", "public_key"}),
     TxType.SLASH_EQUIVOCATION: frozenset({"first", "second", "public_key"}),
-    TxType.CREATE_POOL: frozenset({"asset_a", "amount_a", "asset_b", "amount_b", "public_key"}),
-    TxType.ADD_LIQUIDITY: frozenset(
-        {"pool_id", "amount_a", "amount_b", "min_shares", "public_key"}
+    TxType.CREATE_POOL: frozenset(
+        {"asset_a", "amount_a", "asset_b", "amount_b", "public_key", "max_fee"}
     ),
-    TxType.REMOVE_LIQUIDITY: frozenset({"pool_id", "shares", "public_key"}),
+    TxType.ADD_LIQUIDITY: frozenset(
+        {"pool_id", "amount_a", "amount_b", "min_shares", "public_key", "max_fee"}
+    ),
+    TxType.REMOVE_LIQUIDITY: frozenset({"pool_id", "shares", "public_key", "max_fee"}),
     TxType.SWAP: frozenset(
         {
             "pool_id",
@@ -539,11 +547,20 @@ ALLOWED: dict[TxType, frozenset[str]] = {
             "deadline_height",
             "salt",
             "public_key",
+            "max_fee",
         }
     ),
-    TxType.SWAP_COMMIT: frozenset({"commitment", "expires_at_height", "public_key"}),
+    TxType.SWAP_COMMIT: frozenset({"commitment", "expires_at_height", "public_key", "max_fee"}),
     TxType.HTLC_LOCK: frozenset(
-        {"hashlock", "timelock_height", "beneficiary", "amount", "asset", "public_key"}
+        {
+            "hashlock",
+            "timelock_height",
+            "beneficiary",
+            "amount",
+            "asset",
+            "public_key",
+            "max_fee",
+        }
     ),
     TxType.HTLC_CLAIM: frozenset({"htlc_id", "preimage", "public_key"}),
     TxType.HTLC_REFUND: frozenset({"htlc_id", "public_key"}),
@@ -954,13 +971,17 @@ def _validate_create_pool(
     pool_id = dex.pool_id(asset_a, asset_b)
     if pool_id in state.pools:
         _fail(TxFailure.DUPLICATE, f"pool {pool_id} already exists")
-    # The pool locks dex.MINIMUM_LIQUIDITY of its first mint forever, so a first
-    # deposit that cannot fund that floor is not a pool (audit H-01).
-    if not dex.locks_minimum_liquidity(amount_a, amount_b):
+    # The pool locks the network's ``minimum_liquidity`` of its first mint
+    # forever, so a first deposit that cannot fund that floor is not a pool
+    # (audit H-01). The floor comes from the params ``rules_hash`` commits rather
+    # than the module constant, so two nodes that agree on the genesis cannot
+    # disagree about which first deposits are creatable.
+    floor = params.minimum_liquidity
+    if not dex.locks_minimum_liquidity(amount_a, amount_b, minimum_liquidity=floor):
         _fail(
             TxFailure.TYPE,
             f"the initial deposit is too small: a pool locks its first "
-            f"{dex.MINIMUM_LIQUIDITY} shares and mints {dex.initial_shares(amount_a, amount_b)}",
+            f"{floor} shares and mints {dex.initial_shares(amount_a, amount_b)}",
         )
     _require_trade_funds(state, tx.sender, asset_a, amount_a, tx.fee, "the first side")
     _require_trade_funds(state, tx.sender, asset_b, amount_b, tx.fee, "the second side")
@@ -1345,7 +1366,9 @@ def _apply_create_pool(state: State, tx: Transaction, height: int) -> None:
     # The floor is locked: it is counted in ``total_shares`` so every later
     # deposit prices against it, and it is in nobody's ledger so no redemption
     # can ever name it (audit H-01).
-    creator = dex.creator_shares(amount_a, amount_b)
+    creator = dex.creator_shares(
+        amount_a, amount_b, minimum_liquidity=state.params.minimum_liquidity
+    )
     state.pools[pool_id] = Pool(
         pool_id=pool_id,
         asset_a=asset_a,
@@ -1608,6 +1631,39 @@ APPLIERS = {
 # -- public API ---------------------------------------------------------------
 
 
+def _check_fee(params: NetworkParams, tx: Transaction) -> None:
+    """Check ``tx``'s fee against the floor and both ceilings.
+
+    One place for every type (audit C-01): the applier debits the fee for each
+    type it does not close a hash lock for, so a builder and a validator have to
+    agree about it, and so does every type's own validator.
+
+    ``params.fee_ceiling`` is the network's own cap; ``max_fee`` in the payload is
+    the cap the *sender* signed. The effective limit is the smaller of the two,
+    and the stated half is what stops a builder or relay assembling a transaction
+    on someone else's behalf from raising ``fee``: the signature covers the
+    payload, so removing ``max_fee`` to dodge this check produces a different
+    txid and a signature that does not verify.
+    """
+    if tx.fee < params.min_fee:
+        _fail(TxFailure.FEE, f"fee {tx.fee} is below the {params.min_fee}-unit minimum")
+    if params.fee_ceiling is not None and tx.fee > params.fee_ceiling:
+        _fail(
+            TxFailure.FEE,
+            f"fee {tx.fee} is above the network's {params.fee_ceiling}-unit ceiling",
+        )
+    stated = tx.payload.get("max_fee")
+    if stated is None:
+        return
+    if isinstance(stated, bool) or not isinstance(stated, int) or stated < 1:
+        _fail(TxFailure.SCHEMA, "payload field 'max_fee' must be a positive integer")
+    if tx.fee > stated:
+        _fail(
+            TxFailure.FEE,
+            f"fee {tx.fee} is above the {stated}-unit ceiling the sender stated",
+        )
+
+
 def validate_transaction(
     tx: Transaction,
     params: NetworkParams,
@@ -1633,7 +1689,9 @@ def validate_transaction(
     debits it for every type it does not close a hash lock for, so the rule that
     the balance must cover it belongs in one place (audit C-01). Networks with a
     ``balance_invariant_height`` apply it only from that height, so their
-    history replays under the rules it was built with.
+    history replays under the rules it was built with. The fee's two ceilings --
+    the network's ``fee_ceiling`` and the sender's stated ``max_fee`` -- are
+    checked here for the same reason: one place, every type, no gaps.
     """
     if not isinstance(tx, Transaction):
         _fail(TxFailure.SCHEMA, f"expected a Transaction, got {type(tx).__name__}")
@@ -1670,8 +1728,7 @@ def validate_transaction(
             f"nonce {tx.nonce} is ahead of {account.nonce}; transactions must apply in order",
         )
 
-    if tx.fee < params.min_fee:
-        _fail(TxFailure.FEE, f"fee {tx.fee} is below the {params.min_fee}-unit minimum")
+    _check_fee(params, tx)
 
     handler = VALIDATORS.get(tx.type)
     if handler is not None:
@@ -1754,7 +1811,7 @@ def apply_transaction(
                 # A zero-balance newcomer's onboarding fee is paid by the
                 # protocol-owned reserve out of fees other participants already
                 # paid; the debit lands on the reserve, never on a negative
-                # balance (docs/design/BOOTSTRAP.md). The ``min_fee`` cap is inside
+                # balance (docs/design/ONBOARDING.md). The ``min_fee`` cap is inside
                 # ``_onboarding_sponsored``, which this branch and the validator
                 # both call, so the two sides cannot disagree on the amount the
                 # reserve may pay -- an oversized sponsored fee simply fails the

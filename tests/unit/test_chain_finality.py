@@ -454,6 +454,35 @@ def test_finality_state_survives_a_snapshot_round_trip(
     assert restored.state_root() == chain.state.state_root()
 
 
+def test_a_checkpoint_older_than_the_attestation_window_is_refused(
+    live_chain: Any, protocol_accounts: Any
+) -> None:
+    """The bound that makes ``retention.prune_epochs`` safe.
+
+    An epoch record holds the roster a checkpoint is verified against, so the only
+    way to prune records is to bound how old an attested checkpoint may be. The
+    edge is inclusive: at exactly ``attestation_window_epochs`` the checkpoint
+    still verifies, which is the record the sweep keeps.
+    """
+    chain = live_chain.chain
+    block_hash_hex, full = _checkpoint(chain, protocol_accounts)
+    params = chain.params
+    checkpoint = FinalityCheckpoint(height=3, block_hash=block_hash_hex, state=chain.state)
+
+    inside = 3 + params.attestation_window_epochs * params.epoch_length
+    assert verify_attestations(
+        checkpoint, full, network=params.network_id, block_height=inside
+    ).threshold_met
+
+    with pytest.raises(FinalityError, match="epochs old"):
+        verify_attestations(
+            checkpoint,
+            full,
+            network=params.network_id,
+            block_height=inside + params.epoch_length,
+        )
+
+
 def test_one_third_is_not_a_quorum_and_two_thirds_is() -> None:
     assert threshold_reached(1, 3) is False
     assert threshold_reached(2, 3) is True
@@ -729,3 +758,185 @@ def test_a_new_block_invalidates_the_cached_checkpoint(
         mempool=Mempool(params=chain.params, tip_state=chain.state, book=chain.book),
     )
     assert service.latest_finality_checkpoint() == unwalked.latest_finality_checkpoint()
+
+
+def _refuses(finality: FinalitySet, checkpoint: FinalityCheckpoint, **kwargs: Any) -> str:
+    """The message ``verify_attestations`` refuses ``finality`` with."""
+    with pytest.raises(FinalityError) as caught:
+        verify_attestations(
+            checkpoint,
+            finality,
+            network=kwargs.pop("network", checkpoint.state.network),
+            block_height=kwargs.pop("block_height", finality.height + 1),
+        )
+    return str(caught.value)
+
+
+def test_attestations_must_name_the_supplied_checkpoint(
+    live_chain: Any, protocol_accounts: Any
+) -> None:
+    """The chain hands the verifier its own checkpoint; evidence for another one is silence."""
+    chain = live_chain.chain
+    block_hash_hex, full = _checkpoint(chain, protocol_accounts)
+    other_height = FinalityCheckpoint(height=4, block_hash=block_hash_hex, state=chain.state)
+    assert "different checkpoint" in _refuses(full, other_height)
+
+    other_hash = FinalityCheckpoint(height=3, block_hash="ab" * 32, state=chain.state)
+    assert "different checkpoint" in _refuses(full, other_hash)
+
+
+def test_a_checkpoint_must_be_older_than_the_block_carrying_it(
+    live_chain: Any, protocol_accounts: Any
+) -> None:
+    """A block cannot attest to itself: the hash it would attest includes the attestations."""
+    chain = live_chain.chain
+    block_hash_hex, full = _checkpoint(chain, protocol_accounts)
+    checkpoint = FinalityCheckpoint(height=3, block_hash=block_hash_hex, state=chain.state)
+    assert "older than the block" in _refuses(full, checkpoint, block_height=3)
+
+
+def test_a_checkpoint_with_no_eligible_roster_cannot_finalise(
+    live_chain: Any, protocol_accounts: Any
+) -> None:
+    """No roster is not "everyone agrees"; it is nothing to weigh (audit H-05)."""
+    from dataclasses import replace as _replace
+
+    chain = live_chain.chain
+    block_hash_hex, full = _checkpoint(chain, protocol_accounts)
+    empty = _replace(chain.state, epochs={})
+    checkpoint = FinalityCheckpoint(height=3, block_hash=block_hash_hex, state=empty)
+    assert "no eligible finality roster" in _refuses(full, checkpoint)
+
+
+def test_each_attestation_is_checked_before_it_is_counted(
+    live_chain: Any, protocol_accounts: Any
+) -> None:
+    """Network, checkpoint, duplicate and signature are four separate bindings."""
+
+    chain = live_chain.chain
+    block_hash_hex, full = _checkpoint(chain, protocol_accounts)
+    checkpoint = FinalityCheckpoint(height=3, block_hash=block_hash_hex, state=chain.state)
+
+    foreign = sign_attestation(
+        protocol_accounts["alice"].keypair,
+        network="testnet",
+        height=3,
+        block_hash=block_hash_hex,
+        signer=protocol_accounts["alice"].address,
+    )
+    elsewhere = FinalitySet(height=3, block_hash=block_hash_hex, attestations=(foreign,))
+    assert "this block is" in _refuses(elsewhere, checkpoint)
+
+    wrong_block = full.attestations[0].model_copy(update={"block_hash": "ab" * 32})
+    moved = FinalitySet(height=3, block_hash=block_hash_hex, attestations=(wrong_block,))
+    assert "different checkpoint" in _refuses(moved, checkpoint)
+
+    twice = FinalitySet(
+        height=3,
+        block_hash=block_hash_hex,
+        attestations=(full.attestations[0], full.attestations[0]),
+    )
+    assert "attests twice" in _refuses(twice, checkpoint)
+
+    shortened = full.attestations[0].model_copy(update={"signature": "00" * 8})
+    broken = FinalitySet(height=3, block_hash=block_hash_hex, attestations=(shortened,))
+    assert "does not verify" in _refuses(broken, checkpoint)
+
+    impostor = sign_attestation(
+        live_chain.faucet,
+        network=chain.params.network_id,
+        height=3,
+        block_hash=block_hash_hex,
+        signer=protocol_accounts["alice"].address,
+    )
+    forged = FinalitySet(height=3, block_hash=block_hash_hex, attestations=(impostor,))
+    assert "does not verify" in _refuses(forged, checkpoint)
+
+
+def test_a_roster_member_with_a_malformed_key_is_a_refusal_not_a_crash(
+    live_chain: Any, protocol_accounts: Any
+) -> None:
+    chain = live_chain.chain
+    block_hash_hex, full = _checkpoint(chain, protocol_accounts)
+    record = chain.state.epochs[3]
+    roster = dict(record.roster)
+    seat = protocol_accounts["alice"].address
+    roster[seat] = roster[seat].model_copy(update={"public_key": "zz"})
+    from dataclasses import replace as _replace
+
+    chain.state.epochs[3] = _replace(record, roster=roster)
+    checkpoint = FinalityCheckpoint(height=3, block_hash=block_hash_hex, state=chain.state)
+    assert "malformed key or signature" in _refuses(full, checkpoint)
+
+
+def _equivocation_tx(state: Any, network: str, payload: dict[str, Any]) -> Transaction:
+    """A ``slash_equivocation`` transaction carrying ``payload`` from an unrelated sender."""
+    return Transaction(
+        network=network,
+        type=TxType.SLASH_EQUIVOCATION,
+        sender=next(iter(state.accounts)),
+        nonce=0,
+        fee=state.params.min_fee,
+        payload=payload,
+    )
+
+
+def test_equivocation_evidence_must_be_two_attestations_of_one_seat(
+    live_chain: Any, protocol_accounts: Any
+) -> None:
+    """Slashing is irreversible, so every way the evidence can be wrong is an error.
+
+    The two signatures are verified here rather than in the apply step: a bond may
+    only be burned by evidence that actually proves a double signature.
+    """
+    from sccp.chain.finality import validate_equivocation
+
+    chain = live_chain.chain
+    block_hash_hex, _ = _checkpoint(chain, protocol_accounts)
+    alice = protocol_accounts["alice"]
+    bob = protocol_accounts["bob"]
+    state = chain.state.copy()
+
+    def attestation(
+        keypair: Any, signer: str, *, height: int = 3, block_hash: str = block_hash_hex
+    ) -> dict[str, Any]:
+        return sign_attestation(
+            keypair,
+            network=chain.params.network_id,
+            height=height,
+            block_hash=block_hash,
+            signer=signer,
+        ).model_dump(mode="json")
+
+    first = attestation(alice.keypair, alice.address)
+    second = attestation(alice.keypair, alice.address, block_hash="ab" * 32)
+
+    def refuses(payload: dict[str, Any]) -> str:
+        with pytest.raises(FinalityError) as caught:
+            validate_equivocation(
+                state, _equivocation_tx(state, chain.params.network_id, payload), 4
+            )
+        return str(caught.value)
+
+    assert "unknown slash_equivocation payload fields" in refuses(
+        {"first": first, "second": second, "note": "hi"}
+    )
+    assert "not a valid finality attestation" in refuses({"first": [], "second": second})
+    assert "names two different signers" in refuses(
+        {"first": first, "second": attestation(bob.keypair, bob.address, block_hash="ab" * 32)}
+    )
+    assert "same checkpoint height" in refuses(
+        {
+            "first": first,
+            "second": attestation(alice.keypair, alice.address, height=2, block_hash="ab" * 32),
+        }
+    )
+    foreign = {**first, "network": "testnet"}
+    assert "another network" in refuses({"first": foreign, "second": second})
+    assert "does not verify" in refuses(
+        {"first": first, "second": attestation(bob.keypair, alice.address, block_hash="ab" * 32)}
+    )
+    nobody = "sccpt1nobody"
+    assert "no registered public key" in refuses(
+        {"first": {**first, "signer": nobody}, "second": {**second, "signer": nobody}}
+    )

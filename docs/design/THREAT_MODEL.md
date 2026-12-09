@@ -13,10 +13,12 @@ work that would reduce the residual risks is tracked in
 > [`NO_BOND.md`](NO_BOND.md)). Where a row below names a miner or witness bond as
 > a mitigation, the current mechanism is *identity by availability* (a seat is an
 > account that committed availability and revealed its nonce), *finality by
-> settled wins* (`max(1, wins)`), and *burning unvested rewards* plus a ban on
-> equivocation. The residual risks those rows describe are largely unchanged: a
-> free identity still buys no finality weight until it wins games, and self-play
-> still costs the compute it always did.
+> settled wins* (`max(finality_min_weight, wins)`, with the floor at `0` on
+> mainnet and testnet, so a seat that has won nothing carries no weight), and
+> *burning unvested rewards* plus a ban on equivocation. The residual risks those
+> rows describe are largely unchanged: a free identity still buys no finality
+> weight until it wins games, and self-play still costs the compute it always
+> did.
 
 Scope: devnet and testnet as they exist today, with mainnet parameters used only
 where the difference matters (real engines, seal difficulty). The DEX and bridge
@@ -338,6 +340,54 @@ implicit -- *if a peer-reviewed algorithm makes Module-LWE feasible at
 freeze value-bearing issuance and move to address version 2 with a hash-based
 signing leg.* It is an operational trigger, not a scheduled task: nothing in the
 current tree is waiting on scheduled work for it.
+
+**Genesis signature decision (audit PQ-01).** The third leg is **not** in genesis.
+0.76.0 ships one scheme, `0x01` (Ed25519 + ML-DSA-65), and the chain does not
+wait on any dependency to be released. The audit's question was whether to block
+genesis for a hash-diversified identity; the answer taken is to ship on `0x01`
+and treat the SLH-DSA leg as a *migration* with a written price
+(`docs/design/PQ_MIGRATION.md`), because the alternative was to block a date-free
+launch on an upstream release this project does not control -- open PRs, an
+unreleased OpenSSL/rust-openssl SLH-DSA dependency, no milestone -- and because a
+signing API that shipped weeks ago is not what genesis should pin identity bytes
+to.
+
+What that costs, in the four budgets the audit asked for, so the choice is priced
+rather than assumed:
+
+| Budget | Cost of the leg |
+| --- | --- |
+| Wire | FIPS 205 SHA2-128s signatures are 7,856 bytes, so the hybrid blob grows 3,374 → 11,230 bytes (+233%) and the 1 MiB block's signature ceiling falls ~310 → ~93; the fee is a flat floor with no byte term (`chain/tx.py`), so this is *block space*, not a sender charge |
+| CPU | 10³–10⁴× the cost of an Ed25519 verification, **unmeasured in this tree**: no vetted Python implementation is installed, and hand-rolling FIPS 205 is refused by `POST_QUANTUM_REVIEW_12_9_26.md` §4 |
+| Dependency | No *released* `pyca/cryptography` has `slhdsa` (absent in 50.0.2, 51.0.1 and the 52.0.0-dev1 docs), but it is in flight: maintainer PRs #16141/#16142 (opened 2026-12-06) add `asymmetric.slhdsa` for SHA2-128s -- the parameter set `0x02` encodes -- with NIST ACVP vectors, still blocked on an unreleased rust-openssl/OpenSSL 4.0 SLH-DSA and on review, with no milestone. The wait is therefore one or two `cryptography` releases plus a soak, not days. The browser side already carries `@noble/post-quantum/slh-dsa` |
+| Migration | Everything after genesis: address version 2, keyfile version 3, scheme byte `0x02`, `rules_hash` plus an activation height, a dual-verify window, lockstep client releases and 22 references to the literal `3_374` |
+
+Deciding this at the freeze is what keeps the bill small: before genesis the leg
+is a genesis-definition edit, after it is all four budgets at once.
+
+**The re-check that can fail.** At the freeze, `IMPLEMENTATION_PLAN.md` 2.4 re-reads
+whether a pinned, reviewed binding has landed. If it has, the leg goes into
+genesis and this paragraph is replaced by the receipt. If it has not -- the state
+on 2026-12-09 -- genesis ships on `0x01` with the decision above recorded, and the
+migration playbook is the standing plan. Section 4 of `POST_QUANTUM_REVIEW_12_9_26.md`
+owns the "not truly post-quantum" admission this waiver is written against.
+
+The signal to watch is one import, not a mood: a *released* wheel whose
+`cryptography.hazmat.primitives.asymmetric.slhdsa` imports, with a
+vector-checked SHA2-128s key and signature. If that happens **before** the freeze,
+the leg moves *into* genesis, because steps 2 and 3 of the playbook then collapse
+into the genesis definition: a parameter edit instead of address version 2,
+keyfile version 3, a `rules_hash` change, a dual-verify window and a client
+lockstep. If it happens **after** the freeze, the playbook runs as written --
+"in flight upstream" is not by itself a reason to hold a hash, and a genesis that
+waits on somebody else's release calendar is a genesis that can be postponed
+indefinitely.
+
+What 0.76.0 did *not* do is separate: it did not add a second scheme to
+`crypto/pq.py`, a dual-verify path, an address version, a keyfile version, or a
+`rules_hash` term. Scheme byte `0x02` is reserved and rejected by this release
+(`PROTOCOL.md` 10.5, `tests/unit/test_pq.py`), so the migration starts from a
+fixed identifier instead of an open question.
 
 ## 7. Explicit non-goals
 

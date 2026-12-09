@@ -1,6 +1,6 @@
 # Next steps and improvement areas
 
-> Status: protocol v1 through release 0.75.0 is implemented -- the chain, the
+> Status: protocol v1 through release 0.76.0 is implemented -- the chain, the
 > relay, the engine miner, the hybrid wallet, the browser wallet and explorer,
 > variant assets, the native DEX and the HTLC bridge. This is a forward-looking
 > engineering document. It lists the work still needed, in priority order, and
@@ -144,12 +144,17 @@ and the measurement a long testnet run provides.
 
 | Work | Why it matters | Done when |
 | --- | --- | --- |
-| **Freeze mainnet parameters** | `wins_required`, maturity and claim window are provisional. | A reviewed parameter set, regenerated genesis document and published genesis hash are tagged and reproduced from a clean checkout. |
-| **Decide the post-quantum signature shape** | Both signature legs are lattice-based (Ed25519 + ML-DSA-65), so one family carries the whole post-quantum guarantee, and a hash-based third leg is cheapest before genesis (`THREAT_MODEL.md` §6; audit [`PQ-01`](../audits/POST_QUANTUM_REVIEW_12_9_26.md)) | Either address version 2 ships a hash-based leg before genesis -- with a vetted SLH-DSA binding, since `cryptography` exposes none -- or the accept is signed off against the revisit trigger the threat model states |
+| **Decide the post-quantum signature shape** | Both signature legs are lattice-based (Ed25519 + ML-DSA-65), so one family carries the whole post-quantum guarantee, and a hash-based third leg is cheapest before genesis (`THREAT_MODEL.md` §6; audit [`PQ-01`](../audits/POST_QUANTUM_REVIEW_12_9_26.md)) | **Decided 2026-12-09, for 0.76.0:** genesis ships on `0x01` and the leg is a priced migration (`PQ_MIGRATION.md`), with the re-check below. This row has to be settled *before* the freeze, not after: the answer changes the genesis document, so freezing first would pin a hash the decision can invalidate. |
+| **Freeze mainnet parameters** | `wins_required`, maturity and claim window are provisional. | A reviewed parameter set, regenerated genesis document and published genesis hash are tagged and reproduced from a clean checkout. The signature-shape decision above is re-read at this point -- if a pinned, reviewed SLH-DSA binding has landed, the leg goes in and the freeze waits for it; if not, the freeze proceeds on the recorded waiver. |
 | **Commission external review** | The protocol and code have not been independently audited. | Consensus, cryptography, wallet handling and the proof/clock lifecycle have an external review; findings are closed or documented. |
 | **Decide the economics** | Reward variance, pooling, draw incentives and bond sizing are unresolved. | A published economic model states the intended miner behaviour, attack costs and why the chosen parameters are acceptable. |
 | **Rehearse operations** | Mainnet operations need runbooks that have been exercised under failure. | Incident, upgrade, key-rotation, backup/restore and genesis-ceremony runbooks are rehearsed and timed. |
 | **Make the launch decision** | Testnet success does not automatically justify mainnet. | An explicit go/no-go record covers audit results, soak data, legal/licensing review and the option to remain testnet-only. |
+
+[`MAINNET_BLOCKERS.md`](MAINNET_BLOCKERS.md) is this section's executable form: it turns each row
+above into a gate with a "done when" a stranger can check, and adds the four items this table did not
+name — bridge testing, token-creation testing, the country restriction and the sanctions screening
+that the "legal/licensing review" half of the launch decision actually consists of.
 
 ---
 
@@ -216,7 +221,9 @@ and the measurement a long testnet run provides.
   signature plus the matching board or clock evidence, while a resignation or a
   draw needs both seats, because those attest intent rather than a position
   (`protocol/transcript.py`). Nothing separates a fabricated resignation from a
-  real one: that is self-play, priced by engine cost and per-identity fees.
+  real one: that is self-play, priced by engine cost and by the onboarding
+  reserve's inflow rather than by a fee each identity pays
+  (`README.md` §3.3, `docs/design/ONBOARDING.md` §7).
 - **Engine provenance.** The certificate records the binary and the network
   digests the miner loaded, and `--require-pinned-engine` refuses to start on a
   mismatch with `data/engines.json`; but a miner reports its own check, so

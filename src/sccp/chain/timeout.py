@@ -161,7 +161,9 @@ def validate_claim(state: State, tx: Transaction, height: int) -> TimeoutClaimRe
         flagged = "black"
     else:
         _fail("flag receipt does not name a seat of this certificate")
-    if flagged == claim.last_move.seat:
+    # Both are addresses: the claimant is the seat that signed ``last_move``, so a
+    # receipt naming that same seat describes its own clock, not a flag against it.
+    if final.seat == claim.last_move.seat:
         _fail("a seat cannot flag itself")
     if claim.last_move.seat != tx.sender:
         _fail(f"the claim's last move must be signed by the claimant {tx.sender}")

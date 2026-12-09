@@ -141,10 +141,16 @@ Properties this preserves:
 * **Deterministic.** It is read from the checkpoint's own state at the
   checkpoint height, exactly as `eligible_weights` is now, so every node agrees.
 
-Open tuning in §10: the exact weight function (`wins` vs `max(1, wins)` so a
-brand-new winner can still attest; a window; a cap; or wins-since-a-milestone).
-The default is `max(1, wins)` over the eligible roster so a checkpoint with a
-single-win miner still functions with a tiny roster.
+The weight function is settled in §10 (open decision 2) and shipped:
+`weight = max(finality_min_weight, wins)` over the eligible roster, with
+`finality_min_weight = 0` on `MAINNET` and `TESTNET`, so a seat that has won
+nothing carries no weight. A floor of `1` was the first default and it was
+rejected: it is the old seat-count fallback in disguise, and 60 zero-win
+identities outvoted 3 miners with 10 wins each
+(`docs/audits/DEEPSEEK_AUDIT_12_8_26.md` H-05). Devnet keeps `1` so its pinned
+fixtures do not move. There is no window and no cap: no `wins_window` field
+exists, and the retarget reads the epoch record's settled proofs instead. The
+live values are `config.py` and `chain/finality.py: eligible_weights`.
 
 ## 5. Equivocation without a bond: burn the pending rewards, reset the weight
 
@@ -248,13 +254,14 @@ round-robin within a fee tier. A priority fee on the seat-critical transactions
 
 | Area | Location | Change |
 | --- | --- | --- |
-| Finality weight | `finality.py:124–144` `eligible_weights` | weight = `max(1, state.stats(address).wins)` over the eligible roster; remove the `min_bond == 0 → 1` seat-count fallback |
+| Finality weight | `finality.py` `eligible_weights` | weight = `max(finality_min_weight, state.stats(address).wins)` over the eligible roster; the `min_bond == 0 → 1` seat-count fallback is gone, and the floor ships at `0` on mainnet and testnet (§4) |
 | Equivocation | `finality.py` `apply_equivocation`; `timeout.py` `apply_slash` | burn `Account.immature`, reset `miner_stats.wins`, ban; no bond |
 | Witness pay | `block.py` `_apply_proof` + `connect_block` coinbase check (`:1147–1157`) | credit the time-forfeit witnesses from the subsidy slice; subtract from `expected_value` |
 
 **New `NetworkParams`**: `witness_time_forfeit_share_bps` (the subsidy slice;
-e.g. 1000 = 10%), plus the weight-function knobs (`finality_min_weight`,
-`wins_window`). Every one is part of `rules_hash`.
+e.g. 1000 = 10%), plus `finality_min_weight` (shipped at `0` on mainnet and
+testnet; see §4 — there is no `wins_window` field). Every one is part of
+`rules_hash`.
 
 **Upgrade / migration** (per `UPGRADE.md`): this changes `rules_hash`, so it is a
 new genesis. Devnet and testnet reset on deploy; the mainnet launch genesis is
@@ -314,9 +321,11 @@ Each phase is independently shippable and testable; the bond-free chain is only
    the miner set (no separate role at all, but every miner must serve as a
    witness for matches it is not playing). Recommend shipping the first, targeting
    the second.
-2. **Weight function** — `max(1, wins)` (default) vs a capped/windowed variant so
-   an early leader cannot ossify control; and whether to also weight by
-   contiguous epochs-active.
+2. **Weight function** — *closed, shipped.* Settled wins with the floor at `0`
+   on the public networks (`max(finality_min_weight, wins)`), no window and no
+   cap; §4 states why a floor of `1` was rejected. The remaining question is
+   only whether to weight by contiguous epochs-active, which nothing has asked
+   for.
 3. **Time-forfeit share** — `witness_time_forfeit_share_bps` (a starting 1000 =
    10%), and whether to also route a standing cut to `active_witnesses`.
 4. **`availability_lead`** — two epochs today; whether to shorten for faster

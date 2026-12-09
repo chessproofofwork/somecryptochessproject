@@ -110,14 +110,18 @@ matchmaking protocol, the proof format, the anti-collusion rules and the chain.
   operator or external trust edge. Mainnet genesis allocates nothing: there is
   no premine and no custodian to hold one, so every coin is a mined subsidy. A
   new miner can still join a chain with no premine, because a slice of each
-  block's fees funds an onboarding reserve that pays a zero-balance account's
-  first `register`/`availability`/`reveal` fees (fee money is recycled, never
-  minted). That reserve funds identity 2 onwards: it only receives fees somebody
-  already paid, so the very first miner is paid by the bootstrap window instead,
-  which on mainnet runs to height 101 -- the height its own first coinbase
-  matures at -- before any block owes a proof. The rationale is
-  [`NO_BOND.md`](docs/design/NO_BOND.md); the superseded
-  premine policy is kept for history in
+  block's fees (10%) funds an onboarding reserve that pays a zero-balance
+  account's first `register`/`availability`/`reveal` fees; the money is
+  recycled, never minted, and the number of identities it can sponsor is bounded
+  by the rest of the network's fee volume, not by anyone's capital
+  ([ONBOARDING.md](docs/design/ONBOARDING.md)). Two parts of that are worth
+  stating plainly. The reserve only receives fees somebody already paid, so it
+  sponsors identity 2 onwards and fills at 10% of fees -- about 27 settled
+  fee-paying transactions per sponsored newcomer. And the first 101 mainnet
+  blocks need no proof and pay the subsidy, so whoever mines first collects
+  5,050 ZQWX (0.024% of the cap) at zero competitive cost before the proof
+  requirement binds; the window is that long because it has to reach
+  `coinbase_maturity`. The superseded premine policy is kept for history in
   [`BOOTSTRAP.md`](docs/design/BOOTSTRAP.md).
 - **A candidate long-term asset, not a proven one.** Supply is capped at
   21,000,000 ZQWX and issued on a predictable halving schedule; keys are hybrid
@@ -138,7 +142,7 @@ out of scope. "Shipped" does not mean audited or mainnet-proven.
 | 1 | Same rules, not same hardware | **Shipped** | Beacon-derived pairing, colour and opening ([pairing.py](src/sccp/protocol/pairing.py)); engine identity, search limit and hardware are not observed |
 | 1 | Wins are the only paid claim | **Shipped** | `build_win_proof` requires a decisive PGN ([transcript.py](src/sccp/protocol/transcript.py)); only proofs enter a block ([block.py](src/sccp/chain/block.py)); [test_pgn_valid.py](tests/unit/test_pgn_valid.py) |
 | 1 | Permissionless relay admission | **Shipped** | `matchmaker run --roster-source chain --node URL` bootstraps from `/v1/epochs/{e}` and follows later epochs ([epoch_follower.py](src/sccp/miner/epoch_follower.py), [test_epoch_follower.py](tests/unit/test_epoch_follower.py)); a static `relay.json` remains a curated fallback |
-| 1 | Sybil or collusion resistance is cryptographic | **Not planned** | Self-play remains possible; the beacon-chosen pairing, the per-identity availability/reveal fees and the win-weighted finality make it costly but not cryptographic ([NO_BOND.md §4-6](docs/design/NO_BOND.md), [README.md §3.3](README.md#33-self-play-sybils-and-collusion)), and no quality or collusion proof exists |
+| 1 | Sybil or collusion resistance is cryptographic | **Not planned** | Self-play remains possible; the beacon-chosen pairing, the availability/reveal fees (sponsored from an onboarding reserve that 10% of fees fund, so identity cost is bounded by network fee volume) and the win-weighted finality make it costly but not cryptographic ([ONBOARDING.md](docs/design/ONBOARDING.md), [README.md §3.3](README.md#33-self-play-sybils-and-collusion)), and no quality or collusion proof exists |
 | 2 | Decisive games are archived | **Shipped** | Proof-bearing blocks retain PGNs and the exporter reads them ([block.py](src/sccp/chain/block.py), [test_export_block_games.py](tests/unit/test_export_block_games.py)) |
 | 2 | Draws are archived or attested | **Not planned** | Draws never become proofs (`require_win=True`, [transcript.py](src/sccp/protocol/transcript.py)); no draw attestation is planned |
 | 2 | Game quality is a consensus property | **Not planned** | Move quality is not checked ([PROTOCOL.md §9.2](docs/design/PROTOCOL.md#92-why-quality-is-not-arbitrated-on-chain)); "well played" is an off-chain judgement |
@@ -148,7 +152,7 @@ out of scope. "Shipped" does not mean audited or mainnet-proven.
 | 3 | The DEX and bridge have no custodian | **Shipped** | Pool rules are consensus code and the ETH leg is an ownerless HTLC ([dex.py](src/sccp/chain/dex.py), [EthHtlc.sol](contracts/EthHtlc.sol), [test_dex.py](tests/unit/test_dex.py), [test_bridge_eth.py](tests/unit/test_bridge_eth.py)) |
 | 3 | Any node validates the chain | **Shipped** | Full nodes replay signatures, pairings, PGNs, claims and state roots ([verification.py](src/sccp/protocol/verification.py), [test_chain_block.py](tests/unit/test_chain_block.py)) |
 | 3 | Venue and operations are decentralized | **Partial** | The public relay, seed publisher, explorer origin and witness keys are still operator-run ([seed list](data/seeds.json)); independent relays, seeds, witnesses and mirrors are planned |
-| 3 | The genesis grant has no custodian | **Shipped** | Mainnet has no genesis allocation: there is no premine to hold ([make_genesis.py](scripts/make_genesis.py), [NO_BOND.md](docs/design/NO_BOND.md)). Every coin is a mined subsidy |
+| 3 | The genesis grant has no custodian | **Shipped** | Mainnet has no genesis allocation: there is no premine to hold ([make_genesis.py](scripts/make_genesis.py), [NO_BOND.md](docs/design/NO_BOND.md)). Every coin is a mined subsidy, though the first 101 blocks need no proof and pay it to whoever mines them -- 5,050 ZQWX, [ONBOARDING.md §2](docs/design/ONBOARDING.md) |
 | 4 | Supply is capped and issuance is predictable | **Shipped** | `21,000,000` cap and halving schedule in [config.py](src/sccp/config.py); [test_chain_block.py](tests/unit/test_chain_block.py) |
 | 4 | Keys are post-quantum hybrids with no fallback | **Shipped** | Version-1 addresses require Ed25519 + ML-DSA-65 ([keys.py](src/sccp/crypto/keys.py), [test_pq.py](tests/unit/test_pq.py)) |
 | 4 | Consensus is verifiable from the chain | **Shipped** | Blocks, proofs, transactions, DEX and timeouts replay from the public record ([verification.py](src/sccp/protocol/verification.py), [test_chain_block.py](tests/unit/test_chain_block.py)) |
@@ -268,12 +272,17 @@ it uses layered economic and structural defences:
    never expires, so an identity keeps paying availability/reveal fees and must
    settle real wins to gain finality weight; contradictory clock receipts and
    equivocation forfeit unvested rewards and reset that weight
-   (`docs/design/NO_BOND.md` §4-6). There is no quality or collusion fraud proof.
+   (`docs/design/NO_BOND.md` §4-6). The fee is not a barrier the newcomer has to
+   fund itself: the onboarding reserve pays it for a zero-balance account out of
+   10% of block fees, so what bounds the number of identities is the rest of the
+   network's fee volume, not an attacker's capital
+   ([ONBOARDING.md](docs/design/ONBOARDING.md) §5 and §7). There is no quality or
+   collusion fraud proof.
 2. **Pairing.** The beacon picks the pairing and nothing else moves it. Two
    identities that share a `/24` prefix, an ASN or a funding account meet
    whenever the draw says so, and a rematch is played like any other game.
    Those clustering signals are reportable off chain but never steer a pair
-   ([WHITEPAPER §10.5](docs/design/WHITEPAPER.md#105-collusion-signals-why-funder-subnet-and-asn-stay-off-the-chain)).
+   ([WHITEPAPER §10.5](docs/design/WHITEPAPER.md#105-collusion-signals-reported-off-chain-never-acted-on)).
 3. **Co-signatures.** The loser must sign the finished transcript to complete a
    proof. Refusing leaves the game without a valid proof; there is no separate
    match stake, and a liveness failure is not slashed.
@@ -305,9 +314,11 @@ see [§9.2](docs/design/PROTOCOL.md#92-why-quality-is-not-arbitrated-on-chain).
 
 Most games between equal strong engines are draws. Draws earn no credit and do
 not produce a proof. The matchmaker simply schedules another round with a new
-opening against a new opponent. Difficulty retargeting accounts for the observed
-draw rate, and a miner's reward variance is expected to be high. Pools are
-future work.
+opening against a new opponent. A draw costs a round, not a proof, and it
+reaches difficulty only as a slower block interval: `chain/difficulty.py` has no
+draw term, and the `wins_required` retarget reads a window in which fewer proofs
+were settled, not a draw count. A miner's reward variance is expected to be
+high. Pools are future work.
 
 ### 3.6 Difficulty
 
@@ -360,15 +371,19 @@ All values above are provisional and live in `src/sccp/config.py`.
 Mainnet is planned to launch with **standard-chess mining first**. Genesis
 allocates **nothing**: there is no premine and no custodian, so every ZQWX and
 C960 is a mined subsidy (the superseded three-tranche policy is kept for history
-in [`docs/design/BOOTSTRAP.md`](docs/design/BOOTSTRAP.md)). Because registration
+in [`docs/design/BOOTSTRAP.md`](docs/design/BOOTSTRAP.md); the live mechanism is
+[`docs/design/ONBOARDING.md`](docs/design/ONBOARDING.md)). Because registration
 is bond-free and never expires, a miner needs no startup capital beyond
 transaction fees, and a slice of each block's fees funds an **onboarding
 reserve** (`onboarding_rebate_bps`, 10% on testnet and mainnet) that pays a
 zero-balance account's first `register`/`availability`/`reveal` fees - recycling
-fees, never minting. The reserve onboards identity 2 onwards; the first miner is
-funded by the bootstrap window itself, which on mainnet runs to height 101 so
-that its first coinbase has matured before any block owes a proof. A further
-slice is **burned** (`fee_burn_bps`, 10%), so both
+fees, never minting. The reserve onboards identity 2 onwards and fills at 10% of
+fees, so one sponsored newcomer needs about 27 settled fee-paying transactions
+first; the first miner is funded by the bootstrap window itself, which on mainnet
+runs to height 101 so that its first coinbase has matured before any block owes a
+proof -- the 5,050 ZQWX those 101 proofless blocks pay is the chain's one
+non-competitive grant. A further slice is **burned** (`fee_burn_bps`, 10%), so
+both
 networks route 10% to the reserve and 10% to the burn and leave the miner the
 remaining 80% of fees plus the subsidy. How a network with no premine re-seeds
 itself after every miner leaves is in
@@ -389,7 +404,7 @@ Anvil (chain id `31337`), testnet to Sepolia (`11155111`) and mainnet to Ethereu
 
 ## 5. Repository layout
 
-Every module below ships in the 0.75.0 tree. Comments name the module's main
+Every module below ships in the 0.76.0 tree. Comments name the module's main
 responsibility rather than a construction phase.
 
 ```text
@@ -410,6 +425,7 @@ responsibility rather than a construction phase.
 │   │   ├── PROTOCOL.md               # normative wire formats and consensus rules
 │   │   ├── WHITEPAPER.md             # the implementation end to end, in prose
 │   │   ├── BIG_PICTURE.md            # wallet, bridge, DEX and variant-token design
+│   │   ├── ONBOARDING.md             # the reserve, the fee burn, the first-identity window
 │   │   ├── BOOTSTRAP.md              # historical: superseded premine/tranche policy
 │   │   ├── THREAT_MODEL.md           # adversary model and residual risk
 │   │   ├── ECONOMICS.md              # issuance, fee routing, reward variance, attack cost
@@ -783,16 +799,23 @@ The prioritized list, acceptance criteria and improvement areas are in
 - **Move quality is not checked at all.** A proof is valid if the game replays;
   how well it was played never enters validation. A bad engine prices itself out
   by losing, and no panel is asked to judge intent.
-- **Sybil resistance is economic.** The beacon-chosen pairing, the per-identity
+- **Sybil resistance is economic.** The beacon-chosen pairing, the
   availability/reveal fees and the win-weighted finality raise the cost of
-  self-play; they do not make it impossible. The funder/subnet/ASN
-  clustering signals are reportable off chain and are deliberately never chain
-  state, and nothing in consensus steers a pair away from a rematch
-  ([WHITEPAPER §10.5](docs/design/WHITEPAPER.md#105-collusion-signals-why-funder-subnet-and-asn-stay-off-the-chain)).
+  self-play; they do not make it impossible. The fees are themselves sponsored
+  for a zero-balance identity, so the binding constraint is the network's fee
+  volume rather than an attacker's capital -- §3.3 works the argument through,
+  and [ONBOARDING.md](docs/design/ONBOARDING.md) §7 states what that does and
+  does not bound. The funder/subnet/ASN clustering signals are reportable off
+  chain and are deliberately never chain state, and nothing in consensus steers
+  a pair away from a rematch
+  ([WHITEPAPER §10.5](docs/design/WHITEPAPER.md#105-collusion-signals-reported-off-chain-never-acted-on)).
 - **Finality is a win-weighted checkpoint, not a signature by one operator.**
   An epoch-boundary block becomes final once roster seats holding 2/3 of the
-  eligible weight attest to it, where a seat's weight is `max(1, wins)` - the
-  games it has actually settled, not capital it once locked; the chain refuses a
+  eligible weight attest to it, where a seat's weight is
+  `max(finality_min_weight, wins)` - the games it has actually settled, not
+  capital it once locked, with the floor at 0 on mainnet and testnet so an
+  identity that has won nothing carries no weight (`chain/finality.py:
+  eligible_weights`); the chain refuses a
   conflicting heavier branch below that height, and contradictory attestations
   burn the signer's unvested rewards and reset its weight. Liveness still depends
   on enough weight attesting: a small or offline roster reports a lag and waits.

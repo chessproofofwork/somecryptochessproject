@@ -143,7 +143,7 @@ def test_proof_starvation_lowers_k_even_at_target_cadence() -> None:
     Blocks paced at ``target_block_seconds`` are neither slow nor fast, so the
     spacing test alone leaves difficulty untouched. Without the starvation signal
     a two- or three-seat roster that cannot fill a proof block would never lower
-    ``k`` and could never settle a proof again (docs/design/BOOTSTRAP.md).
+    ``k`` and could never settle a proof again (docs/design/ONBOARDING.md).
     """
     params = _params(wins_required=3, k_max=10, k_min=1, proof_starvation_retarget=True)
     parent = Difficulty(wins_required=3, seal_bits=4)

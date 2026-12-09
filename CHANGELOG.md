@@ -5,7 +5,176 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
-## [Unreleased]
+## [0.76.0] - 2026-12-09
+
+The documentation batch for the 2026-12-08 goal audit, two of the small
+structural items the earlier audits left open, and the two P1 rows that were
+waiting on a decision rather than on time: the coordinated consensus bundle and
+the post-quantum genesis decision.
+
+It also closes the coverage half of `T-01`. The consensus core's floor goes
+86% → 92%, and it goes up because the missing tests were written rather than
+because the number moved: twelve refusal suites took `sccp.chain` +
+`sccp.protocol` from 86.9% to 92.20% and the suite from 1,909 to 2,158 tests.
+
+The bundle is the part to read carefully. It changes three consensus rules at
+once, on purpose, so the `rules_hash` moves once and the genesis documents are
+regenerated once: the pool floor becomes `NetworkParams.minimum_liquidity`, the
+fee gains a ceiling (`NetworkParams.fee_ceiling` and a signed `max_fee` payload
+key), and finality attestations become bounded in age
+(`NetworkParams.attestation_window_epochs`), which is what finally lets a node
+prune epoch records. Every pinned genesis hash therefore moves: mainnet
+`4dbbfd2f…` → `0c513d62…`, testnet `c32caa5a…` → `1c657b8b…`, devnet `abef67ac…` →
+`397ecd0d…`. Address versions, keyfile versions and the signature blob do not
+change.
+
+`docs/design/ONBOARDING.md` is the new live page for the onboarding mechanism --
+the bootstrap window, the proof-aware retarget, the softer availability windows,
+the onboarding reserve and the fee burn -- which until now existed only in a
+document the README called history and, in part, nowhere at all.
+
+### Added
+
+- **A live design page for the onboarding mechanism (GA-12-02, GA-12-03,
+  GA-12-04, GA-12-07).** `docs/design/ONBOARDING.md` states the mechanism and,
+  for the first time in one place, its limits: the reserve fills at 10% of each
+  fee, so one sponsored newcomer takes ~27-30 settled fee-paying transactions
+  (probe 2 of the 12/08 audit measured 1,000 units after ten `min_fee`
+  transfers); identity creation is free at the margin and bounded by the
+  network's fee volume rather than by anyone's capital; and the first 101 mainnet
+  blocks pay 5,050 ZQWX with no proof required. `README.md` §1, §3.3, §8 and the
+  capability matrix, `REBOOTSTRAP.md`, `ECONOMICS.md` §8, `WHITEPAPER.md`
+  §onboarding, `PROTOCOL.md` §5 and `IMPLEMENTATION_PLAN.md` §3.2 now point at
+  it, and ten `(docs/design/BOOTSTRAP.md)` code docstrings point at it instead of
+  at the historical page.
+- **The import graph is pinned as acyclic (SYSTEM_DESIGN_AUDIT_12_3_26 §2.1).**
+  `tests/architecture/test_module_graph.py` extracts the import-time dependency
+  graph of `src/sccp` from the AST and fails on any cycle, so the `import
+  sccp.node` inside `chain/` that the audit said nothing would catch is now a
+  failing test. It skips `if TYPE_CHECKING:` blocks and function-local imports --
+  and tests that it does, because `sccp.errors` is exactly that case: it names
+  `chain`, `light` and `protocol` failure classes for annotations only and must
+  keep loading none of them at runtime.
+- **Twelve refusal suites for the consensus core (`T-01`).** Each one is the
+  *other* half of a module whose happy path was already covered, so the suite now
+  pins what the code refuses as well as what it accepts:
+  `test_chain_genesis_document` (one case per shape the genesis parser and
+  applier refuse, because a genesis hash is a network's identity),
+  `test_verification`'s proof and context refusals (certificate binding, seat
+  binding, replay, duplicate claims), `check_proof`'s own rule set in
+  `test_chain_block` (variant, roster, winner-is-miner, claim window, low-ply,
+  duplicate settlement), the timeout claim/dispute/slash evidence,
+  `test_beacon_refusals`, `test_clocks_refusals` (control tags, control bounds,
+  move bounds, checkpoint witnesses), `test_pairing_refusals`,
+  `test_opening_ref_refusals`, `test_state_tree_refusals` (proof steps, leaves and
+  branches), `test_chain_record_validation` (a snapshot is an input, so every
+  record in it re-validates), `test_chain_pool_math` (idempotent removals,
+  cross-network proofs, `Difficulty` bounds) and `test_protocol_model_refusals`
+  (the model layer raises `ValidationError` where the chain raises
+  `ProtocolError`).
+
+### Security
+
+- **The witness service refuses to co-sign a match it is a seat in
+  (`DEEPSEEK_AUDIT_12_8_26` §8.6).** `WitnessService._is_seat` compares its own
+  address to the certificate's two seats and, on a match, records a refusal and
+  skips the fetch instead of signing a bundle no miner could settle: the chain
+  already discards a seat's clock evidence (`clocks.independent_witness_keys`,
+  `H-03`), so the signature was only wasted work. `tests/unit/test_witness.py`
+  covers it by running a witness whose key is the white seat of the match it is
+  asked to observe.
+
+### Fixed
+
+- **A claim could name its own claimant as the flagged seat (`chain/timeout.py`).**
+  The "a seat cannot flag itself" refusal compared `flagged`, a colour, with
+  `claim.last_move.seat`, an address, so it could never fire -- and nothing after
+  it caught the case either: `claimant_ms` is read from the seat *other* than the
+  flagged one, so a receipt naming the claimant passed both clock checks. Such a
+  claim really was accepted, against nothing worse than well-formed evidence: a
+  real, witness-signed receipt of the claimant's own zero clock
+  (`tests/unit/test_chain_timeout.py: test_a_seat_cannot_flag_itself`, which fails
+  with "DID NOT RAISE" on the old code). The comparison is now
+  `final.seat == claim.last_move.seat`, address against address.
+
+  The accepted claim opened a record whose `accused` is the claimant itself, and an
+  open claim on a match blocks every other one for the whole dispute window
+  (`timeout.py:215`), so the effect was a self-inflicted forfeit record plus an
+  hour (mainnet) in which the opponent could not file a genuine claim. No claim
+  that honest play produces changes verdict -- the claimant is the seat that signed
+  the last move, and a receipt naming that seat says nothing about the opponent.
+  `rules_hash` does not move (it hashes `NetworkParams`), and 0.76.0 is still
+  before genesis, so no activation height is needed.
+
+### Changed
+
+- **The consensus-core coverage gate is 92%, not 86% (`T-01`).** The floor lives
+  in three places and they move together: `.github/workflows/ci.yml` (the step CI
+  runs), `Makefile: cov-consensus` (the target a developer runs) and
+  `tests/architecture/test_coverage_gates.py`, which asserts that CI still gates
+  `sccp.chain` + `sccp.protocol`, that no floor is ever *lowered*, and that a
+  Makefile target reproduces each one. The measured value is 92.20% over 6,334
+  statements and 2,458 branches; the gate now holds that instead of the 86.9% it
+  landed at. `docs/audits/META_ANALYSIS_12_9_26.md` records `T-01` as done.
+- **`TimeControlPeriod` is exported.** It is the element type of
+  `TimeControl.periods` and every caller that builds a multi-period control needs
+  it, so leaving it out of `sccp.protocol.models.__all__` made the public model
+  surface narrower than the models themselves.
+- **`BOOTSTRAP.md` is now pre-11/30 history.** It is retitled, its banner says no
+  line in it is a current instruction, its dead `genesis/mainnet-premine.json`
+  link is gone and its `8e32ae…` pin is marked retired with the current pin named
+  instead. Its §8 (the recovery controls) is the only section that was never
+  history, and it moved to `ONBOARDING.md`.
+- **The superseded finality weight is out of the prose (GA-12-05).** `NO_BOND.md`
+  §4, its §8 parameter table and §10 open decision 2, `THREAT_MODEL.md` §preamble
+  and `README.md` §8 now state the shipped rule --
+  `max(finality_min_weight, wins)` with the floor at `0` on mainnet and testnet,
+  and no `wins_window` field -- instead of `max(1, wins)`, which the code
+  rejects because a floor of 1 is the seat-count fallback in disguise.
+- **The draw-rate sentence matches the code (GA-12-06).** `README.md` §3.5 no
+  longer claims difficulty retargeting accounts for the draw rate: a draw costs a
+  round and reaches difficulty only as a slower block interval, and
+  `chain/difficulty.py` has no draw term.
+- **`ECONOMICS.md` §8 no longer describes a 6-bps premine or a 500 ZQWX bond.**
+  Both are gone; the section now points at the window and the reserve, and at
+  `NO_BOND.md` for the bond-free model. The same sweep took `WHITEPAPER.md`'s
+  remaining bond-cost claims with it -- §16.1's "registration and witness bonds
+  are locked capital", §16.3's per-identity fee argument, the self-play sentence
+  in §1 -- and the `bond` field that `GET /v1/accounts/{address}` has not returned
+  since the bond-free rewrite.
+
+- **The pool floor is a network parameter (`H-01`, `META_ANALYSIS_12_9_26.md` §7).**
+  `NetworkParams.minimum_liquidity` (1,000 on the shipped networks) now commits the
+  shares a new pool locks, at every on-chain call site
+  (`chain/tx.py:_validate_create_pool`/`_apply_create_pool`,
+  `wallet/service.py`); `dex.MINIMUM_LIQUIDITY` survives as the pure helpers'
+  default and as the shipped value. The one price-setting number in the DEX was
+  previously outside `rules_hash`, so a release could have moved it without any
+  node noticing at connect. `tests/unit/test_wallet_dex.py` pins both directions.
+- **A fee ceiling, stated by the sender and enforced by the chain
+  (`BUG_REPORT_12_5_26.md` §11).** Seven value-moving transaction types
+  (`transfer`, `create_pool`, `add_liquidity`, `remove_liquidity`, `swap`,
+  `swap_commit`, `htlc_lock`) now accept an optional `max_fee` payload key; the
+  rule is `min_fee <= fee <= min(max_fee, fee_ceiling)`, checked once for every
+  type in `chain/tx.py:_check_fee`. A service or relay that assembles a
+  transaction for someone else can no longer raise `fee` past what its sender
+  signed, and a network may cap fees outright with `NetworkParams.fee_ceiling`
+  (`None` on all three shipped networks: the stated ceiling is the mechanism).
+- **Finality attestations are bounded in age, so epoch records can be pruned
+  (`L-07` remainder).** `NetworkParams.attestation_window_epochs` (256) refuses a
+  checkpoint more than that many epochs older than the block carrying its
+  attestations, and `chain/retention.py:prune_epochs` drops every epoch record
+  past the window in the same deterministic sweep as the other two retention
+  passes. `epochs` was the last write-only map in the ledger; it stayed one only
+  because an attestation could name a boundary from any point in history.
+- **`PQ-01` is decided: genesis is not blocked for a hash-based third signature
+  leg.** `THREAT_MODEL.md` §6 records the decision, the four budgets (wire, CPU,
+  dependency, migration) and the freeze-time re-check that can fail; scheme byte
+  `0x02` is reserved and refused (`PROTOCOL.md` 10.5,
+  `tests/unit/test_pq.py`); `docs/design/PQ_MIGRATION.md` is the standing order of
+  work, from the benchmark that prices the leg to the lockstep release that ships
+  it. No second scheme, dual-verify path, address version or keyfile version was
+  added: the migration is a deliberate change, and the tree says so.
 
 ## [0.75.0] - 2026-12-09
 

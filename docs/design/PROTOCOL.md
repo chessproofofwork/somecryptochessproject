@@ -279,7 +279,10 @@ different weights never share a fingerprint. `sccp miner run
 --require-pinned-engine` is the policy enforcement point: it refuses to start
 unless the manifest knows the profile and every declared network matches its
 pin. Any further provenance (a repacked binary, a self-built engine) is outside
-this guarantee and is what the beacon-chosen pairing and the per-identity fees price.
+this guarantee and is what the beacon-chosen pairing, the win-weighted finality
+and the cost of settling real wins price; an identity's own onboarding fees are
+sponsored, so they are not part of that price (`README.md` §3.3,
+`docs/design/ONBOARDING.md` §7).
 
 ## 6. Epoch beacon
 
@@ -1010,7 +1013,7 @@ the one scheme, not a second way to spend.
 
 | Type | Payload keys | Effect |
 | --- | --- | --- |
-| `transfer` | `to`, `amount`, `public_key`\* | moves `amount` from `from` to `to`; `to != from`, `amount >= 1` |
+| `transfer` | `to`, `amount`, `public_key`\*, `max_fee`? | moves `amount` from `from` to `to`; `to != from`, `amount >= 1` |
 | `register` | `public_key`, `engine`, `variant`? | stores key/engine and the chosen variant (`standard` when omitted). Registration is a **standing, bond-free identity** (docs/design/NO_BOND.md §3): it locks no capital and never expires, so there is nothing to renew; a banned key is refused |
 | `register_token` | `ticket`, `display_name`, `symbol`, `ruleset`, `start_fen`?, `openings`?, `subsidy`, `initial_supply`?, `decimals`?, `halving_interval`?, `max_supply`?, `min_plies`?, `opening_book`?, `time_control_initial_ms`?, `time_control_increment_ms`?, `time_control_delay_ms`?, `time_control_first_moves`?, `time_control_periods`?, `public_key`* | adds an immutable variant token; `ticket` must be 16 lowercase hex characters (or a four-digit short form) and unused, and is the token's unique registration serial, deriving the internal `variant = "token-<ticket>"`; `display_name` is the user-chosen name and `symbol` is the printable ticker, both are display metadata and need not be unique; `ruleset` must name a shipped ruleset, `subsidy >= 1`, and the derived `H("sccp/v1/asset", {kind: "registered-token", ticket, decimals, ruleset})` must be unused; an optional `start_fen` pins a legal canonical start position for every game and overrides a beacon-selected ruleset start such as Chess960; `openings` are canonicalised to SAN for that ruleset from `start_fen` (1–40 plies per line); an omitted `opening_book` is `token-<ticket>` when the token declares openings, `none` when it pins a start without lines, and otherwise the network's `book_version`; credits `initial_supply` base units to the sender and counts them as minted; `max_supply` is whole coins and is set together with `halving_interval`; clock values are whole seconds expressed in milliseconds and use an increment or a delay, not both, with `time_control_periods` giving FIDE-style later periods. Legacy name-based payloads (`variant` with `symbol` and `display_name`) remain accepted for pre-ticket chains. |
 | `register_witness` | `public_key` | registers a **standing, bond-free** clock witness; it locks no capital and never expires, and it counts for an epoch only from the one that opens after its registration block (8.4). Because clock duty is folded into the miner set (8.5) any roster miner may witness without a separate record; a banned key is refused |
@@ -1021,17 +1024,29 @@ the one scheme, not a second way to spend.
 | `timeout_dispute` | `claim_id`, `move`, `move_signature`, `clock_evidence`, `public_key`\* | the accused answers with a later signed move (10.4) |
 | `slash_evidence` | `evidence`, `proof_id`, `public_key`\* | forfeits an equivocating clock witness's unvested rewards and resets its finality weight (10.4); `proof_id` is refused here |
 | `slash_equivocation` | `first`, `second`, `public_key`\* | forfeits the unvested coinbase and resets the finality weight of a miner that signed two different checkpoint hashes at one height (12.6); both signatures are checked against the accused's registered key |
-| `create_pool` | `asset_a`?, `amount_a`, `asset_b`?, `amount_b`, `public_key`\* | creates the ordered pair's first pool; both sides positive and the omitted asset key means native ZQWX; shares are `isqrt(amount_a * amount_b)`, of which `MINIMUM_LIQUIDITY` (1,000) stay locked for the life of the pool and the creator is credited the rest, so a first deposit whose `isqrt` is at or below the floor is refused |
-| `add_liquidity` | `pool_id`, `amount_a`, `amount_b`, `min_shares`?, `public_key`\* | deposits both sides; mints `min(amount_a * shares / reserve_a, amount_b * shares / reserve_b)` shares and charges only what those shares are worth, so a lopsided deposit keeps its change; `min_shares`, when present, refuses a mint below it |
-| `remove_liquidity` | `pool_id`, `shares`, `public_key`\* | burns the sender's shares and pays both reserves pro rata; a full redemption deletes the pool |
-| `swap` | `pool_id`, `asset_in`?, `amount_in`, `min_amount_out`, `deadline_height`, `salt`?, `public_key`\* | a limit order with an expiry: filled at its pool's single clearing price for the block (10.7), or cancelled if that price misses `min_amount_out`; omitted `asset_in` means ZQWX; `deadline_height` must be within `[height, height + 1,000]`; a `salt` turns it into the reveal half of a commit-reveal order (10.8) |
-| `swap_commit` | `commitment`, `expires_at_height`, `public_key`\* | commits to one swap without publishing it (10.8): `commitment = H("sccp/v1/swap-commit", {sender, pool_id, asset_in, amount_in, min_amount_out, deadline_height, salt})`; `expires_at_height` lies in `(height, height + 1,000]`, and a live digest cannot be committed again |
-| `htlc_lock` | `hashlock`, `timelock_height`, `beneficiary`, `amount`, `asset`?, `public_key`\* | moves `amount` into consensus escrow under `sha256(preimage) == hashlock`; `timelock_height > height`; omitted `asset` means native ZQWX |
+| `create_pool` | `asset_a`?, `amount_a`, `asset_b`?, `amount_b`, `public_key`\*, `max_fee`? | creates the ordered pair's first pool; both sides positive and the omitted asset key means native ZQWX; shares are `isqrt(amount_a * amount_b)`, of which the network's `minimum_liquidity` (1,000) stay locked for the life of the pool and the creator is credited the rest, so a first deposit whose `isqrt` is at or below the floor is refused |
+| `add_liquidity` | `pool_id`, `amount_a`, `amount_b`, `min_shares`?, `public_key`\*, `max_fee`? | deposits both sides; mints `min(amount_a * shares / reserve_a, amount_b * shares / reserve_b)` shares and charges only what those shares are worth, so a lopsided deposit keeps its change; `min_shares`, when present, refuses a mint below it |
+| `remove_liquidity` | `pool_id`, `shares`, `public_key`\*, `max_fee`? | burns the sender's shares and pays both reserves pro rata; a full redemption deletes the pool |
+| `swap` | `pool_id`, `asset_in`?, `amount_in`, `min_amount_out`, `deadline_height`, `salt`?, `public_key`\*, `max_fee`? | a limit order with an expiry: filled at its pool's single clearing price for the block (10.7), or cancelled if that price misses `min_amount_out`; omitted `asset_in` means ZQWX; `deadline_height` must be within `[height, height + 1,000]`; a `salt` turns it into the reveal half of a commit-reveal order (10.8) |
+| `swap_commit` | `commitment`, `expires_at_height`, `public_key`\*, `max_fee`? | commits to one swap without publishing it (10.8): `commitment = H("sccp/v1/swap-commit", {sender, pool_id, asset_in, amount_in, min_amount_out, deadline_height, salt})`; `expires_at_height` lies in `(height, height + 1,000]`, and a live digest cannot be committed again |
+| `htlc_lock` | `hashlock`, `timelock_height`, `beneficiary`, `amount`, `asset`?, `public_key`\*, `max_fee`? | moves `amount` into consensus escrow under `sha256(preimage) == hashlock`; `timelock_height > height`; omitted `asset` means native ZQWX |
 | `htlc_claim` | `htlc_id`, `preimage`, `public_key`\* | signed by `beneficiary`, valid only before `timelock_height`, checks the preimage, pays the escrow and records the revealed secret |
 | `htlc_refund` | `htlc_id`, `public_key`\* | signed by the original locker, valid only at or after `timelock_height`; mutually exclusive with a claim |
 
 \* optional: only needed for an account whose public key the chain does not
 already know (10.1).
+
+`max_fee` (0.76.0) is the sender's own ceiling on `fee`, and it is optional on
+exactly the seven value-moving types: a transaction a service or relay assembles
+and the sender signs. `fee` has always been signed, so nobody can change it after
+the fact -- what the key adds is a *stated* bound, so a builder that wants to pay
+the miner more than the sender agreed to has to produce a transaction the sender
+would have to sign again. The rule is `min_fee <= fee <= max_fee`, checked with
+`network.fee_ceiling` (the network's own cap, `None` on the shipped networks) in
+one place for every type; a stated ceiling that is not a positive integer is a
+schema failure, and a fee above either ceiling is a `fee` failure. `max_fee` rides
+into the txid with the rest of the payload, so omitting it to dodge the check is a
+different transaction that does not verify.
 
 The `register_token` payload does not accept `max_games_per_block`. Nothing read
 it -- how much of a token reaches a block is the scheduled `k`, and the roster
@@ -1160,6 +1175,22 @@ Both halves are derived from one 32-byte master seed with HMAC-SHA-256 domain
 separation (`sccp/v1/pq/ed25519` and `sccp/v1/pq/mldsa65`), so a mnemonic backs
 up the whole account and neither half can be replayed as the other.
 
+Scheme byte `0x02` is **reserved** for the hash-based third leg and is not valid
+on any 0.x chain:
+
+```text
+public key = 0x02 || ed25519_pub(32) || mldsa65_pub(1952) || slhdsa128s_pub(32)
+signature  = 0x02 || ed25519_sig(64) || mldsa65_sig(3309) || slhdsa128s_sig(7856)
+```
+
+Reserving the identifier is not deploying the scheme: a key or signature whose
+first byte is `0x02` fails to parse, a keyfile whose `scheme` is not
+`ed25519-mldsa65` fails to load, and `tests/unit/test_pq.py` pins both, so a chain
+running this release has exactly one scheme and says so. The reservation exists so
+the migration in `docs/design/PQ_MIGRATION.md` starts from a fixed number; the
+decision to defer it is recorded in `docs/design/THREAT_MODEL.md` §6 (audit
+PQ-01), together with the price.
+
 A **transaction signature** covers the txid digest of section 10 through
 `sha256("sccp/v1/pq-hybrid" || 0x00 || digest)` with the FIPS 204 context
 `sccp/v1/hybrid-ed25519-mldsa65`. Verification is the conjunction: invalid unless
@@ -1244,8 +1275,9 @@ amount_out = amount_in * (10000 - fee_bps) * reserve_out
 ```
 
 rounded down. The fee remains in the input reserve. An initial deposit mints
-`isqrt(amount_a * amount_b)` shares, of which the first `MINIMUM_LIQUIDITY`
-(1,000) are **locked**: they are part of `total_shares`, so every later deposit
+`isqrt(amount_a * amount_b)` shares, of which the network's `minimum_liquidity`
+(1,000 on the shipped networks, committed by `rules_hash` since 0.76.0) are
+**locked**: they are part of `total_shares`, so every later deposit
 prices against them, but no address owns them, so no redemption can ever name
 them. A first deposit whose `isqrt` is at or below the floor is refused, because
 such a pool would have nothing left to credit its creator. Later deposits mint
@@ -1401,11 +1433,10 @@ nothing in it reads a clock, a random source or the network. It holds one
 | --- | --- |
 | `balance`, `immature` | spendable and maturing native ZQWX base units |
 | `assets`, `immature_assets` | spendable and maturing variant-token balances keyed by asset id |
-| `bonded` | historical locked-bond field; **zero on every shipped network** since the chain is bond-free (docs/design/NO_BOND.md) |
 | `nonce` | next valid transaction nonce |
 | `public_key` | the spend key, once known (10.1) |
 | `variant` | the miner's registered chess variant (`standard` is native) |
-| `registered_until_epoch`, `engine`, `unbonding_height`, `banned_until` | registration metadata; `registered_until_epoch` no longer expires or gates matching, and `unbonding_height` only tracks the vestigial bond |
+| `registered_until_epoch`, `engine`, `banned_until` | registration metadata; `registered_until_epoch` no longer expires or gates matching, and there is no bond field to track (`docs/design/NO_BOND.md`) |
 
 alongside the proof and match registries (`game_hash -> proof_id`, match id ->
 epoch/round/seats), per-miner stats (wins, games), per-epoch records (beacon,
@@ -1725,7 +1756,13 @@ Validation: `height` is an epoch end and is strictly below the carrying block;
 `block_hash` names an ancestor of the carrying block's parent; every attestation
 names that same checkpoint and network; signers are distinct and on the
 checkpoint's roster; each signature verifies against the public key registered
-at that checkpoint. Weight is `max(finality_min_weight, miner_stats.wins)` for
+at that checkpoint. A checkpoint may also not be older than
+`attestation_window_epochs` epochs of the carrying block (0.76.0): past that
+window the epoch record the roster is read from may have been pruned, so an
+attestation that old is refused rather than checked against a record every node
+is entitled to have forgotten. The edge is inclusive, so the oldest attestable
+checkpoint is exactly `attestation_window_epochs` epochs back, and that record is
+the one the retention sweep keeps. Weight is `max(finality_min_weight, miner_stats.wins)` for
 each eligible roster seat -- settled wins read from consensus state
 (docs/design/NO_BOND.md §4), so buying finality means buying wins, not capital.
 `finality_min_weight` is `0` on `MAINNET` and `TESTNET`, so weight *is* settled

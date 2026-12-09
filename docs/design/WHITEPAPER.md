@@ -2,7 +2,7 @@
 
 ## Chess as proof of work
 
-**Whitepaper for protocol v1 · reference implementation 0.75.0 · December 2026**
+**Whitepaper for protocol v1 · reference implementation 0.76.0 · December 2026**
 
 > **Scope.** This document explains how the current reference implementation
 > works end to end: identity, chess proofs, matchmaking, the ledger, consensus,
@@ -35,7 +35,7 @@
 10. [Pairing and the opening](#10-pairing-and-the-opening)
 11. [The match protocol and clocks](#11-the-match-protocol-and-clocks)
 12. [Win proofs and verification](#12-win-proofs-and-verification)
-13. [The ledger: accounts, assets, transactions and bonds](#13-the-ledger-accounts-assets-transactions-and-bonds)
+13. [The ledger: accounts, assets and transactions](#13-the-ledger-accounts-assets-and-transactions)
 14. [Blocks, difficulty and fork choice](#14-blocks-difficulty-and-fork-choice)
 15. [Node, gossip, sync and storage](#15-node-gossip-sync-and-storage)
 16. [Economics, security and residual risk](#16-economics-security-and-residual-risk)
@@ -134,8 +134,10 @@ A valid proof says:
 It does **not**, by itself, prove that the two keypairs are controlled by
 different people, that both engines played honestly, or that the moves were
 strong. Self-play remains the central economic attack. The project raises its
-cost with bonds, pairing diversity rules, uniqueness, co-signatures and the
-requirement to run two strong engines; it does not claim to eliminate it.
+cost with beacon-chosen pairing, per-identity uniqueness, co-signatures, the
+requirement to run two strong engines and the wins a seat needs before it carries
+finality weight -- not with a bond, since identity creation is sponsored
+(`docs/design/ONBOARDING.md` §7); it does not claim to eliminate the attack.
 
 ---
 
@@ -1008,7 +1010,7 @@ its own history: the beacon, the roster's addresses with their public keys, quot
 and variants (`roster_root`), account
 state including engine fingerprints (`state_root`), every settled proof with its
 PGN, certificate and clock or move evidence, and the finality checkpoint. Sections
-[13](#13-the-ledger-accounts-assets-transactions-and-bonds) and
+[13](#13-the-ledger-accounts-assets-and-transactions) and
 [14.1](#141-header) enumerate them.
 
 ---
@@ -1315,15 +1317,16 @@ trusting a server-side database — the chart is the chain, grouped by epoch.
 ---
 
 
-## 13. The ledger: accounts, assets, transactions and bonds
+## 13. The ledger: accounts, assets and transactions
 
 ### 13.1 Account state
 
 State is an account map plus epoch, proof, match, timeout, witness, registration,
 pool and hash-lock indexes. An account holds spendable and immature native
-balance, spendable and immature per-asset balances, a vestigial bond (always zero), next nonce and
-registration metadata, including the chess variant it registered for. Amounts
-are integers; no float exists anywhere in the ledger.
+balance, spendable and immature per-asset balances, next nonce and registration
+metadata, including the chess variant it registered for. There is no bond field:
+the chain is bond-free (`docs/design/NO_BOND.md`). Amounts are integers; no float
+exists anywhere in the ledger.
 
 The state root is a Merkle root over the account map in address order. A chain
 that has DEX pools adds one `pool:<pool_id>` leaf per pool, and one
@@ -1812,7 +1815,7 @@ contract (snapshotted in `tests/fixtures/openapi.json`):
 | `GET /v1/difficulty` | Current and next difficulty, with retarget history |
 | `GET /v1/finality` | Finalised checkpoint and the attestation set still collecting weight |
 | `POST /v1/finality/attestations` | Submit one seat's epoch-boundary checkpoint signature |
-| `GET /v1/accounts/{address}` | Native and per-asset balances, bond, nonce and registration |
+| `GET /v1/accounts/{address}` | Native and per-asset balances (spendable and immature), nonce, registration and clock-witness seat |
 | `GET /v1/mempool` | Pending transaction and proof ids |
 | `GET /v1/policy` | This node's mempool bounds, fee floor and per-client write limits (policy, not consensus) |
 | `GET /v1/transactions/{txid}` | Transaction status |
@@ -2004,9 +2007,13 @@ A block's cost has three parts:
 2. **Seal work.** `2^seal_bits` expected hashes per block. On mainnet the
    initial target is 16 bits, which is negligible compared with running two
    engines for a game; it exists to smooth arrival, not to secure the chain.
-3. **Bond and opportunity cost.** Registration and witness bonds are locked
-   capital. They make disposable identities expensive but do not make them
-   impossible.
+3. **Identity and opportunity cost.** There is no bond: identity creation is free
+   at the margin, because the onboarding reserve pays a zero-balance account's
+   first three fees out of 10% of block fees. What remains is engine time, the
+   wins an identity needs before it carries any finality weight, and -- for a
+   large fleet -- the fee volume that has to flow through the network to sponsor
+   it. That makes disposable identities cheap to create and expensive to make
+   *count*; it does not make them impossible.
 
 The reward is the block subsidy plus net fees. On mainnet the subsidy starts at
 50 coins and halves every 210,000 blocks, with a 21,000,000-coin cap. Genesis
@@ -2015,7 +2022,10 @@ supply, so every ZQWX and every C960 in existence is mined. A slice of each
 block's fees is routed to an **onboarding reserve** that pays a zero-balance
 account's first `register`/`availability`/`reveal` fees, and another slice is
 **burned**, so a miner can join without startup capital and fee money is recycled
-rather than minted. Because a network with no premine must still be able to
+rather than minted. The reserve's capacity is its inflow, not a price: it fills at
+10% of fees, so one sponsored newcomer takes about 27 settled fee-paying
+transactions, and the design (`docs/design/ONBOARDING.md`) states both the
+mechanism and that limit. Because a network with no premine must still be able to
 re-seed itself after every miner leaves, the operations playbook is
 `docs/operations/REBOOTSTRAP.md`; the bond-free rationale is in
 [`NO_BOND.md`](NO_BOND.md). Testnet and devnet rewards are valueless.
@@ -2065,8 +2075,13 @@ Sybil resistance is economic, not cryptographic:
 - **Engine cost.** A seat earns only when it wins, so each Sybil identity must
   run an engine that actually plays; identity is bond-free, but a losing engine
   earns nothing.
-- **Per-identity fees.** Every `register`, availability commit and reveal pays a
-  fee, so mass-producing identities still costs money even without a bond.
+- **Sponsored identity fees.** Every `register`, availability commit and reveal
+  pays a fee, but a zero-balance account's fee is paid by the onboarding reserve
+  out of 10% of block fees, so mass-producing identities costs an attacker
+  nothing at the margin. What bounds a fleet is the reserve's inflow -- the fee
+  volume the rest of the network generates -- plus the wins each identity needs
+  before it carries any finality weight (`README.md` §3.3,
+  `docs/design/ONBOARDING.md` §5 and §7).
 - **The beacon.** Pairing is a pure function of the round's beacon and the
   roster, so an operator cannot pick an opponent; two identities one operator
   holds meet only when the draw says so, and a rematch the draw makes is played

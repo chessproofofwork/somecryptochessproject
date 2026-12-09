@@ -1,6 +1,6 @@
 """Recovery and premine-free onboarding controls.
 
-Covers the coordinated recovery change in ``docs/design/BOOTSTRAP.md``:
+Covers the coordinated recovery change in ``docs/design/ONBOARDING.md``:
 
 * **B** -- the availability/reveal windows tolerate an irregular clock so a stall
   does not void a commitment or strand a newcomer.

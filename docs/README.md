@@ -17,6 +17,7 @@ folder table below it.
 | exercise the bridge, the DEX and Chess960 | [`guides/TEST_DEVNET_BRIDGE_DEX.md`](guides/TEST_DEVNET_BRIDGE_DEX.md) |
 | deploy the bridge against Sepolia and run a testnet swap | [`guides/TEST_TESTNET_BRIDGE.md`](guides/TEST_TESTNET_BRIDGE.md) |
 | see what is still unfinished | [`design/IMPLEMENTATION_PLAN.md`](design/IMPLEMENTATION_PLAN.md) |
+| know what must be done before mainnet is published | [`design/MAINNET_BLOCKERS.md`](design/MAINNET_BLOCKERS.md) |
 
 ## The five folders
 
@@ -91,10 +92,13 @@ what to do now, what to do afterwards, and how to prove the fix.
 | [`PROTOCOL.md`](design/PROTOCOL.md) | normative: canonical encoding, transactions, ledger, consensus, API |
 | [`WHITEPAPER.md`](design/WHITEPAPER.md) | the whole implementation in prose, from identity to operation |
 | [`BIG_PICTURE.md`](design/BIG_PICTURE.md) | wallet, variant assets, DEX and the ETH bridge, and what remains |
-| [`BOOTSTRAP.md`](design/BOOTSTRAP.md) | mainnet genesis tranches, template-key custody handoff, disbursement/renunciation and the testnet faucet plan |
+| [`ONBOARDING.md`](design/ONBOARDING.md) | how a premine-free chain onboards: the bootstrap window, the proof-aware retarget, the onboarding reserve and the fee burn, and their fill rate |
+| [`BOOTSTRAP.md`](design/BOOTSTRAP.md) | historical (pre-11/30): the superseded premine/tranche policy, template-key custody and the renunciation paths |
 | [`THREAT_MODEL.md`](design/THREAT_MODEL.md) | assets, adversaries, each mitigation and its residual risk |
-| [`ECONOMICS.md`](design/ECONOMICS.md) | issuance, bonds, reward variance and what each attack costs |
+| [`PQ_MIGRATION.md`](design/PQ_MIGRATION.md) | the standing plan for the SLH-DSA third signature leg: trigger, order, and what 0.76.0 already fixed |
+| [`ECONOMICS.md`](design/ECONOMICS.md) | issuance, fee routing, reward variance and what each attack costs |
 | [`IMPLEMENTATION_PLAN.md`](design/IMPLEMENTATION_PLAN.md) | prioritized next steps, acceptance criteria, working agreements |
+| [`MAINNET_BLOCKERS.md`](design/MAINNET_BLOCKERS.md) | the pre-publication runbook: bridge and token-creation testing, country restrictions, sanctions screening, the SLH-DSA re-check, and the go/no-go record |
 
 ## Audits
 

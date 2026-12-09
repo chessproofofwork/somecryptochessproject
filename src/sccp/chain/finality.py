@@ -170,10 +170,11 @@ def verify_attestations(
     """Verify every attestation against the checkpoint's eligible roster.
 
     Raises :class:`~sccp.errors.FinalityError` for a wrong network, non-boundary
-    checkpoint, a signer outside the eligible roster, a signer the roster still
-    names but the checkpoint no longer weights, a duplicate signer, or a bad
-    signature. A valid set with less than 2/3 of the weight returns
-    ``threshold_met=False`` and is still a legal block.
+    checkpoint, a checkpoint older than ``attestation_window_epochs``, a signer
+    outside the eligible roster, a signer the roster still names but the
+    checkpoint no longer weights, a duplicate signer, or a bad signature. A valid
+    set with less than 2/3 of the weight returns ``threshold_met=False`` and is
+    still a legal block.
     """
     params = checkpoint.state.params
     if checkpoint.height != finality.height or checkpoint.block_hash != finality.block_hash:
@@ -183,6 +184,17 @@ def verify_attestations(
     epoch = epoch_of(finality.height, params)
     if epoch_end_height(epoch, params) != finality.height:
         raise FinalityError(f"height {finality.height} is not an epoch-boundary checkpoint")
+    # A checkpoint is only attestable while it is inside the network's window. The
+    # bound exists so ``retention.prune_epochs`` can drop old epoch records without
+    # ever invalidating a block that used to be valid: the roster this check needs
+    # is the one the record holds. It is arithmetic on heights and a committed
+    # parameter, so every node draws the line in the same place (audit L-07).
+    age = epoch_of(block_height, params) - epoch
+    if age > params.attestation_window_epochs:
+        raise FinalityError(
+            f"the checkpoint at {finality.height} is {age} epochs old; this network "
+            f"attests at most {params.attestation_window_epochs}"
+        )
     _, roster = _checkpoint_roster(checkpoint.state, finality.height)
     weights = eligible_weights(checkpoint.state, finality.height)
     if not weights:

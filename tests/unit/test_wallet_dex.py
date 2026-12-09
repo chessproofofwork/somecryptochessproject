@@ -410,3 +410,40 @@ def test_liquidity_and_create_pool_builders_refuse_bad_deposits(
         )
     with pytest.raises(WalletServiceError, match="cannot pay"):
         empty.build_remove_liquidity(alice.keypair, pool_id=unknown, shares=1)
+
+
+def test_the_locked_floor_is_the_networks_parameter(
+    protocol_accounts: Mapping[str, Any],
+) -> None:
+    """The chain prices the pool floor from ``NetworkParams.minimum_liquidity``.
+
+    Until 0.76.0 the floor was the module constant, so the one price-setting
+    number in the DEX was not committed by ``rules_hash`` and a release could move
+    it without a node noticing at connect (audit H-01, META_ANALYSIS section 7).
+    The helpers keep the constant as their default for callers with no state; the
+    validator reads the parameter, which is what this pins.
+    """
+    from sccp.errors import TxValidationError
+
+    state = _state(protocol_accounts)
+    alice = protocol_accounts["alice"]
+    tx = WalletService(DEVNET, state).build_create_pool(
+        alice.keypair,
+        asset_a=None,
+        amount_a=10 * COINS,
+        asset_b=C960_ASSET_ID,
+        amount_b=20 * COINS,
+    )
+    minted = dex.initial_shares(10 * COINS, 20 * COINS)
+
+    # A network whose floor is above this pool's whole first mint refuses it, even
+    # though the pool is fine under the shipped floor.
+    strict = DEVNET.model_copy(update={"minimum_liquidity": minted})
+    with pytest.raises(TxValidationError, match="initial deposit is too small"):
+        validate_transaction(tx, strict, state, height=HEIGHT)
+
+    # The other direction is the same rule: a floor of one share admits a deposit
+    # the shipped floor refuses, which is why the value cannot be a constant.
+    assert not dex.locks_minimum_liquidity(10, 10)
+    assert dex.locks_minimum_liquidity(10, 10, minimum_liquidity=1)
+    assert dex.creator_shares(10, 10, minimum_liquidity=1) == 9

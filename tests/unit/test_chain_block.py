@@ -17,6 +17,7 @@ from sccp.chain.block import (
     block_subsidy,
     body_root,
     bootstrap_end_height,
+    check_proof,
     connect_block,
     header_payload,
     merkle_root_of,
@@ -25,7 +26,7 @@ from sccp.chain.block import (
 )
 from sccp.chain.genesis import load_genesis
 from sccp.chain.mempool import Mempool
-from sccp.chain.state import ZERO_HASH, State, WitnessRecord
+from sccp.chain.state import ZERO_HASH, State, WitnessRecord, epoch_end_height
 from sccp.config import CHESS960_ASSET_ID, DEVNET, MAINNET, NetworkParams
 from sccp.errors import BlockValidationError
 from sccp.miner.block_builder import BlockBuilder
@@ -712,3 +713,145 @@ def test_witness_forfeit_payouts_split_the_subsidy_slice() -> None:
     # No time-forfeit proof, or no subsidy, pays nobody.
     assert witness_forfeit_payouts(state, params, [], subsidy) == {}
     assert witness_forfeit_payouts(state, params, [proof], 0) == {}
+
+
+def _check(
+    chain: Any, header: Any, proof: Any, *, opponents: set[str] | None = None, **kwargs: Any
+) -> Any:
+    """``check_proof`` against the chain's own state, with the block-level sets defaulted."""
+    return check_proof(
+        chain.state,
+        chain.params,
+        header,
+        proof,
+        opponents=set() if opponents is None else opponents,
+        game_hashes=kwargs.pop("game_hashes", set()),
+        proof_ids=kwargs.pop("proof_ids", set()),
+        book=chain.book,
+        **kwargs,
+    )
+
+
+def _refuses(chain: Any, header: Any, proof: Any, **kwargs: Any) -> BlockFailure:
+    with pytest.raises(BlockValidationError) as caught:
+        _check(chain, header, proof, **kwargs)
+    return caught.value.reason
+
+
+@pytest.fixture()
+def proof_header(live_chain: Any, chain_match: Any, miner_keys: dict[str, Any]) -> Any:
+    """A valid epoch-3 proof, and the header it was mined under."""
+    chain = live_chain.chain
+    match = chain_match(chain, epoch=3)
+    block = _propose(chain, miner_keys[match.proof.winner], proofs=(match.proof,))
+    return chain, match.proof, block.header
+
+
+def test_check_proof_binds_the_proof_to_the_chain_and_its_variant(
+    proof_header: Any,
+) -> None:
+    """Every "which game is this?" question is answered before anything is replayed."""
+    chain, proof, header = proof_header
+    other_network = proof.model_copy(update={"network": "testnet"})
+    assert _refuses(chain, header, other_network) is BlockFailure.PROOFS
+
+    unknown_variant = proof.model_copy(update={"variant": "no-such-variant"})
+    assert _refuses(chain, header, unknown_variant) is BlockFailure.PROOFS
+
+    cert_variant = proof.model_copy(
+        update={"certificate": proof.certificate.model_copy(update={"variant": "no-such-variant"})}
+    )
+    assert _refuses(chain, header, cert_variant) is BlockFailure.PROOFS
+
+    opening_variant = proof.model_copy(
+        update={"opening": proof.opening.model_copy(update={"variant": "no-such-variant"})}
+    )
+    assert _refuses(chain, header, opening_variant) is BlockFailure.PROOFS
+
+
+def test_a_proof_belongs_to_the_miner_that_mined_it(proof_header: Any) -> None:
+    """A win is only spendable by the seat that found the block: the reward is the miner's."""
+    chain, proof, header = proof_header
+    stranger = proof.certificate.black
+    moved = proof.model_copy(update={"winner": stranger})
+    assert _refuses(chain, header, moved) is BlockFailure.PROOFS
+
+
+def test_a_proof_must_point_at_a_finished_epoch(proof_header: Any) -> None:
+    chain, proof, header = proof_header
+    same_epoch = proof.model_copy(update={"epoch": header.epoch})
+    assert _refuses(chain, header, same_epoch) is BlockFailure.PROOFS
+
+    genesis_epoch = proof.model_copy(update={"epoch": 0})
+    assert _refuses(chain, header, genesis_epoch) is BlockFailure.PROOFS
+
+
+def test_a_proof_needs_both_seats_on_the_epoch_roster(proof_header: Any) -> None:
+    """The roster is the entry list: a win against someone who sat out that epoch is not one."""
+    chain, proof, header = proof_header
+    from dataclasses import replace as _replace
+
+    record = chain.state.epochs[proof.epoch]
+    no_loser = {seat: entry for seat, entry in record.roster.items() if seat != proof.loser}
+    chain.state.epochs[proof.epoch] = _replace(record, roster=no_loser)
+    assert _refuses(chain, header, proof) is BlockFailure.PROOFS
+
+
+def test_a_proof_needs_the_winner_on_the_roster(proof_header: Any) -> None:
+    chain, proof, header = proof_header
+    from dataclasses import replace as _replace
+
+    record = chain.state.epochs[proof.epoch]
+    no_winner = {seat: entry for seat, entry in record.roster.items() if seat != proof.winner}
+    chain.state.epochs[proof.epoch] = _replace(record, roster=no_winner)
+    assert _refuses(chain, header, proof) is BlockFailure.PROOFS
+
+
+def test_a_seat_registered_for_another_variant_cannot_settle_this_one(
+    proof_header: Any,
+) -> None:
+    chain, proof, header = proof_header
+    from dataclasses import replace as _replace
+
+    record = chain.state.epochs[proof.epoch]
+    mixed = dict(record.roster)
+    mixed[proof.winner] = mixed[proof.winner].model_copy(update={"variant": "other"})
+    chain.state.epochs[proof.epoch] = _replace(record, roster=mixed)
+    assert _refuses(chain, header, proof) is BlockFailure.PROOFS
+
+
+def test_one_block_may_not_settle_the_same_opponent_or_game_twice(
+    proof_header: Any,
+) -> None:
+    """Two proofs for one game is the double-spend this check exists to stop."""
+    chain, proof, header = proof_header
+    assert _refuses(chain, header, proof, opponents={proof.loser}) is BlockFailure.PROOFS
+    assert _refuses(chain, header, proof, game_hashes={proof.game_hash}) is BlockFailure.DUPLICATE
+    assert _refuses(chain, header, proof, proof_ids={proof.proof_id}) is BlockFailure.DUPLICATE
+
+
+def test_a_win_is_claimable_only_inside_its_window(proof_header: Any) -> None:
+    """Too early and the epoch has not ended; too late and the claim window has closed."""
+    chain, proof, header = proof_header
+    ended = epoch_end_height(proof.epoch, chain.params)
+    early = header.model_copy(update={"epoch": header.epoch + 1, "height": max(ended - 1, 0)})
+    assert _refuses(chain, early, proof) is BlockFailure.PROOFS
+
+    late = header.model_copy(
+        update={
+            "epoch": header.epoch + 1,
+            "height": ended + chain.params.claim_window + 1,
+        }
+    )
+    assert _refuses(chain, late, proof) is BlockFailure.PROOFS
+
+
+def test_low_ply_and_time_forfeit_are_checked_against_the_variant(
+    proof_header: Any,
+) -> None:
+    chain, proof, header = proof_header
+    flipped = proof.model_copy(update={"low_ply": not proof.low_ply})
+    assert _refuses(chain, header, flipped) is BlockFailure.PROOFS
+
+    forfeit = proof.model_copy(update={"termination": "time_forfeit"})
+    assert _refuses(chain, header, forfeit) is BlockFailure.PROOFS

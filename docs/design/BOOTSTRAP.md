@@ -1,22 +1,27 @@
-# Bootstrap, genesis custody and faucet plan
+# Bootstrap, genesis custody and faucet plan (pre-11/30 history)
 
-> **Superseded: the premine is removed.** Mainnet genesis now allocates nothing
-> (docs/design/NO_BOND.md §9). `genesis/mainnet-premine.json` no longer exists and
-> `scripts/make_genesis.py` mints no genesis coins, so there is no bootstrap grant
-> and no custodian. The policy below is kept for history only.
+> **History: this page describes a mainnet that no longer exists.** The premine
+> was removed on 2026-11-30: mainnet genesis allocates nothing
+> ([`NO_BOND.md`](NO_BOND.md) §9), `genesis/mainnet-premine.json` was deleted,
+> and `scripts/make_genesis.py` mints no genesis coins. There is no bootstrap
+> grant and no custodian. Everything below is the record of the policy that was
+> replaced -- the tranches, the template keys, the disbursement and renunciation
+> paths -- and no line in it is a current instruction. The live mechanism is
+> [`ONBOARDING.md`](ONBOARDING.md); the bond-free decision is
+> [`NO_BOND.md`](NO_BOND.md); the operating procedure is
+> [`docs/operations/REBOOTSTRAP.md`](../operations/REBOOTSTRAP.md).
 
-> **Status: policy for a mainnet that has not launched.** No mainnet exists and
-> no external audit has closed. Testnet and devnet coins are worthless. The
-> custody and disbursement rules below are operator policy; the protocol does
-> not enforce a vesting schedule, a lockup or a custodian identity. The three
-> addresses currently in the manifest are **template entries** and will be
-> replaced by three custodians' public wallet data before genesis is frozen.
+> **Status at the time: policy for a mainnet that had not launched.** No mainnet
+> existed and no external audit had closed, and testnet and devnet coins were
+> worthless then as they are now. The three addresses in the manifest were
+> **template entries** that were never promoted to custody: the grant they were
+> to hold was removed first.
 
-This page replaces the single-sentence premine disclosure with the launch plan:
-what genesis allocates, who is meant to control it, how it is spent, how a
-custodian can renounce it, and how a new miner gets bond capital. The public
-allocation is in [`genesis/mainnet-premine.json`](../../genesis/mainnet-premine.json);
-the generator that pins the total is
+This page replaced the single-sentence premine disclosure with the launch plan:
+what genesis was to allocate, who was meant to control it, how it was spent, how
+a custodian could renounce it, and how a new miner was to get bond capital. The
+public allocation was to be in `genesis/mainnet-premine.json` (deleted); the
+generator that pinned the total is
 [`scripts/make_genesis.py`](../../scripts/make_genesis.py).
 
 ## 1. Genesis allocation
@@ -45,13 +50,13 @@ roster independently, not to fund full target throughput. At 500 ZQWX per miner,
 one tranche funds at most eight registration bonds before fees; the roster is
 expected to grow from mined subsidies.
 
-The split changes the genesis hash. The current mainnet pin is
+The split changed the genesis hash. The pin at the time was
 `8e32aef463c65fc8fe12a9fe5b2f2634d2dffb361ec199612cb00d40150b1968`;
-`make_genesis.py --check` fails if the committed document and the tranche total
-drift. **That pin is provisional while the manifest says `"status": "template"`:**
-replacing the template keys changes both `genesis/mainnet.json` and the hash.
-Regenerate the document, update `MAINNET.genesis_hash`, and publish the new pin
-before any launch announcement.
+that document and that hash were retired when the premine was removed, and
+`make_genesis.py --check` now pins the premine-free `genesis/mainnet.json`
+instead. The rest of this section is the record of how a live pin was meant to
+be republished -- replacing the template keys changed both the document and the
+hash, and the new pin went out before any launch announcement -- not a task.
 
 ## 2. Template keys and the custody handoff
 
@@ -231,67 +236,11 @@ will be split across three custodian keys before the genesis freeze, and the
 distribution policy is disclosed. The template keys do not count as custody.
 The claim "no operator holds the coins" is still false at height 0.
 
-## 8. Recovery controls (premine-free, current)
+## 8. Recovery controls (moved to ONBOARDING.md)
 
-The superseded policy above assumed a genesis grant. With the premine removed,
-a chain whose miners all leave is restarted by people who already hold coins,
-using three consensus controls and one operational playbook. None mints a coin.
-
-- **A bootstrap window that reaches the first spendable coin
-  (`bootstrap_covers_maturity`).** The window is what lets a chain start with no
-  premine at all, and it has to outlast `coinbase_maturity`, not just the epoch
-  schedule. A roster is built from `register` / `availability` / `reveal`
-  transactions, every transaction pays a fee, and the only balance a premine-free
-  chain can pay one with is a coinbase older than `coinbase_maturity`. The first
-  coinbase is credited at height 1 and spendable at `1 + coinbase_maturity`, so
-  mainnet's window ends at 101 (its 79-block epoch bound plus 21 blocks) and its
-  first 101 blocks mint 5,050 ZQWX prooflessly. With the epoch bound alone the
-  chain would owe three proofs at height 80, no account on it could buy the
-  transactions that produce one, and the reserve would stay empty too, because it
-  only ever receives a slice of fees already paid
-  (`docs/audits/GOAL_ALIGNMENT_12_8_26.md` GA-12-01). Testnet and devnet allocate
-  the faucet at genesis, so a fee is payable from height 0 and they keep the
-  epoch bound; the parameter is what records the difference, and
-  `tests/unit/test_coldstart.py` fails if a network with no genesis allocation
-  sets it aside.
-
-- **Proof-aware retarget (`proof_starvation_retarget`).** Difficulty normally
-  reads only block spacing, so a chain kept alive by heartbeat blocks at the
-  target cadence looks "on schedule" and `wins_required` never falls. A 2-3 seat
-  roster cannot fill a `wins_required = 3` proof block, so it would be stranded
-  forever. When a whole retarget window settles fewer proofs than one block owes,
-  `k` now drops toward `k_min = 1` even at the target cadence
-  (`chain/difficulty.py: _proof_starved`). It retimes the schedule; it credits no
-  work and mints nothing.
-
-- **Softer onboarding windows.** `availability` may target an epoch up to
-  `availability_lead + availability_grace_epochs` ahead, and a `reveal` is valid
-  in any epoch before its target rather than only in `E-1`. A stall or an
-  irregular clock can no longer void a commitment.
-
-- **Onboarding reserve (`onboarding_rebate_bps`).** A slice of each block's fees
-  funds a protocol-owned reserve account (a fixed, network-derived address whose
-  key nobody holds). The reserve pays the fee of a zero-balance account's first
-  `register` / `availability` / `reveal`. Because the fee is only recycled, never
-  minted, total issuance is unchanged; and because a funded account always pays
-  its own fee, the reserve cannot be drained by someone who could simply pay.
-  The sponsored fee is **capped at `min_fee`**: the reserve pays the onboarding
-  price, never an amount the newcomer names, so its exposure is
-  `reserve // min_fee` distinct free identities rather than whatever a single
-  transaction asks for (`docs/audits/DEEPSEEK_AUDIT_12_8_26.md` H-04).
-  `onboarding_rebate_height` pins the rule to a coordinated-upgrade height on a
-  live chain.
-
-- **Fee burn (`fee_burn_bps`).** A second slice of each block's fees is destroyed
-  rather than paid to the miner: it is credited to no account, so it leaves
-  circulating supply and is recorded in `State.burned`, the same counter slashing
-  already maintains (the reduced balances commit it through `state_root`). It runs
-  alongside the onboarding reserve -- testnet and mainnet route 10% of fees to
-  each, leaving the miner the remaining 80% plus the subsidy -- and, like the
-  reserve, it mints nothing. `fee_burn_height` pins the rule to a
-  coordinated-upgrade height on a live chain, and `onboarding_rebate_bps +
-  fee_burn_bps` may not exceed 10000.
-
-The operating procedure -- cold-start dust, the clock keeper, the two-seat proof
-floor -- is [`docs/operations/REBOOTSTRAP.md`](../operations/REBOOTSTRAP.md).
-
+The premine-free recovery controls that used to be this section -- the
+maturity floor on the bootstrap window, the proof-aware retarget, the softer
+availability windows, the onboarding reserve and the fee burn -- are current,
+not history, so they live in [`ONBOARDING.md`](ONBOARDING.md). The operating
+procedure is
+[`docs/operations/REBOOTSTRAP.md`](../operations/REBOOTSTRAP.md).

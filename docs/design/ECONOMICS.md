@@ -222,11 +222,15 @@ testnet-only edge. The faucet grants are a visible funding link on a testnet,
 where every account shares one benefactor, so a funder indexer should exclude them
 or the whole roster looks like one operator.
 
-Mainnet has no faucet. Its 6-bps, three-tranche genesis allocation and the
-intended bootstrap-roster program, template-key handoff, final-custodian
-replacement and renunciation paths are in [`BOOTSTRAP.md`](BOOTSTRAP.md). The
-500 ZQWX bond remains provisional until the 30-day soak shows what a new miner
-must spend before its first win.
+Mainnet has no faucet and no genesis allocation. A newcomer is funded by two
+mechanisms instead: the proofless bootstrap window, which pays the subsidy to
+whoever mines the first 101 blocks because that is how long the chain needs for a
+coinbase to mature, and the onboarding reserve, which pays a zero-balance
+account's first three fees out of 10% of block fees. Both are in
+[`ONBOARDING.md`](ONBOARDING.md), and the reserve's fill rate -- about 27 settled
+fee-paying transactions per sponsored newcomer -- is the number a launch plan has
+to be sized against. There is no registration bond to size: the bond-free model
+is [`NO_BOND.md`](NO_BOND.md).
 
 ## 9. What is missing before these numbers are trustworthy
 

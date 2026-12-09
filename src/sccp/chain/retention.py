@@ -15,11 +15,16 @@ checkpoint only), so a sweep changes what a node *remembers* rather than the roo
 its blocks commit. What it must not do is remove a record a later block still
 reads, which is what the two retention windows exist to guarantee.
 
-``epochs`` itself is deliberately not swept. A checkpoint at any past epoch
-boundary can still be attested, so ``verify_attestations`` may read an epoch
-record arbitrarily far in the future; dropping one would make a block that used
-to be valid invalid, and the window that would keep *that* safe is a new consensus
-parameter rather than a cleanup. That part of L-07 stays open on purpose.
+``epochs`` was the third write-only map, and the reason it stayed one is that
+attestations were unbounded in age: a checkpoint at any past epoch boundary could
+still be attested, so ``verify_attestations`` might read an epoch record
+arbitrarily far in the future, and dropping one would make a block that used to
+be valid invalid. 0.76.0 closed that hole from the other end --
+``NetworkParams.attestation_window_epochs`` bounds how old an attested checkpoint
+may be -- which is what makes :func:`prune_epochs` safe: past the window nothing
+in the protocol can name the record again. The two older sweeps keep their own
+windows for the same reason, and all three are deterministic functions of the
+state and the block's height.
 """
 
 from __future__ import annotations
@@ -96,9 +101,39 @@ def prune_epoch_commitments(
     return len(stale)
 
 
+def prune_epochs(state: State, height: int, *, retention_epochs: int) -> int:
+    """Delete epoch records older than ``retention_epochs``; return how many.
+
+    An epoch record holds the roster a checkpoint at that epoch's last height is
+    verified against, the availability commitments it was built from and the
+    beacon it opened with -- a few kilobytes per epoch on a live network, kept
+    forever because an attestation could once name any boundary (audit L-07).
+    :attr:`NetworkParams.attestation_window_epochs` is the bound that makes
+    dropping them safe: ``verify_attestations`` refuses a checkpoint more than
+    that many epochs old, so an older record has no reader left in the protocol.
+
+    The horizon is ``epoch_of(height) - retention_epochs`` and the comparison is
+    strict, so the record at the window's edge survives -- the same arithmetic the
+    finality check does, in the same direction. Nothing else reads a record older
+    than the window: ``open_epoch`` reads the previous epoch, availability is
+    committed ``availability_lead`` epochs ahead of the current one, and the tip's
+    own record is always the newest. ``epochs`` is not a leaf of ``state_root``, so
+    the sweep changes what a node remembers rather than the root its blocks
+    commit, exactly like the two sweeps above.
+    """
+    if retention_epochs < 1:
+        raise StateError("the epoch retention must be at least one epoch")
+    horizon = epoch_of(height, state.params) - retention_epochs
+    stale = [epoch for epoch in state.epochs if epoch < horizon]
+    for epoch in stale:
+        del state.epochs[epoch]
+    return len(stale)
+
+
 __all__ = [
     "EPOCH_COMMITMENT_RETENTION_EPOCHS",
     "TIMEOUT_CLAIM_RETENTION_WINDOWS",
     "prune_epoch_commitments",
+    "prune_epochs",
     "prune_settled_timeout_claims",
 ]

@@ -44,7 +44,12 @@ FILE_BUDGETS: dict[str, int] = {
     # going unnoticed. Where the extraction should go is named per module.
     #
     # The ledger's validation, and the place every new transaction kind lands.
-    "src/sccp/chain/tx.py": 1_825,
+    # 0.76.0 moved the pin by the amount it added, deliberately: the fee ceiling
+    # (the optional ``max_fee`` key on the seven value-moving types, ``_check_fee``
+    # and the docstrings saying why the stated half is signed) is a rules change,
+    # not drift. The extraction when this next needs room is the payload-key table
+    # (``ALLOWED``), which is schema rather than ledger.
+    "src/sccp/chain/tx.py": 1_880,
     # The producer's whole loop: engine session, match driving, proof assembly.
     # The seam is the match lifecycle, which is why this and `matchmaker.py` are
     # budgeted together -- one is the engine, the other the schedule.

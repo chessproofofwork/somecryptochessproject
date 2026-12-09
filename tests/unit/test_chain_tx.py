@@ -951,3 +951,67 @@ def test_txid_ignores_the_signature_and_tracks_the_body(
     assert tx_size(
         tx.model_copy(update={"payload": {**tx.payload, "padding": "x" * 50}})
     ) > tx_size(tx)
+
+
+def _stated_ceiling(
+    ledger: State, account: Any, to: str, *, fee: int, max_fee: object
+) -> Transaction:
+    """A signed transfer that carries the sender's own fee ceiling."""
+    built = _wallet(ledger).build_transfer(account.keypair, to, 10, fee=fee)
+    body = {**built.payload, "max_fee": max_fee}
+    return sign_transaction(
+        account.keypair, built.model_copy(update={"payload": body, "signature": None})
+    )
+
+
+def test_the_sender_states_a_fee_ceiling_the_chain_enforces(
+    ledger: State, protocol_accounts: Mapping[str, Any]
+) -> None:
+    """A builder may not raise ``fee`` above the ``max_fee`` the sender signed.
+
+    This is the whole point of the key: the signature covers the payload, so a
+    relay or a service that assembles the transaction cannot quietly pay the miner
+    more than its sender agreed to (PROTOCOL.md 10.2).
+    """
+    alice, bob = protocol_accounts["alice"], protocol_accounts["bob"]
+    generous = DEVNET.min_fee * 4
+    fine = _stated_ceiling(ledger, alice, bob.address, fee=generous, max_fee=generous)
+    _check(fine, ledger)
+
+    overcharged = _stated_ceiling(ledger, alice, bob.address, fee=generous, max_fee=DEVNET.min_fee)
+    with pytest.raises(TxValidationError, match="ceiling the sender stated"):
+        _check(overcharged, ledger)
+
+
+@pytest.mark.parametrize("bad", [0, -1, "10", True])
+def test_a_stated_ceiling_must_be_a_positive_integer(
+    ledger: State, protocol_accounts: Mapping[str, Any], bad: object
+) -> None:
+    alice, bob = protocol_accounts["alice"], protocol_accounts["bob"]
+    tx = _stated_ceiling(ledger, alice, bob.address, fee=DEVNET.min_fee, max_fee=bad)
+    assert _reason(tx, ledger) is TxFailure.SCHEMA
+
+
+def test_a_network_fee_ceiling_bounds_every_transaction(
+    ledger: State, protocol_accounts: Mapping[str, Any]
+) -> None:
+    """``fee_ceiling`` is the protocol's half of the same rule."""
+    alice, bob = protocol_accounts["alice"], protocol_accounts["bob"]
+    capped = _params(fee_ceiling=DEVNET.min_fee * 2)
+    wallet = WalletService(capped, ledger)
+
+    at_the_cap = wallet.build_transfer(alice.keypair, bob.address, 10, fee=DEVNET.min_fee * 2)
+    _check(at_the_cap, ledger, params=capped)
+
+    above_the_cap = wallet.build_transfer(
+        alice.keypair, bob.address, 10, fee=DEVNET.min_fee * 2 + 1
+    )
+    with pytest.raises(TxValidationError, match="network's"):
+        _check(above_the_cap, ledger, params=capped)
+
+
+def test_a_network_may_not_pin_a_ceiling_below_its_floor() -> None:
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError, match="fee_ceiling must not be below min_fee"):
+        NetworkParams.model_validate({**DEVNET.model_dump(), "fee_ceiling": DEVNET.min_fee - 1})
