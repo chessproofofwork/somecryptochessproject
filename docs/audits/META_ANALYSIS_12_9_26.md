@@ -58,17 +58,20 @@ new observation.
 
 ## 2. Documentation drift — P0, one pull request
 
-These are `GOAL_ALIGNMENT_12_8_26.md`'s open checklist (§13, "Definition of done"). All six are
-verifiable in the tree today; none needs a code change.
+These are `GOAL_ALIGNMENT_12_8_26.md`'s open checklist (§13, "Definition of done"). All six were
+verifiable in the tree when this analysis was written; all six were then fixed on 2026-12-09, so
+the evidence column records the state that made them findings rather than the state today. They
+converge on one page, `docs/design/ONBOARDING.md`, and `GOAL_ALIGNMENT_12_8_26.md` §9 carries the
+closure record.
 
 | ID | Source | Recommendation | State | Evidence today | Suggested action | Pri |
 | --- | --- | --- | --- | --- | --- | --- |
-| **GA-12-02** | `GOAL_ALIGNMENT_12_8_26.md` §5.3 | State the reserve's *fill rate* instead of "once any settled block carries a fee" | **Open** | `docs/operations/REBOOTSTRAP.md:51` still reads "Once any settled block carries a fee, the reserve funds everyone after that." The audit's arithmetic (10% of a `min_fee` fee = 100 units per transaction; onboarding = 3,000 units) gives ~27 settled fee-paying transactions per sponsored newcomer | Replace the sentence with the rate and the derivation | P0 |
-| **GA-12-03** | §5.4 | Give the onboarding reserve and fee burn a live design page; retitle `BOOTSTRAP.md` as pre-11/30 history; drop its dead link and stale hash | **Open** | `BOOTSTRAP.md:234` is still the only design text for the reserve (`## 8. Recovery controls (premine-free, current)`); `BOOTSTRAP.md:18` still links `genesis/mainnet-premine.json`; `BOOTSTRAP.md:49` still quotes `8e32ae…` while `MAINNET.genesis_hash` is `4dbbfd…`; `README.md:111-120` still names `NO_BOND.md` as "the rationale" although the word *reserve* never appears there | Move §8 into `NO_BOND.md` (or a new `ONBOARDING.md`), retitle the rest, delete the dead link and hash, repoint the README | P0 |
-| **GA-12-04** | §3.2 | Describe identity cost as reserve-subsidised and fee-volume-bounded, not as a fee a newcomer pays | **Open** | `README.md:141` (matrix row 1: "the per-identity availability/reveal fees …"), `README.md:266-270` (§3.3 item 1: the fee sentence sits at `:268`, "an identity keeps paying availability/reveal fees"), `README.md:786-787` ("the per-identity availability/reveal fees"). The code pays those fees for a zero-balance account (`chain/tx.py:271`, `_onboarding_sponsored`) | Use the audit's suggested wording in all three places | P0 |
-| **GA-12-05** | §6.3 | Restate the shipped finality weight and stop naming `wins_window` | **Open, and wider than recorded** | `NO_BOND.md:144-146` ("The default is `max(1, wins)`") — `chain/finality.py:128-129` cites §4 as normative; `NO_BOND.md:256-257` lists `wins_window` as a shipped knob (`grep wins_window src/sccp` → 0 hits); `NO_BOND.md:317` offers it again; `THREAT_MODEL.md:16` repeats the stale default. **Doc drift (new), not in the 12-08 checklist:** `README.md:794` also says "a seat's weight is `max(1, wins)`". Code: `finality_min_weight = 0` (`config.py:600`) and a public network refuses a positive floor, `eligible_weights` (`chain/finality.py:125-141`) | Fix §4/§8/§10, the threat-model preamble and `README.md:792-794`; keep `NO_BOND.md:199` and `:348-351`, which are already correct | P0 |
-| **GA-12-06** | §3.3 | Make the draw-rate sentence match `difficulty.py` | **Open** | `README.md:308` still says "Difficulty retargeting accounts for the observed draw rate"; `chain/difficulty.py` has no draw term — a draw reaches it only as a longer block interval | Use the audit's wording | P0 |
-| **GA-12-07** | §6.4 | Disclose the proofless bootstrap window's value (5,050 ZQWX on mainnet over 101 blocks) | **Partial** | The goal bullet now describes the window and its height (`README.md:113-118`) but never states the amount; the matrix row "The genesis grant has no custodian" (`README.md:151`) still says only "there is no premine to hold" | Add the one sentence the audit drafted, beside the goal bullet or the matrix row | P0 |
+| **GA-12-02** | `GOAL_ALIGNMENT_12_8_26.md` §5.3 | State the reserve's *fill rate* instead of "once any settled block carries a fee" | **Closed** (2026-12-09) | `docs/operations/REBOOTSTRAP.md:51` still reads "Once any settled block carries a fee, the reserve funds everyone after that." The audit's arithmetic (10% of a `min_fee` fee = 100 units per transaction; onboarding = 3,000 units) gives ~27 settled fee-paying transactions per sponsored newcomer | Replace the sentence with the rate and the derivation | P0 |
+| **GA-12-03** | §5.4 | Give the onboarding reserve and fee burn a live design page; retitle `BOOTSTRAP.md` as pre-11/30 history; drop its dead link and stale hash | **Closed** (2026-12-09) | `BOOTSTRAP.md:234` is still the only design text for the reserve (`## 8. Recovery controls (premine-free, current)`); `BOOTSTRAP.md:18` still links `genesis/mainnet-premine.json`; `BOOTSTRAP.md:49` still quotes `8e32ae…` while `MAINNET.genesis_hash` is `4dbbfd…`; `README.md:111-120` still names `NO_BOND.md` as "the rationale" although the word *reserve* never appears there | Move §8 into `NO_BOND.md` (or a new `ONBOARDING.md`), retitle the rest, delete the dead link and hash, repoint the README | P0 |
+| **GA-12-04** | §3.2 | Describe identity cost as reserve-subsidised and fee-volume-bounded, not as a fee a newcomer pays | **Closed** (2026-12-09) | `README.md:141` (matrix row 1: "the per-identity availability/reveal fees …"), `README.md:266-270` (§3.3 item 1: the fee sentence sits at `:268`, "an identity keeps paying availability/reveal fees"), `README.md:786-787` ("the per-identity availability/reveal fees"). The code pays those fees for a zero-balance account (`chain/tx.py:271`, `_onboarding_sponsored`) | Use the audit's suggested wording in all three places | P0 |
+| **GA-12-05** | §6.3 | Restate the shipped finality weight and stop naming `wins_window` | **Closed** (2026-12-09) | `NO_BOND.md:144-146` ("The default is `max(1, wins)`") — `chain/finality.py:128-129` cites §4 as normative; `NO_BOND.md:256-257` lists `wins_window` as a shipped knob (`grep wins_window src/sccp` → 0 hits); `NO_BOND.md:317` offers it again; `THREAT_MODEL.md:16` repeats the stale default. **Doc drift (new), not in the 12-08 checklist:** `README.md:794` also says "a seat's weight is `max(1, wins)`". Code: `finality_min_weight = 0` (`config.py:600`) and a public network refuses a positive floor, `eligible_weights` (`chain/finality.py:125-141`) | Fix §4/§8/§10, the threat-model preamble and `README.md:792-794`; keep `NO_BOND.md:199` and `:348-351`, which are already correct | P0 |
+| **GA-12-06** | §3.3 | Make the draw-rate sentence match `difficulty.py` | **Closed** (2026-12-09) | `README.md:308` still says "Difficulty retargeting accounts for the observed draw rate"; `chain/difficulty.py` has no draw term — a draw reaches it only as a longer block interval | Use the audit's wording | P0 |
+| **GA-12-07** | §6.4 | Disclose the proofless bootstrap window's value (5,050 ZQWX on mainnet over 101 blocks) | **Closed** (2026-12-09) | The goal bullet now describes the window and its height (`README.md:113-118`) but never states the amount; the matrix row "The genesis grant has no custodian" (`README.md:151`) still says only "there is no premine to hold" | Add the one sentence the audit drafted, beside the goal bullet or the matrix row | P0 |
 
 Cross-audit note: the onboarding reserve is described in four places (`README.md` §1,
 `README.md` §3.3 + matrix, `REBOOTSTRAP.md` §1, `BOOTSTRAP.md` §8), and three different audits
@@ -178,6 +181,13 @@ documentation batch pulled ahead of everything because it is the only P0 left.
 | **P3** | Custodian handoff: three real keys replace the templates, new genesis hash published | `A-18` (launch gate) | gated |
 | **P3** | Revisit `C-05` (b) and `A-12` only if their premises change (a light-client CVE class; more than one witness operator) | `C-05` (b), `A-12` | — |
 
+Applied on 2026-12-09, after this analysis was written: the P0 documentation batch
+(the new `docs/design/ONBOARDING.md`, `BOOTSTRAP.md` retitled as history, and the
+fill rate, identity cost, finality weight, draw rate and 5,050 ZQWX figures) and
+the two 2-hour P1 rows (the import-acyclicity test and the witness self-match
+guard). The remaining rows are unchanged, and `GOAL_ALIGNMENT_12_8_26.md` §9 now
+carries the closure record.
+
 Three things the corpus says **not** to do, restated so they are not mistaken for omissions: do
 not hand-roll SPHINCS+ in consensus code (`POST_QUANTUM_REVIEW_12_9_26.md` §4), do not add a
 feature-bit mechanism beside `rules_hash` (`D-14`'s resolution), and do not tighten a light-client
@@ -195,18 +205,20 @@ everything else in the range is applied, accepted or blocked per §5.
 | `GOAL_ALIGNMENT_11_30_26.md` | `A-01` … `A-21` | `A-05` (folded into the soak and the break-even section), `A-10`, `A-12`, `A-13`, `A-17`, `A-18`, `A-19`, P4, P5 (`A-09` accepted by disclosure) |
 | `CODE_REVIEW_12_3_26.md` | `H-01`, `M-02`, `M-03`, `L-04`, `I-05` … `I-08` | none (`I-05` is `C-05` in the 12/08 review; only option (b) is open) |
 | `DEEPSEEK_AUDIT_12_3_26.md` | `C-01`, `H-02`, `L-03` … `L-05`, `I-06`, `I-07` | none |
-| `SYSTEM_DESIGN_AUDIT_12_3_26.md` | `D-01` … `D-15` | the §2.1 acyclicity test (no ID); `D-11` partial; its capacity rows are counted under `A-10` |
+| `SYSTEM_DESIGN_AUDIT_12_3_26.md` | `D-01` … `D-15` | `D-11` partial only (its §2.1 acyclicity test landed 2026-12-09); its capacity rows are counted under `A-10` |
 | `BUG_REPORT_12_3_26.md` | `H-01`, `M-02`, `L-03` | none |
 | `BUG_REPORT_12_5_26.md` | `H-01`, `H-02`, `M-03`, `L-04`, `I-05` | `MINIMUM_LIQUIDITY` outside `NetworkParams` (from its §11) |
 | `DEEPSEEK_AUDIT_12_6_26.md` | `C-01`, `H-02`, `L-03` … `L-06`, `I-06`, `I-07` | none (its `L-07` note points at the 12-08 remainder) |
 | `BUG_REPORT_12_8_26.md` | `H-06`, `M-08` | none |
-| `DEEPSEEK_AUDIT_12_8_26.md` | `C-01`, `H-02` … `H-05`, `L-03` … `L-07`, `I-06`, `I-07` | `L-07` remainder, `max_fee`, witness self-match guard (§8.6) |
-| `GOAL_ALIGNMENT_12_8_26.md` | `GA-12-01`, `A-01`, `A-02`, `A-07`, `A-08`, `A-11`, `A-14`, `A-16`, `A-17`, `A-19` (+ `GA-12-02` … `GA-12-07`) | `GA-12-02` … `GA-12-07` (all six), plus the inherited `A-11`, `A-17`, `A-19` |
+| `DEEPSEEK_AUDIT_12_8_26.md` | `C-01`, `H-02` … `H-05`, `L-03` … `L-07`, `I-06`, `I-07` | `L-07` remainder, `max_fee` (the §8.6 witness self-match guard landed 2026-12-09) |
+| `GOAL_ALIGNMENT_12_8_26.md` | `GA-12-01`, `A-01`, `A-02`, `A-07`, `A-08`, `A-11`, `A-14`, `A-16`, `A-17`, `A-19` (+ `GA-12-02` … `GA-12-07`) | `GA-12-01` fixed in 0.73.0 and `GA-12-02` … `GA-12-07` closed 2026-12-09; the inherited `A-11`, `A-17`, `A-19` remain |
 | `CODE_REVIEW_12_8_26.md` | `C-01` … `C-06`, `S-01` … `S-04`, `T-01` … `T-04`, `P-01` … `P-03`, `Y-01` … `Y-04` | `T-01` (the 92% target), `P-03`, `C-05` (b) |
 | `POST_QUANTUM_REVIEW_12_9_26.md` | `PQ-01` … `PQ-06` | `PQ-01` (blocked; decision pending) |
 
-Tally, counted from the tables: §2-§4 hold 19 open, 5 partial and 2 accepted for now (`P-03`,
+Tally, counted from the tables: §2-§4 hold 14 open, 4 partial and 2 accepted for now (`P-03`,
 `C-05` option (b)); §5 holds 16 applied, 3 applied differently, 3 accepted and 1 blocked (`PQ-01`).
+The six `GA-12-*` rows closed on 2026-12-09 are no longer counted; the two §7 P1
+rows applied the same day were never part of these tables.
 
 ## 9. Method, and what this analysis does not know
 

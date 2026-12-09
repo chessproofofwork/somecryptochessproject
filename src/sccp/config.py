@@ -512,7 +512,7 @@ class NetworkParams(BaseModel):
     assemble a full proof block would then be stuck forever. When this is set, a
     window whose blocks carried fewer proofs than one block owes is treated as a
     starvation signal and ``wins_required`` drops toward ``k_min`` even though the
-    spacing was on target (docs/design/BOOTSTRAP.md). It only retimes the
+    spacing was on target (docs/design/ONBOARDING.md). It only retimes the
     schedule; it mints nothing.
     """
 
@@ -567,7 +567,7 @@ class NetworkParams(BaseModel):
     The reserve is a protocol-owned account that pays the fee of a zero-balance
     account's first ``register``/``availability``/``reveal`` so a newcomer can
     onboard with no premine: the fee is recycled from fees other participants
-    already paid, never minted (docs/design/BOOTSTRAP.md). ``0`` disables the
+    already paid, never minted (docs/design/ONBOARDING.md). ``0`` disables the
     mechanism and leaves block accounting byte-identical to a network without it.
     """
     onboarding_rebate_height: int | None = Field(default=None, ge=1)

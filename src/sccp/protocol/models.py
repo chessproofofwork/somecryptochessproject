@@ -549,7 +549,7 @@ class BlockHeader(ProtocolModel):
     #: How many proofs this block's body settled. It is committed so the
     #: proof-aware retarget is a pure function of headers: a light client that
     #: holds no bodies can still replay the schedule, and the full node checks it
-    #: against ``len(block.proofs)`` (docs/design/BOOTSTRAP.md).
+    #: against ``len(block.proofs)`` (docs/design/ONBOARDING.md).
     miner: AddressText
     #: Digest of the consensus-relevant ``NetworkParams`` fields, committed by
     #: the **genesis** header and inherited by every descendant through

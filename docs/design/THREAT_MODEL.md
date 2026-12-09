@@ -13,10 +13,12 @@ work that would reduce the residual risks is tracked in
 > [`NO_BOND.md`](NO_BOND.md)). Where a row below names a miner or witness bond as
 > a mitigation, the current mechanism is *identity by availability* (a seat is an
 > account that committed availability and revealed its nonce), *finality by
-> settled wins* (`max(1, wins)`), and *burning unvested rewards* plus a ban on
-> equivocation. The residual risks those rows describe are largely unchanged: a
-> free identity still buys no finality weight until it wins games, and self-play
-> still costs the compute it always did.
+> settled wins* (`max(finality_min_weight, wins)`, with the floor at `0` on
+> mainnet and testnet, so a seat that has won nothing carries no weight), and
+> *burning unvested rewards* plus a ban on equivocation. The residual risks those
+> rows describe are largely unchanged: a free identity still buys no finality
+> weight until it wins games, and self-play still costs the compute it always
+> did.
 
 Scope: devnet and testnet as they exist today, with mainnet parameters used only
 where the difference matters (real engines, seal difficulty). The DEX and bridge

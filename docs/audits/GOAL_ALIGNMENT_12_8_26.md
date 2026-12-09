@@ -5,7 +5,7 @@
 | **Auditor** | Cline (AI-assisted review), steered and spot-checked by the project owner |
 | **Date** | 2026-12-08 |
 | **Target** | commit `6524f24` (branch `audit-12-7-26`), `sccp 0.72.0` |
-| **Status** | **GA-12-01 is fixed** in the working tree on 2026-12-08 and ships as `sccp 0.73.0` -- a consensus change, so it is a coordinated upgrade: `bootstrap_covers_maturity` stretches a premine-free network's proofless window past its first spendable coinbase (mainnet 79 → 101) and rides in `rules_hash`. §2.7 records the change, §12.5 the transcript; `tests/unit/test_coldstart.py` holds the from-genesis regression. GA-12-02 … GA-12-07 are open, and the verdicts below are otherwise unchanged. |
+| **Status** | **GA-12-01 is fixed** in the working tree on 2026-12-08 and ships as `sccp 0.73.0` -- a consensus change, so it is a coordinated upgrade: `bootstrap_covers_maturity` stretches a premine-free network's proofless window past its first spendable coinbase (mainnet 79 → 101) and rides in `rules_hash`. §2.7 records the change, §12.5 the transcript; `tests/unit/test_coldstart.py` holds the from-genesis regression. **GA-12-02 … GA-12-07 were fixed on 2026-12-09** and are ticked in §9: they were documentation-only, so no rule, wire format or genesis document changed. The live page they converge on is `docs/design/ONBOARDING.md` (the reserve, the fee burn, the window and the fill rate), `BOOTSTRAP.md` is now pre-11/30 history with no dead link and no stale pin, and the identity cost, finality weight, draw rate and 5,050 ZQWX figures are stated as implemented. §1-§7 below stand as the 2026-12-08 reading; their verdicts move only where they named one of those six rows, and §§2-§6 keep their original citations. |
 | **Scope** | The four goals in `README.md` §1 and every row of the capability matrix `README.md:133-152`, checked against `README.md`, `docs/design/**`, `docs/operations/**`, `src/sccp/**`, `genesis/**`, `deploy/**` and the two 2026-12-08 security audits |
 | **Out of scope** | A line-by-line cryptographic or EVM-contract audit; new economic modelling beyond `docs/design/ECONOMICS.md`; a live mainnet (none exists) |
 | **Method** | Read the goals and the design documents that qualify them; traced engine admission, relay roster sourcing, proof admission, the bootstrap/heartbeat rules, coinbase maturity, the onboarding reserve and fee split, finality weight, genesis allocations and the recovery playbook; grep sweeps; baseline unit tests; four standalone consensus probes (§2.3, §12) that mine a mainnet-shaped chain from genesis, three against `6524f24` and one against the fixed tree |
@@ -936,24 +936,25 @@ closed. Each one is objectively checkable by a reviewer who did not write it.
       genesis freezes: `bootstrap_covers_maturity` is a `NetworkParams` field, so it
       is inside `rules_hash`; all three genesis documents are regenerated and
       re-pinned, and `scripts/make_genesis.py --check` exits 0.
-- [ ] **GA-12-02**: `REBOOTSTRAP.md:51` states the fill rate (10% of fees, so
+- [x] **GA-12-02**: `REBOOTSTRAP.md` states the fill rate (10% of fees, so
       ~27-30 settled fee-paying transactions per sponsored newcomer) instead of
-      "once any settled block carries a fee".
-- [ ] **GA-12-03**: the onboarding reserve and fee burn have a live design page
-      (`NO_BOND.md` or a new `ONBOARDING.md`), `BOOTSTRAP.md` is retitled as
-      pre-11/30 history, `BOOTSTRAP.md:18` no longer links
-      `genesis/mainnet-premine.json`, and `BOOTSTRAP.md:49` no longer quotes
-      `8e32ae…`.
-- [ ] **GA-12-04**: `README.md:137` and `README.md` §3.3 describe identity cost as
-      reserve-subsidised and fee-volume-bounded, not as a fee the newcomer pays.
-- [ ] **GA-12-05**: `NO_BOND.md` §4/§8/§10 and `THREAT_MODEL.md:16` state the
-      shipped weight (`max(finality_min_weight, wins)`, floor 0) and stop naming
-      `wins_window`.
-- [ ] **GA-12-06**: the draw-rate sentence in `README.md:304-305` matches what
-      `src/sccp/chain/difficulty.py` actually does.
-- [ ] **GA-12-07**: the goals or the matrix disclose the proofless
-      first-5,050-ZQWX window on mainnet (101 blocks, up from 79, because the window
-      now reaches `coinbase_maturity`).
+      "once any settled block carries a fee". Fixed 2026-12-09, and worked
+      through in `docs/design/ONBOARDING.md` §5.1.
+- [x] **GA-12-03**: the onboarding reserve and fee burn have a live design page
+      (`docs/design/ONBOARDING.md`), `BOOTSTRAP.md` is retitled as pre-11/30
+      history, its `genesis/mainnet-premine.json` link is gone and its
+      `8e32ae…` pin is marked retired. Fixed 2026-12-09.
+- [x] **GA-12-04**: `README.md:137` and `README.md` §3.3 describe identity cost as
+      reserve-subsidised and fee-volume-bounded, not as a fee the newcomer pays,
+      and `README.md` §8 points at §3.3. Fixed 2026-12-09.
+- [x] **GA-12-05**: `NO_BOND.md` §4/§8/§10 and `THREAT_MODEL.md:16` state the
+      shipped weight (`max(finality_min_weight, wins)`, floor 0) and no longer
+      name `wins_window`. Fixed 2026-12-09.
+- [x] **GA-12-06**: the draw-rate sentence in `README.md` §3.5 matches what
+      `src/sccp/chain/difficulty.py` actually does. Fixed 2026-12-09.
+- [x] **GA-12-07**: the goals and the matrix disclose the proofless
+      first-5,050-ZQWX window on mainnet (101 blocks, up from 79, because the
+      window now reaches `coinbase_maturity`). Fixed 2026-12-09.
 - [x] The probes are committed under `docs/audits/probes/` -
       `coldstart_check.py`, `coldstart_seeded.py` and `coldstart_register.py` for the
       pre-fix record, `coldstart_after_fix.py` for the fix - so the finding and its

@@ -1277,7 +1277,7 @@ def settle_block_rewards(
     # A slice of the fees funds the onboarding reserve instead of the miner, so a
     # zero-balance newcomer's first transactions can be paid from recycled fees
     # rather than a premine. Minting is unchanged: the slice only moves fees the
-    # block already collected (docs/design/BOOTSTRAP.md).
+    # block already collected (docs/design/ONBOARDING.md).
     reserve_share = (
         fees * params.onboarding_rebate_bps // 10_000
         if params.onboarding_rebate_active(height)
@@ -1286,7 +1286,7 @@ def settle_block_rewards(
     # A further slice of the fees may be burned: credited to no account, so it
     # leaves circulating supply and is recorded in ``burned`` for display. Like
     # the reserve slice it only moves fees the block already collected -- minting
-    # is unchanged (docs/design/BOOTSTRAP.md).
+    # is unchanged (docs/design/ONBOARDING.md).
     burn_share = fees * params.fee_burn_bps // 10_000 if params.fee_burn_active(height) else 0
     return BlockRewards(
         subsidy=subsidy,

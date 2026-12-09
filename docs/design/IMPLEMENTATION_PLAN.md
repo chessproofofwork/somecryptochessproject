@@ -216,7 +216,9 @@ and the measurement a long testnet run provides.
   signature plus the matching board or clock evidence, while a resignation or a
   draw needs both seats, because those attest intent rather than a position
   (`protocol/transcript.py`). Nothing separates a fabricated resignation from a
-  real one: that is self-play, priced by engine cost and per-identity fees.
+  real one: that is self-play, priced by engine cost and by the onboarding
+  reserve's inflow rather than by a fee each identity pays
+  (`README.md` §3.3, `docs/design/ONBOARDING.md` §7).
 - **Engine provenance.** The certificate records the binary and the network
   digests the miner loaded, and `--require-pinned-engine` refuses to start on a
   mismatch with `data/engines.json`; but a miner reports its own check, so

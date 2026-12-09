@@ -244,7 +244,7 @@ ONBOARDING_TX_TYPES: frozenset[TxType] = frozenset(
 These are the three transactions a miner submits to become matchable
 (``register`` -> ``availability`` -> ``reveal``). They are the only types the
 onboarding reserve may pay a fee for; every other type still has to cover its own
-fee from the sender's balance (docs/design/BOOTSTRAP.md).
+fee from the sender's balance (docs/design/ONBOARDING.md).
 """
 
 
@@ -277,7 +277,7 @@ def _onboarding_sponsored(
     sender cannot cover the fee but whose reserve can. A funded account is never
     sponsored, so the reserve cannot be drained by someone who could simply pay,
     and it only ever spends fees that other participants already paid into it --
-    it mints nothing (docs/design/BOOTSTRAP.md).
+    it mints nothing (docs/design/ONBOARDING.md).
 
     The sponsored fee is capped at :attr:`~sccp.config.NetworkParams.min_fee`:
     the reserve pays the *onboarding* price, never an amount the newcomer names.
@@ -1754,7 +1754,7 @@ def apply_transaction(
                 # A zero-balance newcomer's onboarding fee is paid by the
                 # protocol-owned reserve out of fees other participants already
                 # paid; the debit lands on the reserve, never on a negative
-                # balance (docs/design/BOOTSTRAP.md). The ``min_fee`` cap is inside
+                # balance (docs/design/ONBOARDING.md). The ``min_fee`` cap is inside
                 # ``_onboarding_sponsored``, which this branch and the validator
                 # both call, so the two sides cannot disagree on the amount the
                 # reserve may pay -- an oversized sponsored fee simply fails the

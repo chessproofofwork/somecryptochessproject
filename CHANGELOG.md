@@ -7,6 +7,75 @@ not itemised here.
 
 ## [Unreleased]
 
+The documentation batch for the 2026-12-08 goal audit, plus two of the small
+structural items the earlier audits left open. Nothing here changes a consensus
+rule, a wire format, an address version or a genesis document: every source edit
+is a docstring, a guard on the witness service, or a new architecture test.
+
+`docs/design/ONBOARDING.md` is the new live page for the onboarding mechanism --
+the bootstrap window, the proof-aware retarget, the softer availability windows,
+the onboarding reserve and the fee burn -- which until now existed only in a
+document the README called history and, in part, nowhere at all.
+
+### Added
+
+- **A live design page for the onboarding mechanism (GA-12-02, GA-12-03,
+  GA-12-04, GA-12-07).** `docs/design/ONBOARDING.md` states the mechanism and,
+  for the first time in one place, its limits: the reserve fills at 10% of each
+  fee, so one sponsored newcomer takes ~27-30 settled fee-paying transactions
+  (probe 2 of the 12/08 audit measured 1,000 units after ten `min_fee`
+  transfers); identity creation is free at the margin and bounded by the
+  network's fee volume rather than by anyone's capital; and the first 101 mainnet
+  blocks pay 5,050 ZQWX with no proof required. `README.md` §1, §3.3, §8 and the
+  capability matrix, `REBOOTSTRAP.md`, `ECONOMICS.md` §8, `WHITEPAPER.md`
+  §onboarding, `PROTOCOL.md` §5 and `IMPLEMENTATION_PLAN.md` §3.2 now point at
+  it, and ten `(docs/design/BOOTSTRAP.md)` code docstrings point at it instead of
+  at the historical page.
+- **The import graph is pinned as acyclic (SYSTEM_DESIGN_AUDIT_12_3_26 §2.1).**
+  `tests/architecture/test_module_graph.py` extracts the import-time dependency
+  graph of `src/sccp` from the AST and fails on any cycle, so the `import
+  sccp.node` inside `chain/` that the audit said nothing would catch is now a
+  failing test. It skips `if TYPE_CHECKING:` blocks and function-local imports --
+  and tests that it does, because `sccp.errors` is exactly that case: it names
+  `chain`, `light` and `protocol` failure classes for annotations only and must
+  keep loading none of them at runtime.
+
+### Security
+
+- **The witness service refuses to co-sign a match it is a seat in
+  (`DEEPSEEK_AUDIT_12_8_26` §8.6).** `WitnessService._is_seat` compares its own
+  address to the certificate's two seats and, on a match, records a refusal and
+  skips the fetch instead of signing a bundle no miner could settle: the chain
+  already discards a seat's clock evidence (`clocks.independent_witness_keys`,
+  `H-03`), so the signature was only wasted work. `tests/unit/test_witness.py`
+  covers it by running a witness whose key is the white seat of the match it is
+  asked to observe.
+
+### Changed
+
+- **`BOOTSTRAP.md` is now pre-11/30 history.** It is retitled, its banner says no
+  line in it is a current instruction, its dead `genesis/mainnet-premine.json`
+  link is gone and its `8e32ae…` pin is marked retired with the current pin named
+  instead. Its §8 (the recovery controls) is the only section that was never
+  history, and it moved to `ONBOARDING.md`.
+- **The superseded finality weight is out of the prose (GA-12-05).** `NO_BOND.md`
+  §4, its §8 parameter table and §10 open decision 2, `THREAT_MODEL.md` §preamble
+  and `README.md` §8 now state the shipped rule --
+  `max(finality_min_weight, wins)` with the floor at `0` on mainnet and testnet,
+  and no `wins_window` field -- instead of `max(1, wins)`, which the code
+  rejects because a floor of 1 is the seat-count fallback in disguise.
+- **The draw-rate sentence matches the code (GA-12-06).** `README.md` §3.5 no
+  longer claims difficulty retargeting accounts for the draw rate: a draw costs a
+  round and reaches difficulty only as a slower block interval, and
+  `chain/difficulty.py` has no draw term.
+- **`ECONOMICS.md` §8 no longer describes a 6-bps premine or a 500 ZQWX bond.**
+  Both are gone; the section now points at the window and the reserve, and at
+  `NO_BOND.md` for the bond-free model. The same sweep took `WHITEPAPER.md`'s
+  remaining bond-cost claims with it -- §16.1's "registration and witness bonds
+  are locked capital", §16.3's per-identity fee argument, the self-play sentence
+  in §1 -- and the `bond` field that `GET /v1/accounts/{address}` has not returned
+  since the bond-free rewrite.
+
 ## [0.75.0] - 2026-12-09
 
 The fixes for the 2026-12-09 post-quantum review

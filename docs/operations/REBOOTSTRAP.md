@@ -32,7 +32,7 @@ operational playbook. All are premine-free: none mints a coin.
 | **C3. Fee burn** | `fee_burn_bps`, `fee_burn_height` | A slice of every block's fees is destroyed rather than paid to the miner -- credited to no account, so it leaves circulating supply and is recorded in `burned`. It runs alongside the reserve (10% reserve + 10% burn leaves the miner 80% plus the subsidy); never minted. |
 | **D. Bounded-clock keeper** | (operations) | A funded account submits one dust transaction per block so a heartbeat block always has a transaction to carry. No consensus change. |
 
-See docs/design/BOOTSTRAP.md for the design rationale and
+See docs/design/ONBOARDING.md for the design rationale and
 `src/sccp/config.py` for the shipped values.
 
 ## Re-bootstrap checklist
@@ -47,8 +47,12 @@ rest are mechanical.
    # from any account that already holds ZQWX, send ~3 fees of dust
    sccp --network mainnet --node $NODE wallet transfer --to <new-miner-addr> --amount 0.00003
    ```
-   `min_fee` is 1000 units = 0.00001 ZQWX, and onboarding is three transactions.
-   Once any settled block carries a fee, the reserve funds everyone after that.
+   `min_fee` is 1000 units = 0.00001 ZQWX, and onboarding is three transactions
+   (3,000 units). The reserve receives 10% of every fee, so a `min_fee`
+   transaction adds 100 units: **one sponsored newcomer needs ~27-30 settled
+   fee-paying transactions first** (3,000 / 100, less the 10% its own sponsored
+   fees return), not one. Ten dust transfers leave it enough for a single
+   transaction, so keep the keeper's fee volume in mind, not just the height.
 
 2. **Start a clock keeper (or expect a stall when the mempool is empty).** A
    proofless heartbeat block must carry exactly one transaction; with nothing in

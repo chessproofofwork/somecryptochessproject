@@ -279,7 +279,10 @@ different weights never share a fingerprint. `sccp miner run
 --require-pinned-engine` is the policy enforcement point: it refuses to start
 unless the manifest knows the profile and every declared network matches its
 pin. Any further provenance (a repacked binary, a self-built engine) is outside
-this guarantee and is what the beacon-chosen pairing and the per-identity fees price.
+this guarantee and is what the beacon-chosen pairing, the win-weighted finality
+and the cost of settling real wins price; an identity's own onboarding fees are
+sponsored, so they are not part of that price (`README.md` §3.3,
+`docs/design/ONBOARDING.md` §7).
 
 ## 6. Epoch beacon
 
@@ -1401,11 +1404,10 @@ nothing in it reads a clock, a random source or the network. It holds one
 | --- | --- |
 | `balance`, `immature` | spendable and maturing native ZQWX base units |
 | `assets`, `immature_assets` | spendable and maturing variant-token balances keyed by asset id |
-| `bonded` | historical locked-bond field; **zero on every shipped network** since the chain is bond-free (docs/design/NO_BOND.md) |
 | `nonce` | next valid transaction nonce |
 | `public_key` | the spend key, once known (10.1) |
 | `variant` | the miner's registered chess variant (`standard` is native) |
-| `registered_until_epoch`, `engine`, `unbonding_height`, `banned_until` | registration metadata; `registered_until_epoch` no longer expires or gates matching, and `unbonding_height` only tracks the vestigial bond |
+| `registered_until_epoch`, `engine`, `banned_until` | registration metadata; `registered_until_epoch` no longer expires or gates matching, and there is no bond field to track (`docs/design/NO_BOND.md`) |
 
 alongside the proof and match registries (`game_hash -> proof_id`, match id ->
 epoch/round/seats), per-miner stats (wins, games), per-epoch records (beacon,

@@ -181,6 +181,19 @@ class WitnessService:
         keys[self.address] = self.public_key
         return keys
 
+    def _is_seat(self, view: MatchView) -> bool:
+        """Whether this witness is one of the two seats playing ``view``.
+
+        A witness's worth is that its signature is *independent* of both the
+        relay's and the players', and the chain already refuses evidence from a
+        seat of the certificate it would prove
+        (`clocks.independent_witness_keys`, audit H-03). Refusing here keeps the
+        witness from spending a round trip to produce a bundle no miner can use
+        (`docs/audits/DEEPSEEK_AUDIT_12_8_26.md` §8.6).
+        """
+        certificate = view.certificate
+        return self.address in (certificate.white, certificate.black)
+
     # -- observing ----------------------------------------------------------
 
     def poll(self) -> tuple[str, ...]:
@@ -204,6 +217,17 @@ class WitnessService:
                     self._matches[match_id] = state
                 else:
                     state.view = view
+            if self._is_seat(view):
+                # A witness that is playing is not an independent observer: the
+                # chain refuses its evidence anyway, so signing would only waste
+                # the fetch below (audit H-03, DEEPSEEK_AUDIT_12_8_26 §8.6).
+                self._refuse(
+                    f"{match_id}: this witness is a seat in the match, so it cannot "
+                    "co-sign its own game"
+                )
+                with self._lock:
+                    state.closed = state.closed or view.status == "finished"
+                continue
             try:
                 bundle = self._fetch_bundle(match_id)
             except (httpx.HTTPError, ValueError, SccpError) as exc:

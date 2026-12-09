@@ -250,6 +250,34 @@ def test_the_witness_api_serves_its_bundle_and_audit(signed_match: Any) -> None:
     assert published.get("/v1/matches/unknown/audit").status_code == 404
 
 
+def test_a_witness_refuses_a_match_it_is_seated_in(signed_match: Any) -> None:
+    """A seat cannot witness its own game (``DEEPSEEK_AUDIT_12_8_26`` §8.6).
+
+    The chain already discards the evidence -- ``clocks.independent_witness_keys``
+    excludes both seats of a certificate from its witness set (audit H-03) -- so
+    a witness that is playing would spend a fetch and a signature on a bundle no
+    miner can settle from. It refuses instead, and says so.
+    """
+    time = FakeTime()
+    relay_key = generate_hybrid_keypair()
+    state, client, view = _active(signed_match, time, relay_key)
+    seat = _account(signed_match, view["certificate"]["white"])
+    service = _service(create_app(state), seat.keypair, relay_keypair=relay_key)
+    assert service.address == view["certificate"]["white"]
+
+    _observed_flag(signed_match, service, state, client, view, time)
+    match_id = view["matchup"]["match_id"]
+
+    assert service.matches()[0]["signed"] == 0
+    bundle = service.bundle(match_id)
+    assert bundle.receipts == ()
+    assert bundle.flag is None
+    assert bundle.checkpoint is None
+    refusals = service.status()["refusals"]
+    assert isinstance(refusals, list)
+    assert any("seat" in reason for reason in refusals)
+
+
 def test_a_witness_reports_a_relay_that_signs_nothing(signed_match: Any) -> None:
     """A relay without ``--witness-key`` is exactly what the stack used to be."""
     time = FakeTime()
