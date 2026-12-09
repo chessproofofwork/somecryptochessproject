@@ -61,7 +61,10 @@ behaviour change for a relay started without a node to poll.
   `--cov=sccp.chain --cov=sccp.protocol --cov-fail-under=86`, the narrower floor the
   review asked for on top of the 85% aggregate. The review's target was 92% and the
   subset measures 86.9% today, so the gate lands at today's floor and only moves up;
-  a gate that is red on arrival protects nothing.
+  a gate that is red on arrival protects nothing. The floor is reproducible with
+  `make cov-consensus` — a gate a developer first meets when a PR goes red is a gate
+  nobody can fix — and `tests/architecture/test_coverage_gates.py` pins all three
+  floors, so lowering one is a failing test rather than a one-character YAML diff.
 - **The type-check covers the tests now, not just the package (T-02).** `files` is
   `["src/sccp", "tests"]`, so a test that calls the node, chain or protocol API with
   the wrong arity, passes a `bytes` where a `str` is expected or reads an attribute a

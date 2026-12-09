@@ -6,7 +6,7 @@ PYTEST_ARGS ?=
 
 .DEFAULT_GOAL := help
 
-.PHONY: help venv install test test-all adversarial cov cov-gate lint format typecheck check lock dist dist-check release-check devnet devnet-stack stack web-test container-e2e contracts-test clean
+.PHONY: help venv install test test-all adversarial cov cov-gate cov-consensus lint format typecheck check lock dist dist-check release-check devnet devnet-stack stack web-test container-e2e contracts-test clean
 
 help:  ## Show this help
 	@grep -E '^[a-zA-Z0-9_-]+:.*## ' $(MAKEFILE_LIST) \
@@ -47,6 +47,10 @@ cov-gate: venv  ## Crypto gate: crypto/ and serialization.py at >= 95%
 	$(PYTHON) -m pytest --cov=sccp.crypto --cov=sccp.serialization \
 		--cov-report=term-missing --cov-fail-under=95 $(PYTEST_ARGS)
 
+cov-consensus: venv  ## Consensus core gate: chain/ and protocol/ at >= 86% (audit T-01)
+	$(PYTHON) -m pytest --cov=sccp.chain --cov=sccp.protocol \
+		--cov-report=term-missing --cov-fail-under=86 $(PYTEST_ARGS)
+
 lint: venv  ## Check ruff lint and formatting
 	$(PYTHON) -m ruff check src tests scripts deploy
 	$(PYTHON) -m ruff format --check src tests scripts deploy
@@ -58,7 +62,7 @@ format: venv  ## Apply ruff formatting and safe lint fixes
 typecheck: venv  ## Run mypy in strict mode
 	$(PYTHON) -m mypy
 
-check: lint typecheck test  ## Everything CI runs, plus the tests half of mypy
+check: lint typecheck test  ## Lint, both mypy scopes, the suite (CI adds cov, cov-gate, cov-consensus)
 
 lock: venv  ## Regenerate requirements.lock from the current venv
 	@printf '%s\n' \

@@ -520,8 +520,8 @@ responsibility rather than a construction phase.
     ├── e2e/                      # loopback network plus restart/partition/reorg drills
     ├── adversarial/              # cheat / self-play / tamper suites
     ├── architecture/             # ratchets: size budgets, the complexity scores in
-    │                             # `# noqa: C901`, module boundaries, and what CI
-    │                             # type-checks
+    │                             # `# noqa: C901`, module boundaries, the coverage
+    │                             # floors, and what CI type-checks
     └── fixtures/                 # PGN/hash vectors, crypto vectors, openapi.json
 ```
 
