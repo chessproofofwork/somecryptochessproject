@@ -378,6 +378,50 @@ def test_finalising_a_claim_marks_it_closed_after_the_window(
     assert state.account(record.claimant).balance == before
 
 
+def test_finalising_a_claim_takes_nothing_from_the_flagged_seat(
+    open_claim: tuple[State, Any, str],
+) -> None:
+    """A time forfeit is a loss, not a slash (docs/design/NO_BOND.md §6).
+
+    ``forfeit_pending_rewards`` and the ``miner_stats.wins`` reset are reachable
+    only from ``slash_evidence`` and ``slash_equivocation`` -- two contradictory
+    signatures at one height -- so a seat that loses on time keeps every unvested
+    coinbase and every win it has banked. It loses the game and nothing else:
+    ``_apply_proof`` books the loser as ``wins += 0``, and its finality weight
+    ``max(finality_min_weight, wins)`` is unchanged. Repeat timeouts are therefore
+    already handled by the quota the loss consumes, not by a purse penalty.
+    """
+    state, _match, claim_id = open_claim
+    record = state.timeout_claims[claim_id]
+    staller = state.account(record.accused)
+    stats = state.stats(record.accused)
+    stats.games = 4
+    stats.wins = 3
+    staller.immature = 5 * COINS
+    staller.coinbase_queue.append((HEIGHT, 5 * COINS))
+    staller.immature_assets["c960"] = 2 * COINS
+    staller.asset_coinbase_queue.append((HEIGHT, 2 * COINS, "c960"))
+    burned_before = state.burned
+    claimant_before = state.account(record.claimant).balance
+
+    closed = timeout.finalise_claim(state, claim_id, record.deadline_height + 1)
+
+    assert closed.finalised_height == record.deadline_height + 1
+    # Neither coinbase ledger is touched, so nothing is burned and nothing vests
+    # early: the earnings are still there, unvested, for the seat to keep mining.
+    assert staller.immature == 5 * COINS
+    assert staller.coinbase_queue == [(HEIGHT, 5 * COINS)]
+    assert staller.immature_assets == {"c960": 2 * COINS}
+    assert staller.asset_coinbase_queue == [(HEIGHT, 2 * COINS, "c960")]
+    assert state.burned == burned_before
+    # Its finality weight survives: the wins it banked are still its own.
+    assert (stats.wins, stats.games) == (3, 4)
+    assert staller.banned_until == 0
+    # And no money moves between the seats: the winner is paid by the block that
+    # carries the proof, not by the staller (PROTOCOL.md 8.4, point 4).
+    assert state.account(record.claimant).balance == claimant_before
+
+
 def test_a_time_forfeit_proof_waits_for_its_claims_dispute_window(
     open_claim: tuple[State, Any, str],
 ) -> None:

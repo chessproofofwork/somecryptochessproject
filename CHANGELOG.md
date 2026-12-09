@@ -7,6 +7,26 @@ not itemised here.
 
 ## [Unreleased]
 
+### Fixed
+
+- **The timeout docs no longer claim a slash the chain does not apply.**
+  `ECONOMICS.md` §7 still priced "Stall (proven time forfeit)" at 10% of the
+  loser's bond and named `chain/timeout.py: apply_stall_slash` -- deleted with the
+  bond machinery in 0.73.0 (`NO_BOND.md` §6) -- and `THREAT_MODEL.md` said
+  finalising "charges the staller 10% of the miner bond". Both now state the
+  shipped rule: the flagged seat loses the game and earns nothing, `finalise_claim`
+  touches neither its unvested reward nor its `miner_stats.wins`
+  (`forfeit_pending_rewards` is reachable only from `slash_evidence` and
+  `slash_equivocation`), and the block that finalises pays the witness quorum
+  `witness_time_forfeit_share_bps` of its own subsidy. `NO_BOND.md` §6 now spells
+  that out, because "a timeout burns your pending rewards and resets your finality
+  weight" is a plausible reading of the equivocation slash and it is wrong: a loss
+  is booked as `wins += 0`, and weight is `max(finality_min_weight, wins)`.
+  Regression test:
+  `tests/unit/test_chain_timeout.py::test_finalising_a_claim_takes_nothing_from_the_flagged_seat`,
+  which finalises a claim against a seat holding unvested native and token
+  coinbase and three banked wins, and asserts every one of them survives.
+
 ## [0.74.0] - 2026-12-08
 
 The fixes for the 2026-12-08 whole-tree code review

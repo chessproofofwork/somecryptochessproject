@@ -203,14 +203,14 @@ Bitcoin does not exist here yet.
 | Registration | 500 ZQWX | not slashed; the bond is returned after `unbond_delay` | `chain/tx.py: _validate_register` |
 | Clock witness | 50 ZQWX | a witness that signs contradictory receipts has its whole bond burned and is de-registered, not merely removed from the quorum | `chain/timeout.py: apply_slash`, `state.active_witnesses` |
 | Timeout claim | 10 ZQWX per claim | never forfeited: a disproved claim is void and its bond is returned, so the cost of a false claim is the fee | `chain/timeout.py: apply_dispute` |
-| Stall (proven time forfeit) | 10% of the loser's bond | a proven stall, split between claimant, signing witnesses and burn | `chain/timeout.py: apply_stall_slash` |
+| Stall (proven time forfeit) | nothing | nothing is charged: the staller loses the game and earns nothing (`miner_stats.games` rises, `wins` does not), so a flag costs it no reward and no finality weight; the block that finalises the claim pays the *witnesses* 10% of its own subsidy (`subsidy * witness_time_forfeit_share_bps / 10000`) | `chain/timeout.py: finalise_claim`, `chain/block.py: _apply_proof` |
 
 The claim bond is what stops a miner from spamming claims against an opponent
-that is merely slow to publish: a false claim costs 10 ZQWX, and the claim must
-carry a witness quorum (3 witnesses on mainnet) whose receipts the chain
-verifies. The witness bond is what stops a witness from selling contradictory
-receipts: it is one identity, and a contradiction is visible to anyone replaying
-the receipts.
+that is merely slow to publish: a false claim costs its fee (`min_timeout_bond`
+is zero on every shipped network), and the claim must carry a witness quorum (3
+witnesses on mainnet) whose receipts the chain verifies. The witness bond is what
+stops a witness from selling contradictory receipts: it is one identity, and a
+contradiction is visible to anyone replaying the receipts.
 
 ## 8. Faucet
 
