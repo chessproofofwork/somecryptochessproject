@@ -8,7 +8,7 @@
 | **Question** | Anthropic published a lattice result; does SCCP's encryption and signing need anything added to be *truly* post-quantum? |
 | **Scope** | `crypto/pq.py`, `crypto/keys.py`, `crypto/address.py`, `crypto/wallet.py`, `protocol/models.py`, `chain/{tx,state_tree,finality}.py`, `protocol/{verification,clocks,drand}.py`, `node/p2p.py`, `docs/design/{PROTOCOL,THREAT_MODEL}.md` |
 | **Method** | Primary sources only for the claim (IACR ePrint metadata and the two follow-up papers), then a read of every signature and hash call site in this tree. The press framing was not used to decide anything |
-| **Status** | Findings only. Nothing was edited; each finding names the file, what would break, and the smallest change. Ordering is by value per unit of risk, not by severity |
+| **Status** | As reviewed against `0.74.0`: findings only, nothing edited. Appendix A records what `0.75.0` did with each one — PQ-02, PQ-03, PQ-04, PQ-05 and PQ-06 are closed; PQ-01 is recorded as accepted risk with a written trigger, because no released `cryptography` wheel exposes SLH-DSA |
 
 ## 1. What was actually published
 
@@ -238,4 +238,21 @@ The one-line answer to the question that prompted this review: **nothing needs t
 stay safe against the result as published, but the project is not "truly" post-quantum in
 the conservative sense, because its entire post-quantum guarantee is one lattice scheme —
 and pre-genesis is the cheapest moment it will ever have to add a hash-based leg.**
+
+## Appendix A — What 0.75.0 did with these findings
+
+| Finding | What landed | Where |
+| --- | --- | --- |
+| **PQ-01** (hash-based third leg) | **Not shipped; recorded as accepted risk with a written trigger.** Both legs are still Ed25519 + ML-DSA-65 under scheme byte `0x01`. The enabling condition was checked rather than assumed: `cryptography` 51.0.1 — the newest release — still ships `mldsa.py` and `mlkem.py` only, with no `slhdsa` module and no `backend.slhdsa_supported`. Hand-rolling SPHINCS+ in consensus code stays refused (§4), so this is a blocked fix, not a declined one | `THREAT_MODEL.md` §6 |
+| **PQ-02** (no revisit trigger) | Closed. §6 gains four assumption rows — module-lattice hardness at `n = 256, k = 6` with the `2^864` threshold and the vacuous `~2^(c·1.07e8)` bound, the one-family concentration, the Ed25519 anchoring, and the hash margins — plus an explicit **Post-quantum revisit trigger** paragraph. The quantum rows in §4 and in WHITEPAPER 16.4 point at it | `THREAT_MODEL.md` §4, §6; `WHITEPAPER.md` 16.4 |
+| **PQ-03** (drand is quantum-forgeable) | Closed. The quantum adversary in §2 now includes Shor on the BLS12-381 pairing, and a §4 row states what that buys and what it does not: the beacon's free bit and the grinding seal work prices, not a spend, a result or finality weight | `THREAT_MODEL.md` §2, §4 |
+| **PQ-04** (collision margin unstated) | Closed. §4 has a row, §6 states the margin, and PROTOCOL 10.5 now separates the 128-bit *preimage* claim an address makes from ~`2^85` BHT collision search, which is memory-bound rather than free | `THREAT_MODEL.md` §4, §6; `PROTOCOL.md` 10.5 |
+| **PQ-05** (the keyfile residual is a `min()`) | Closed as a docstring, no behaviour change: `MIN_PASSPHRASE_CHARS` states `min(128, entropy/2)` and that scrypt stays a classical memory-hard function, so the passphrase carries everything below the AES cap | `crypto/wallet.py` |
+| **PQ-06** (anchoring was implied, not tested) | Closed as tests. `test_a_quantum_forgery_of_the_ed25519_half_cannot_anchor_evidence` shows that the Ed25519 half of a genuine hybrid signature — a *valid* Ed25519 signature over the exact checkpoint payload — cannot stand in for a quorum signature; `test_a_classical_witness_key_cannot_anchor_evidence` shows a raw 32-byte key cannot contribute; `test_the_anchor_itself_is_the_hybrid_blob` pins the 3374-byte format and the quorum | `tests/unit/test_pq.py` |
+
+What did **not** change, deliberately: the signature layout, the address version
+(`1`), the keyfile version (`2`), `HYBRID_SCHEME_ID`, `max_tx_bytes`, and every
+consensus rule. The review's conclusion was that nothing deployed is broken by
+the 2026 result; 0.75.0 does not act as though something were.
+
 
