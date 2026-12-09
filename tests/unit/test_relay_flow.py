@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import stat
 from pathlib import Path
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -55,7 +56,7 @@ def _account_for(signed_match, address: str):
     return next(account for account in signed_match.accounts.values() if account.address == address)
 
 
-def _join_seat(client: TestClient, signed_match, view: dict, seat: str) -> dict:
+def _join_seat(client: TestClient, signed_match, view: dict[str, Any], seat: str) -> dict[str, Any]:
     address = view["certificate"][seat]
     account = _account_for(signed_match, address)
     certificate = signed_match.certificate.__class__.model_validate(view["certificate"])
@@ -73,16 +74,17 @@ def _join_seat(client: TestClient, signed_match, view: dict, seat: str) -> dict:
         },
     )
     assert response.status_code == 200, response.text
-    return response.json()
+    document: dict[str, Any] = response.json()
+    return document
 
 
-def _join(client: TestClient, signed_match, view: dict) -> dict:
+def _join(client: TestClient, signed_match, view: dict[str, Any]) -> dict[str, Any]:
     for seat in ("white", "black"):
         view = _join_seat(client, signed_match, view, seat)
     return view
 
 
-def _play(client: TestClient, signed_match, view: dict) -> dict:
+def _play(client: TestClient, signed_match, view: dict[str, Any]) -> dict[str, Any]:
     certificate = view["certificate"]
     for seat, san in CONTINUATION:
         response = client.post(
@@ -90,21 +92,11 @@ def _play(client: TestClient, signed_match, view: dict) -> dict:
             json={"seat": certificate[seat], "san": san},
         )
         assert response.status_code == 200, response.text
-    return client.get(f"/v1/matches/{view['matchup']['match_id']}").json()
+    played: dict[str, Any] = client.get(f"/v1/matches/{view['matchup']['match_id']}").json()
+    return played
 
 
-def _play(client: TestClient, signed_match, view: dict) -> dict:
-    certificate = view["certificate"]
-    for seat, san in CONTINUATION:
-        response = client.post(
-            f"/v1/matches/{view['matchup']['match_id']}/move",
-            json={"seat": certificate[seat], "san": san},
-        )
-        assert response.status_code == 200, response.text
-    return client.get(f"/v1/matches/{view['matchup']['match_id']}").json()
-
-
-def _sign_result(client: TestClient, signed_match, view: dict) -> dict:
+def _sign_result(client: TestClient, signed_match, view: dict[str, Any]) -> dict[str, Any]:
     result = GameResult.model_validate(view["result"])
     for seat in ("white", "black"):
         address = view["certificate"][seat]
@@ -115,7 +107,8 @@ def _sign_result(client: TestClient, signed_match, view: dict) -> dict:
             json={"seat": address, "signature": signature},
         )
         assert response.status_code == 200, response.text
-    return client.get(f"/v1/matches/{view['matchup']['match_id']}").json()
+    signed: dict[str, Any] = client.get(f"/v1/matches/{view['matchup']['match_id']}").json()
+    return signed
 
 
 def test_a_complete_match_produces_a_verifiable_proof(signed_match) -> None:

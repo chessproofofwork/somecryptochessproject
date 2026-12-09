@@ -6,8 +6,9 @@ from typing import Any
 
 import pytest
 
+from sccp.chain.block import block_hash
 from sccp.chain.chain import Chain, Reorg, new_chain_from_document
-from sccp.chain.genesis import block_hash, genesis_document
+from sccp.chain.genesis import genesis_document
 from sccp.chain.mempool import Mempool
 from sccp.config import DEVNET, derive_variant_asset_id
 from sccp.errors import ChainError
@@ -234,7 +235,8 @@ def test_block_lookups_are_served_from_the_height_index(
         return original(self, block_hash_hex)
 
     monkeypatch.setattr(Chain, "ancestors", counting)
-    assert [chain.block_at_height(height).height for height in range(3)] == [0, 1, 2]
+    found = [chain.block_at_height(height) for height in range(3)]
+    assert [None if block is None else block.height for block in found] == [0, 1, 2]
     assert chain.block_at_height(3) is None
     assert chain.block_at_height(-1) is None
     assert [chain.is_main_chain(stored.block_hash) for stored in chain.main_chain()] == [
@@ -265,7 +267,9 @@ def test_only_the_state_window_and_genesis_keep_a_state(
 
     retained = {digest for digest, stored in chain.blocks.items() if stored.state is not None}
     assert retained == {chain.genesis_hash, chain.tip_hash}
-    assert chain.get(block_hash(first.header)).state is None
+    dropped = chain.get(block_hash(first.header))
+    assert dropped is not None
+    assert dropped.state is None
     assert chain.tip.state is not None
     assert chain.retained_states() == 2
 

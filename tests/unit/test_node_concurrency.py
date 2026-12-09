@@ -19,14 +19,16 @@ from __future__ import annotations
 import threading
 import time
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
+from sccp.chain.chain import Chain
 from sccp.chain.mempool import Mempool
 from sccp.errors import MempoolError
 from sccp.node.p2p import PeerRecord, PeerTable
 from sccp.node.service import NodeService
+from sccp.protocol.models import Block
 
 
 def _service(chain: Any) -> NodeService:
@@ -65,10 +67,11 @@ def test_the_rating_cache_is_stored_under_the_tip_it_walked(devnet_chain: Any) -
     service = _service(devnet_chain)
     try:
         walked = devnet_chain.tip_hash
-        service.chain = _AdvancingChain(devnet_chain, "ab" * 32)
+        advancing = _AdvancingChain(devnet_chain, "ab" * 32)
+        service.chain = cast("Chain", advancing)
         ledger = service._rating_ledger()
 
-        assert service.chain.reads == 1, "the tip has to be read once, not once per use"
+        assert advancing.reads == 1, "the tip has to be read once, not once per use"
         assert service._ratings == (walked, ledger)
     finally:
         service.close()
@@ -79,10 +82,11 @@ def test_the_subsidy_cache_is_stored_under_the_tip_it_walked(devnet_chain: Any) 
     service = _service(devnet_chain)
     try:
         walked = devnet_chain.tip_hash
-        service.chain = _AdvancingChain(devnet_chain, "cd" * 32)
+        advancing = _AdvancingChain(devnet_chain, "cd" * 32)
+        service.chain = cast("Chain", advancing)
         total = service._minted_subsidy()
 
-        assert service.chain.reads == 1
+        assert advancing.reads == 1
         assert service._minted_subsidy_cache == (walked, total)
     finally:
         service.close()
@@ -93,7 +97,7 @@ def test_a_second_read_at_an_unchanged_tip_reuses_the_ledger(devnet_chain: Any) 
     service = _service(devnet_chain)
     try:
         first = service._rating_ledger()
-        service.chain = _AdvancingChain(devnet_chain, "ab" * 32)
+        service.chain = cast("Chain", _AdvancingChain(devnet_chain, "ab" * 32))
         assert service._rating_ledger() is first
     finally:
         service.close()
@@ -289,7 +293,7 @@ def test_a_proof_replay_does_not_hold_the_write_lock(
     # The stand-in block is refused by the ingest path, which is all this needs:
     # what is being measured is how long it waits for ``write_lock``.
     with pytest.raises(AttributeError):
-        service.ingest_block(SimpleNamespace())
+        service.ingest_block(cast("Block", SimpleNamespace()))
     waited = time.monotonic() - started
     assert not replay_over.is_set(), "the ingest outlasted the replay; the test proves nothing"
     assert waited < REPLAY_SECONDS / 2, (

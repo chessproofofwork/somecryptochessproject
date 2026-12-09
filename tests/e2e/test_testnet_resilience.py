@@ -73,7 +73,8 @@ CONTINUATION = (("white", "Qh5"), ("black", "Nf6"))
 
 def _json(model: Any) -> dict[str, Any]:
     """A pydantic model as the wire document the HTTP routes accept."""
-    return model.model_dump(mode="json", by_alias=True)
+    document: dict[str, Any] = model.model_dump(mode="json", by_alias=True)
+    return document
 
 
 def _build(
@@ -178,7 +179,9 @@ def _account_for(signed_match: Any, address: str) -> Any:
     return next(account for account in signed_match.accounts.values() if account.address == address)
 
 
-def _join_seat(client: TestClient, signed_match: Any, view: dict[str, Any], seat: str) -> dict:
+def _join_seat(
+    client: TestClient, signed_match: Any, view: dict[str, Any], seat: str
+) -> dict[str, Any]:
     address = view["certificate"][seat]
     account = _account_for(signed_match, address)
     certificate = signed_match.certificate.__class__.model_validate(view["certificate"])
@@ -196,7 +199,8 @@ def _join_seat(client: TestClient, signed_match: Any, view: dict[str, Any], seat
         },
     )
     assert response.status_code == 200, response.text
-    return response.json()
+    document: dict[str, Any] = response.json()
+    return document
 
 
 def _start_relay(

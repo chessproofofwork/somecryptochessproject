@@ -29,6 +29,7 @@ from sccp.protocol.commitments import (
     seat_for_ply,
 )
 from sccp.protocol.models import (
+    Color,
     CommittedMove,
     FlagReceipt,
     MatchCertificate,
@@ -80,7 +81,7 @@ def test_seat_follows_the_ply() -> None:
 
 def test_a_move_root_covers_the_requested_range_only() -> None:
     san_moves = ["e4", "e5", "Nf3", "Nc6"]
-    seats = {"white": WHITE, "black": BLACK}
+    seats: dict[Color, str] = {"white": WHITE, "black": BLACK}
     whole = move_root(NETWORK, MATCH_ID, seats, san_moves)
     assert whole == fold(
         [

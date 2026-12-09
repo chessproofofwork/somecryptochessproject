@@ -359,7 +359,7 @@ def test_update_registration_needs_a_registration(
     ledger: State, protocol_accounts: Mapping[str, Any]
 ) -> None:
     from sccp.crypto.pq import hybrid_keypair_from_seed
-    from sccp.wallet.service import WalletServiceError
+    from sccp.errors import WalletServiceError
 
     wallet = _wallet(ledger)
     stranger = hybrid_keypair_from_seed(bytes([9]) * 32)

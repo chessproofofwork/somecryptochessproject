@@ -62,6 +62,29 @@ behaviour change for a relay started without a node to poll.
   review asked for on top of the 85% aggregate. The review's target was 92% and the
   subset measures 86.9% today, so the gate lands at today's floor and only moves up;
   a gate that is red on arrival protects nothing.
+- **The type-check covers the tests now, not just the package (T-02).** `files` is
+  `["src/sccp", "tests"]`, so a test that calls the node, chain or protocol API with
+  the wrong arity, passes a `bytes` where a `str` is expected or reads an attribute a
+  refactor deleted is a type error rather than a green test. Reaching zero needed
+  three config pieces, not the one-line override the review prescribed:
+  `mypy_path = ["src", "."]` (a test's `import sccp` has to resolve from the source
+  tree), `explicit_package_bases = true` (without it a `tests/` tree with no
+  `__init__.py` gets bare, ambiguous module names, so `module = ["tests.*"]` matches
+  nothing — the override could not have worked as written), and a `tests/__init__.py`
+  so that `tests.support` is a name nobody else owns: this venv's `site-packages`
+  ships its own top-level `tests` package, which shadows a namespace directory. The
+  `tests.*` override relaxes `disallow_untyped_defs`, `disallow_incomplete_defs` and
+  `disallow_untyped_calls` — pytest fixtures and their helpers are deliberately
+  unannotated — and nothing else;
+  `tests/architecture/test_typecheck_coverage.py` pins that.
+- **The 436 errors were not all style.** The `tests/` pass also fixed two blocks of
+  dead test code (`tests/unit/test_chain_state.py` had eight epoch assertions after a
+  `return`, and `tests/unit/test_relay_flow.py` defined `_play` twice), tightened four
+  `reason` attributes in `sccp.errors` from `object` to the enum they actually carry,
+  made `sign_receipt` generic in the receipt it is handed, restored `open_engine`'s
+  return type to what it really returns, and added the missing attribute to
+  `MockEngine`. Two deliberate stand-ins are now `cast(...)` with a reason instead of
+  an unchecked assignment.
 - **The size ratchet covers eight modules instead of three (P-01).** `chain/tx.py`,
   `miner/engine_miner.py`, `miner/matchmaker.py`, `chain/block.py` and
   `wallet/service.py` are budgeted at their current size, and `Mempool`,
@@ -91,6 +114,8 @@ behaviour change for a relay started without a node to poll.
   total order over work then hash), `test_difficulty_properties.py` (a slow window
   never makes the next block harder, a fast one never makes it easier, a short
   window is refused) and a header round-trip in `test_serialization_properties.py`.
+  The header strategy generates `seal_nonce` up to `INT_MAX` rather than `2**64`,
+  which is one past what the canonical encoding accepts.
 
 ### Not in this release
 
@@ -98,18 +123,6 @@ behaviour change for a relay started without a node to poll.
 is a 58-branch refactor of the function that decides whether a game pays a block
 reward, the review's own ordering puts it after the coverage gate, and doing it in
 the same commit as the gate would leave nobody able to tell which of the two broke.
-
-**`mypy` over `tests/` is also untouched (T-02).** The review estimated "a few dozen
-errors on the first run"; it is **436 in 71 files**, and two thirds of them are not
-in the tests: `strict = true` over the suite also pulls `deploy/` in through test
-imports, and `tests/` has no `__init__.py`, so a `[[tool.mypy.overrides]]` keyed on
-`tests.*` does not match the module names mypy infers (161 of the 436 are bare
-`no-untyped-def` in files the override was supposed to relax). That is a scoping
-job before it is a typing job -- add the package marker or key the overrides on the
-inferred names first, then take the suites the review names
-(`test_block_*`, `test_chain_*`, `test_state_*`, `test_light*`, `test_poc_*`) and
-work outwards. Nine of those suites alone carry 129 errors today, so this is a
-release of its own rather than a footnote to this one.
 
 ## [0.73.0] - 2026-12-08
 

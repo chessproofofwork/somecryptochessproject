@@ -11,6 +11,7 @@ import pytest
 from deploy import bootstrap_testnet_stack as bootstrap
 from deploy import synthetic_miner_creation as seats
 from deploy.init_testnet_stack import write_stack
+from tests.support import load_genesis_ignoring_declared_hash
 
 from sccp.chain.genesis import zero_address
 from sccp.chain.tx import txid, validate_transaction
@@ -19,7 +20,6 @@ from sccp.miner.block_builder import BlockBuilder
 from sccp.node.service import unix_now
 from sccp.protocol.models import Block, Transaction, TxType
 from sccp.wallet.service import WalletService
-from support import load_genesis_ignoring_declared_hash
 
 OFFLINE_TESTNET = NetworkParams.model_validate(
     {

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+from typing import Any, cast
 
 from hypothesis import given, settings
 from hypothesis import strategies as st
@@ -11,8 +12,11 @@ from sccp.chess.pgn import canonical_game_hash, validate_pgn
 from sccp.config import TESTNET
 from sccp.errors import PgnValidationError
 
+# Lone surrogates are the hostile case this text is about. Hypothesis types the
+# category argument as a 38-member literal union, so the one code it wants here
+# needs a cast rather than a hand-written Literal to match.
 TEXT = st.text(
-    alphabet=st.characters(blacklist_categories=("Cs",)),
+    alphabet=st.characters(blacklist_categories=cast("Any", ("Cs",))),
     max_size=300,
 )
 

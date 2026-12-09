@@ -7,6 +7,7 @@ import random
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any, cast
 
 import httpx
 import pytest
@@ -54,6 +55,20 @@ def _quiet_options(**overrides: object) -> traffic.Options:
 
 def _faucet_address() -> str:
     return encode_address(faucet_keypair(TESTNET.network_id).public_key_bytes, TESTNET)
+
+
+def _amount(tx: Transaction) -> int:
+    """The ``amount`` a transaction's payload carries, as the int it has to be."""
+    amount = tx.payload["amount"]
+    assert isinstance(amount, int), f"amount is not an integer: {amount!r}"
+    return amount
+
+
+def _timelock(tx: Transaction) -> int:
+    """The ``timelock_height`` an HTLC lock carries, as the int it has to be."""
+    height = tx.payload["timelock_height"]
+    assert isinstance(height, int), f"timelock_height is not an integer: {height!r}"
+    return height
 
 
 def _account_payload(node: NodeService, address: str) -> dict[str, object]:
@@ -130,9 +145,11 @@ def _transport(
         if path == "/v1/faucet":
             if faucet_status is not None:
                 return httpx.Response(faucet_status, json={"error": "rate limited"})
-            body = json.loads(request.content)
-            view = node.faucet_request(body["address"], client="traffic", amount=body.get("amount"))
-            return httpx.Response(200, json=view.model_dump(mode="json"))
+            request_body: Any = json.loads(request.content)
+            granted = node.faucet_request(
+                request_body["address"], client="traffic", amount=request_body.get("amount")
+            )
+            return httpx.Response(200, json=granted.model_dump(mode="json"))
         if path == "/v1/tx":
             tx = Transaction.model_validate(json.loads(request.content))
             accepted = node.submit_transaction(tx)  # a refusal fails the test here
@@ -252,9 +269,8 @@ def test_a_cycle_funds_three_wallets_and_spends_between_them(node: NodeService) 
     assert {tx.sender for tx in sends} <= addresses
     assert all(tx.payload["to"] in addresses for tx in sends)
     assert all(tx.payload["to"] != tx.sender for tx in sends)
-    assert all(
-        0 < tx.payload["amount"] <= coins_to_units(traffic.MAX_TRANSFER_COINS) for tx in sends
-    )
+    assert all(_amount(tx) <= coins_to_units(traffic.MAX_TRANSFER_COINS) for tx in sends)
+    assert all(_amount(tx) > 0 for tx in sends)
 
     # Four sends over three wallets: one wallet must have numbered two of them.
     per_sender: dict[str, list[int]] = {}
@@ -837,7 +853,9 @@ def test_a_cycle_churns_before_the_grants(node: NodeService) -> None:
             transfer_count=2,
             options=_quiet_options(),
             extras=traffic.Extras(
-                fleet=_RecordingFleet(seen=seen, admitted=admitted),
+                # A recording stand-in for the fleet: the cycle only announces,
+                # churns and closes it, which the stand-in does with a log.
+                fleet=cast("Any", _RecordingFleet(seen=seen, admitted=admitted)),
             ),
         )
 
@@ -874,7 +892,8 @@ def test_a_cycle_locks_and_claims_a_native_htlc(node: NodeService) -> None:
     assert len(locks) == len(claims) == 1
     lock, claim = locks[0], claims[0]
     assert lock.payload["amount"] == coins_to_units(2)
-    assert lock.payload["timelock_height"] > 1
+    assert _amount(lock) == coins_to_units(2)
+    assert _timelock(lock) > 1
     assert claim.payload["htlc_id"] == htlc_id(lock.sender, lock.nonce)
     assert lock.payload["beneficiary"] == claim.sender
     assert f"| {report.bridge}" in traffic._summary(report)
@@ -1095,7 +1114,7 @@ def _admitted_count(node: NodeService) -> Callable[[], int]:
 
 def test_run_stops_the_miners_it_was_given(node: NodeService) -> None:
     """A churn that outlived the generator would leave children nobody stops."""
-    fleet = _RecordingFleet(seen={}, admitted=lambda: 0)
+    fleet: Any = _RecordingFleet(seen={}, admitted=lambda: 0)
     options = _quiet_options(
         max_wallets=4,
         extra_miners=0,
@@ -1120,7 +1139,7 @@ def test_run_announces_the_fleet_before_the_first_cycle(node: NodeService) -> No
     freezes `start_all` before it publishes anything. Announcing first leaves the
     deploy a readable file -- and a phase that says why nothing is online yet.
     """
-    fleet = _RecordingFleet(seen={}, admitted=lambda: 0)
+    fleet: Any = _RecordingFleet(seen={}, admitted=lambda: 0)
     with httpx.Client(transport=_transport(node), base_url="http://node") as client:
         traffic.run(
             client,
@@ -1141,7 +1160,7 @@ def test_run_builds_the_extras_from_its_options(
     """``run`` owns the extras when the caller passes none, and closes them either way."""
     built: list[traffic.Options] = []
     reported: list[Path | None] = []
-    fleet = _RecordingFleet(seen={}, admitted=lambda: 0)
+    fleet: Any = _RecordingFleet(seen={}, admitted=lambda: 0)
 
     def extras_for(
         client: httpx.Client,

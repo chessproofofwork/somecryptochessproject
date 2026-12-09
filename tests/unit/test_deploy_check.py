@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -73,7 +74,7 @@ def test_a_report_that_lags_the_deploy_is_polled(
         wrote.append(seconds)
         write_report(path, BOTH)
 
-    monkeypatch.setattr(checker.time, "sleep", sleep)
+    monkeypatch.setattr(time, "sleep", sleep)
 
     status = checker.wait_for_fleet(path, wait_seconds=30, expect_seats=2, poll_seconds=0.5)
 
@@ -200,7 +201,7 @@ def test_a_budget_under_two_seats_fails_without_waiting(
     """The host's budget is decided before a miner starts: waiting cannot fix it."""
     path = write_report(tmp_path / "synthetic-fleet.json", (), allowed=1)
     slept: list[float] = []
-    monkeypatch.setattr(checker.time, "sleep", slept.append)
+    monkeypatch.setattr(time, "sleep", slept.append)
 
     with pytest.raises(SystemExit) as failure:
         checker.wait_for_fleet(path, wait_seconds=900, expect_seats=2)
@@ -232,7 +233,7 @@ def test_a_registration_that_is_still_pending_is_polled(
         reason="",
     )
     slept: list[float] = []
-    monkeypatch.setattr(checker.time, "sleep", slept.append)
+    monkeypatch.setattr(time, "sleep", slept.append)
 
     with pytest.raises(SystemExit) as failure:
         checker.wait_for_fleet(path, wait_seconds=0.01, expect_seats=2, poll_seconds=1)

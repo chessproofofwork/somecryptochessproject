@@ -58,6 +58,7 @@ from sccp.errors import ClockError, KeyEncodingError, RelayError
 from sccp.protocol.clocks import (
     DEFAULT_LAG_GRACE_MS,
     MatchClock,
+    ReceiptT,
     build_checkpoint,
     clock_window,
     flag_result,
@@ -846,7 +847,7 @@ class Matchmaker:
         session.clock.lag_grace_ms = self.lag_grace_ms
         session.clock.started = True
 
-    def _sign_receipt_locked(self, receipt: MoveReceipt | FlagReceipt) -> MoveReceipt | FlagReceipt:
+    def _sign_receipt_locked(self, receipt: ReceiptT) -> ReceiptT:
         """Add the relay's witness signature, when the relay has a key."""
         if self.witness_keypair is None:
             return receipt

@@ -196,7 +196,9 @@ def test_certificate_mismatches_are_rejected(
         validate_pgn(
             make_pgn(FOOLS_MATE, match_tags),
             params=TESTNET,
-            expected=replace(expectations, **{field: value}),
+            # The field name is the parameter, so the replacement cannot be typed:
+            # the parametrization above is what keeps it to a real field.
+            expected=replace(expectations, **{field: value}),  # type: ignore[arg-type]
         )
 
 

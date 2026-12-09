@@ -276,7 +276,7 @@ def test_miner_run_passes_the_slow_seat_role_through(
     from sccp.miner.engine_miner import EngineMiner, MinerTick
 
     assert _new(tmp_path, env, "--network", "devnet").exit_code == 0
-    seen: list[tuple[float, tuple[str, ...], tuple[str, ...]]] = []
+    seen: list[tuple[float, tuple[str, ...], tuple[tuple[str, str], ...]]] = []
 
     def capture(self: EngineMiner) -> MinerTick:
         seen.append(

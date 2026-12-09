@@ -94,6 +94,14 @@ def _matchable_state(params: NetworkParams, addresses: Sequence[str]) -> State:
         state.reveals[epoch][address] = f"{index:02x}" * 32
     return state
 
+
+def test_epoch_arithmetic_and_its_refusals() -> None:
+    """Epoch bounds are half-open, and a negative height is refused.
+
+    These assertions used to sit after the ``return`` that ends
+    :func:`_matchable_state`, where they never ran: ``mypy --warn-unreachable``
+    reported the block as dead code (audit T-02).
+    """
     assert epoch_of(0, DEVNET) == 0
     assert epoch_of(3, DEVNET) == 3
     assert epoch_of(4, MAINNET) == 0
@@ -121,7 +129,7 @@ def test_account_defaults_and_rejections() -> None:
     with pytest.raises(StateError):
         Account(balance=-1)
     with pytest.raises(StateError):
-        Account(nonce=True)  # type: ignore[arg-type]
+        Account(nonce=True)
 
 
 def test_account_lookup_does_not_store_until_ensure() -> None:

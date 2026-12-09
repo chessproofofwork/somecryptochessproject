@@ -84,7 +84,8 @@ def poc_state(protocol_params: NetworkParams, protocol_accounts: Mapping[str, An
 
 
 def _owner(match: Any, address: str) -> str:
-    for name, account in match.accounts.items():
+    owners: dict[str, Any] = match.accounts
+    for name, account in owners.items():
         if account.address == address:
             return name
     raise AssertionError(f"{address} is not one of the fixture's accounts")
@@ -232,7 +233,9 @@ def test_a_roster_player_is_not_a_witness_for_its_own_match(
     certificate = signed_match.certificate
     record = EpochRecord(epoch=certificate.epoch, roster={}, matchable=True)
     for address in (certificate.white, certificate.black):
-        record.roster[address] = RosterMember(public_key=poc_state.account(address).public_key)
+        account = poc_state.account(address)
+        assert account.public_key is not None
+        record.roster[address] = RosterMember(public_key=account.public_key)
     poc_state.epochs[certificate.epoch] = record
 
     active = poc_state.active_witnesses(certificate.epoch)
@@ -246,7 +249,9 @@ def test_a_roster_player_is_not_a_witness_for_its_own_match(
 
     # A third party on the roster is still an independent witness for the match.
     outsider = next(address for address in poc_state.accounts if address not in active)
-    record.roster[outsider] = RosterMember(public_key=poc_state.account(outsider).public_key)
+    outsider_account = poc_state.account(outsider)
+    assert outsider_account.public_key is not None
+    record.roster[outsider] = RosterMember(public_key=outsider_account.public_key)
     assert outsider in independent_witness_keys(
         poc_state.active_witnesses(certificate.epoch), certificate
     )
@@ -375,19 +380,25 @@ def test_the_proof_path_reads_evidence_from_the_epoch_witness_set(
     )
 
     context = block_module._proof_context(poc_state, params, certificate.epoch)
+    public_keys = context.public_keys
+    witnesses = context.witnesses
+    assert public_keys is not None
+    assert witnesses is not None
 
-    assert address in context.public_keys
-    assert address not in context.witnesses
-    assert context.witnesses == poc_state.active_witnesses(certificate.epoch)
+    assert address in public_keys
+    assert address not in witnesses
+    assert witnesses == poc_state.active_witnesses(certificate.epoch)
     # Both seats stay in the wider map: their own seat and result signatures are
     # checked against it, while the evidence map is the witness set.
-    assert {certificate.white, certificate.black} <= set(context.public_keys)
+    assert {certificate.white, certificate.black} <= set(public_keys)
 
     poc_state.witnesses[address] = WitnessRecord(
         public_key=puppet.public_key_hex, registered_at_height=inside - 1
     )
     aged = block_module._proof_context(poc_state, params, certificate.epoch)
-    assert aged.witnesses[address] == puppet.public_key_hex
+    aged_witnesses = aged.witnesses
+    assert aged_witnesses is not None
+    assert aged_witnesses[address] == puppet.public_key_hex
 
 
 def _seat(params: NetworkParams, seed: bytes) -> tuple[str, str]:

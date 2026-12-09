@@ -35,7 +35,8 @@ def _feed(handler: Any, **kwargs: Any) -> tuple[DrandFeed, list[str]]:
 
     def transport(request: httpx.Request) -> httpx.Response:
         calls.append(str(request.url))
-        return handler(request)
+        answer: httpx.Response = handler(request)
+        return answer
 
     client = httpx.Client(transport=httpx.MockTransport(transport))
     feed = DrandFeed(network="devnet", client=client, backoff_seconds=0, **kwargs)
@@ -153,6 +154,6 @@ def test_a_url_template_points_the_feed_at_a_peer_proxy() -> None:
 
 def test_a_round_number_must_be_a_positive_integer() -> None:
     feed, _ = _feed(lambda request: httpx.Response(200, json=_payload()))
-    for bad in (0, -1, True, "1"):  # type: ignore[list-item]
+    for bad in (0, -1, True, "1"):
         with pytest.raises(DrandUnavailableError, match="round number"):
             feed.round(bad)  # type: ignore[arg-type]

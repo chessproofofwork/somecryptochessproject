@@ -101,7 +101,7 @@ def test_htlc_lock_guards_cover_every_precondition(
     bob = protocol_accounts["bob"]
 
     def build(**updates: object) -> Any:
-        values: dict[str, object] = {
+        values: dict[str, Any] = {
             "hashlock": HASHLOCK,
             "timelock_height": HEIGHT + 10,
             "beneficiary": bob.address,

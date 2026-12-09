@@ -142,7 +142,9 @@ def main() -> None:
     arguments = parser.parse_args()
     summary = write_stack(arguments.out, passphrase=arguments.passphrase)
     print(f"stack for {summary['network']} in {arguments.out}")
-    for miner in summary["miners"]:
+    miners = summary["miners"]
+    assert isinstance(miners, list)
+    for miner in miners:
         assert isinstance(miner, dict)
         print(f"  {miner['name']}: {miner['address']}")
 

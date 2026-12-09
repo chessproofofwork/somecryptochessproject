@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal, cast
 
 import pytest
 
@@ -16,10 +16,10 @@ from sccp.chess.rulesets import chess960_start_fen, ruleset_for
 from sccp.chess.variants import board_for_variant
 from sccp.config import C960, DEVNET
 from sccp.errors import EpochPipelineError, RelayError
-from sccp.miner.engine_miner import EngineMiner, MinerConfig, NodeClient
+from sccp.miner.engine_miner import EngineMiner, MinerConfig, NodeClient, RelayClient
 from sccp.miner.epoch_pipeline import PipelineAction
 from sccp.miner.matchmaker import MatchView
-from sccp.protocol.models import GameResult, Matchup, Transcript, WinProof
+from sccp.protocol.models import Color, GameResult, Matchup, Transcript, WinProof
 from sccp.protocol.transcript import (
     create_certificate,
     create_result,
@@ -62,7 +62,7 @@ class _StubRelay:
     def join(self, match_id: str, *, seat: str, public_key: str, signature: str) -> MatchView:
         self._guard()
         self.calls.append(("join", seat))
-        colour = "white" if seat == self.view.matchup.white else "black"
+        colour: Color = "white" if seat == self.view.matchup.white else "black"
         signatures = dict(self.view.certificate.start_signatures)
         signatures[colour] = signature
         certificate = self.view.certificate.model_copy(update={"start_signatures": signatures})
@@ -105,7 +105,7 @@ class _StubRelay:
         self.calls.append(("resign", seat))
         white_moved = len(self.view.san_moves) % 2 == 0
         loser = self.view.matchup.white if white_moved else self.view.matchup.black
-        winner = "0-1" if loser == self.view.matchup.white else "1-0"
+        winner: Literal["0-1", "1-0"] = "0-1" if loser == self.view.matchup.white else "1-0"
         result = GameResult(
             network=self.view.matchup.network,
             match_id=self.view.matchup.match_id,
@@ -446,7 +446,9 @@ def test_plan_builders_sign_real_transactions(live_chain: Any) -> None:
     miner = EngineMiner(
         MinerConfig(params=params, keypair=alice.keypair),
         engine=ScriptedEngine([]),
-        relay=_StubRelay(_view(alice.address, live_chain.accounts["bob"].address)),
+        relay=cast(
+            "RelayClient", _StubRelay(_view(alice.address, live_chain.accounts["bob"].address))
+        ),
         clock_ms=lambda: 0,
     )
     state = live_chain.chain.state

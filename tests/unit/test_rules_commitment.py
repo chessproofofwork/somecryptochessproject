@@ -14,14 +14,14 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from tests.support import load_test_genesis
 
-from sccp.chain.block import BlockFailure, connect_block
+from sccp.chain.block import BlockFailure, block_hash, connect_block
 from sccp.chain.chain import Chain
-from sccp.chain.genesis import block_hash, load_genesis
+from sccp.chain.genesis import load_genesis
 from sccp.config import DEVNET, rules_hash
 from sccp.errors import ChainError, GossipError
 from sccp.node.service import NodeService
-from support import load_test_genesis
 
 GENESIS_DIR = Path(__file__).resolve().parents[2] / "genesis"
 

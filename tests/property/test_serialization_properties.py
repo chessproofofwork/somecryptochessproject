@@ -91,7 +91,10 @@ HEADERS = st.builds(
     beacon_hash=DIGEST,
     wins_required=st.integers(min_value=1, max_value=10),
     seal_bits=st.integers(min_value=0, max_value=32),
-    seal_nonce=st.integers(min_value=0, max_value=2**64),
+    # ``INT_MAX`` rather than ``2**64``: the canonical encoding refuses an
+    # integer one past it, and the round-trip property is about headers a chain
+    # can actually encode.
+    seal_nonce=st.integers(min_value=0, max_value=INT_MAX),
     proofs_settled=st.integers(min_value=0, max_value=10),
     miner=ADDRESS,
 )

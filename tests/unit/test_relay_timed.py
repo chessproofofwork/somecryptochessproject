@@ -120,7 +120,8 @@ def _join(client: TestClient, signed_match: Any, view: dict[str, Any], seat: str
         },
     )
     assert response.status_code == 200, response.text
-    return response.json()
+    document: dict[str, Any] = response.json()
+    return document
 
 
 def _signed(signed_match: Any, view: dict[str, Any], seat: str, ply: int, san: str) -> Any:
@@ -451,23 +452,32 @@ def test_a_relay_restart_re_bases_the_live_clock(signed_match: Any, tmp_path: Pa
 def test_the_round_schedule_opens_one_round_per_interval(signed_match: Any) -> None:
     time = FakeTime()
     state = _relay(signed_match, time=time)
-    assert state.current_round is None
+    # Each round number is read into a local: narrowing of ``state.current_round``
+    # survives the ``schedule`` calls below, which would make the next assertion
+    # look false to mypy and the rest of the test dead code.
+    round_number = state.current_round
+    assert round_number is None
     assert state.schedule(round_seconds=60.0)
-    assert state.current_round == 0
+    round_number = state.current_round
+    assert round_number == 0
     assert state.schedule(round_seconds=60.0) is None
     time.advance_seconds(61)
     assert state.schedule(round_seconds=60.0)
-    assert state.current_round == 1
+    round_number = state.current_round
+    assert round_number == 1
     # A zero interval disables the schedule; a positive one still works.
     time.advance_seconds(61)
     assert state.schedule(round_seconds=0.0) is None
-    assert state.current_round == 1
+    round_number = state.current_round
+    assert round_number == 1
     assert state.schedule(round_seconds=60.0)
-    assert state.current_round == 2
+    round_number = state.current_round
+    assert round_number == 2
     # rounds_per_epoch caps the schedule.
     time.advance_seconds(61)
     assert state.schedule(round_seconds=60.0) is None
-    assert state.current_round == 2
+    round_number = state.current_round
+    assert round_number == 2
 
 
 def test_a_relay_config_document_carries_the_witness_and_schedule(

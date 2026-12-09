@@ -11,8 +11,7 @@ from sccp.chain.state import State
 from sccp.chain.tx import apply_transaction, txid, validate_transaction
 from sccp.config import TESTNET
 from sccp.crypto.address import encode_address
-from sccp.crypto.keys import Keypair
-from sccp.crypto.pq import hybrid_keypair_from_seed
+from sccp.crypto.pq import HybridKeypair, hybrid_keypair_from_seed
 from sccp.errors import EpochPipelineError, RelayError
 from sccp.miner.epoch_pipeline import EpochPipeline, PipelineAction
 from sccp.protocol.beacon import commitment
@@ -82,7 +81,7 @@ class _StubNode:
 
 
 @pytest.fixture
-def keypair() -> Keypair:
+def keypair() -> HybridKeypair:
     return hybrid_keypair_from_seed(bytes(range(32)))
 
 
@@ -92,7 +91,7 @@ def node() -> _StubNode:
 
 
 @pytest.fixture
-def pipeline(keypair: Keypair, node: _StubNode) -> EpochPipeline:
+def pipeline(keypair: HybridKeypair, node: _StubNode) -> EpochPipeline:
     return EpochPipeline(
         TESTNET,
         keypair,
@@ -104,7 +103,7 @@ def pipeline(keypair: Keypair, node: _StubNode) -> EpochPipeline:
 
 def _state(
     address: str,
-    keypair: Keypair,
+    keypair: HybridKeypair,
     *,
     height: int,
     nonce: int = 0,
@@ -161,7 +160,7 @@ def test_the_first_step_submits_availability_and_a_reveal(
 
 
 def test_the_node_accepts_what_the_pipeline_builds(
-    pipeline: EpochPipeline, keypair: Keypair, node: _StubNode
+    pipeline: EpochPipeline, keypair: HybridKeypair, node: _StubNode
 ) -> None:
     """The transactions satisfy the consensus validator at the tip they target."""
     pipeline.step()
@@ -277,13 +276,13 @@ def test_a_node_rejection_is_reported_as_a_pipeline_error(
 
 @pytest.mark.parametrize("secret", ["zz" * 32, "11" * 31, ""])
 def test_the_nonce_secret_must_be_32_hex_bytes(
-    keypair: Keypair, node: _StubNode, secret: str
+    keypair: HybridKeypair, node: _StubNode, secret: str
 ) -> None:
     with pytest.raises(EpochPipelineError):
         EpochPipeline(TESTNET, keypair, node, nonce_secret=secret)
 
 
-def test_max_games_must_be_positive(keypair: Keypair, node: _StubNode) -> None:
+def test_max_games_must_be_positive(keypair: HybridKeypair, node: _StubNode) -> None:
     with pytest.raises(EpochPipelineError) as caught:
         EpochPipeline(TESTNET, keypair, node, nonce_secret=SECRET, max_games=0)
 
@@ -291,7 +290,7 @@ def test_max_games_must_be_positive(keypair: Keypair, node: _StubNode) -> None:
 
 
 def test_the_address_is_derived_from_the_mining_key(
-    pipeline: EpochPipeline, keypair: Keypair
+    pipeline: EpochPipeline, keypair: HybridKeypair
 ) -> None:
     assert pipeline.address == encode_address(keypair.public_key_bytes, TESTNET)
 

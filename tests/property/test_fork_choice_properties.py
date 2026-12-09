@@ -72,7 +72,7 @@ def test_more_work_wins_whatever_the_hash(
     works: list[tuple[int, int, int]], block_hash: str, extra: int
 ) -> None:
     lighter = _branch(works, block_hash)
-    heavier = SimpleNamespace(chain_work=lighter.chain_work + extra, block_hash="f" * 64)
+    heavier: Any = SimpleNamespace(chain_work=lighter.chain_work + extra, block_hash="f" * 64)
     assert Chain._better(heavier, lighter)
 
 
@@ -99,8 +99,8 @@ def test_the_order_is_transitive(
     block_hash: str,
 ) -> None:
     bottom = _branch(bottom_works, block_hash)
-    middle = SimpleNamespace(chain_work=bottom.chain_work + 1, block_hash=block_hash)
-    top = SimpleNamespace(chain_work=middle.chain_work + 1, block_hash=block_hash)
+    middle: Any = SimpleNamespace(chain_work=bottom.chain_work + 1, block_hash=block_hash)
+    top: Any = SimpleNamespace(chain_work=middle.chain_work + 1, block_hash=block_hash)
     assert Chain._better(middle, bottom)
     assert Chain._better(top, middle)
     assert Chain._better(top, bottom)

@@ -518,7 +518,8 @@ def test_a_mempool_will_not_queue_a_reveal_behind_its_commitment(
     order refuses the second with a window error instead of holding a pair that
     no block could carry.
     """
-    from sccp.chain.mempool import Mempool, MempoolError
+    from sccp.chain.mempool import Mempool
+    from sccp.errors import MempoolError
 
     state = _state(protocol_accounts)
     alice = protocol_accounts["alice"]

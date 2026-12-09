@@ -105,10 +105,14 @@ def test_a_signature_under_another_key_is_rejected() -> None:
     """
     from py_ecc.bls.hash_to_curve import hash_to_G1
     from py_ecc.bls.point_compression import compress_G1
-    from py_ecc.optimized_bls12_381 import multiply
+
+    # ``py_ecc``'s own types do not re-export the group operations the forgery
+    # needs, and ``hash_to_G1`` wants its concrete hash type rather than
+    # ``hashlib``'s. This test is about the verifier, not about py_ecc's stubs.
+    from py_ecc.optimized_bls12_381 import multiply  # type: ignore[attr-defined]
 
     message = hashlib.sha256((1).to_bytes(8, "big")).digest()
-    point = hash_to_G1(message, drand.QUICKNET_DST, hashlib.sha256)
+    point = hash_to_G1(message, drand.QUICKNET_DST, hashlib.sha256)  # type: ignore[arg-type]
     forged = compress_G1(multiply(point, 12345))
     signature = int(forged).to_bytes(DRAND_SIGNATURE_BYTES, "big").hex()
 

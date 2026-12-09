@@ -18,10 +18,13 @@ import sys
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
+from typing import Any
 
 import pytest
+from tests.support import default_params
 
-from sccp.chain.block import HEADER_VERSION, block_hash, merkle_leaf
+from sccp.chain.block import HEADER_VERSION, block_hash
+from sccp.chain.chain import Chain, StoredBlock
 from sccp.chain.difficulty import (
     initial_difficulty,
     next_difficulty,
@@ -37,14 +40,14 @@ from sccp.config import DEVNET, MAINNET
 from sccp.crypto.address import encode_address
 from sccp.crypto.pq import hybrid_keypair_from_seed
 from sccp.errors import LightClientError
-from sccp.light import HeaderChain, HttpLightTransport, LightClient, LightFailure
+from sccp.light import HeaderChain, HttpLightTransport, LightClient, LightFailure, LightTransport
 from sccp.light.proofs import state_proof_from, verify_state_proof
 from sccp.node.app import create_app
 from sccp.node.service import NodeService
-from sccp.protocol.models import BlockHeader, FinalityAttestation, FinalitySet
+from sccp.protocol.models import Block, BlockHeader, FinalityAttestation, FinalitySet
+from sccp.serialization import merkle_leaf
 from sccp.transport import client_for
 from sccp.wallet.service import WalletService
-from support import default_params
 
 FAUCET = faucet_keypair("devnet")
 FAUCET_ADDRESS = encode_address(FAUCET.public_key_bytes, DEVNET)
@@ -53,7 +56,7 @@ STRANGER = hybrid_keypair_from_seed(bytes([7]) * 32)
 STRANGER_ADDRESS = encode_address(STRANGER.public_key_bytes, DEVNET)
 
 
-def _stored(chain: object, height: int) -> object:
+def _stored(chain: Chain, height: int) -> StoredBlock:
     """The stored block at ``height`` on ``chain``'s adopted branch."""
     return next(entry for entry in chain.main_chain() if entry.height == height)
 
@@ -86,8 +89,8 @@ class Rewrite:
     use it is that a *plausible* answer is still refused.
     """
 
-    inner: object
-    fields: Callable[[str, dict[str, object]], dict[str, object]]
+    inner: LightTransport
+    fields: Callable[[str, dict[str, Any]], dict[str, Any]]
     calls: list[str] = field(default_factory=list)
 
     def headers(self, *, from_height: int, limit: int) -> Mapping[str, object]:
@@ -102,8 +105,8 @@ class Rewrite:
         self.calls.append(f"body:{txid}")
         return self._rewrite("body", self.inner.body_proof(txid))
 
-    def _rewrite(self, route: str, document: Mapping[str, object]) -> Mapping[str, object]:
-        payload = dict(document)
+    def _rewrite(self, route: str, document: Mapping[str, Any]) -> dict[str, Any]:
+        payload: dict[str, Any] = dict(document)
         if route == "headers":
             payload["headers"] = list(document["headers"])  # a page of headers
         if route == "body":
@@ -129,7 +132,7 @@ def _same(route: str, document: dict[str, object]) -> dict[str, object]:
     return document
 
 
-def _node(chain: object | None = None) -> NodeService:
+def _node(chain: Chain | None = None) -> NodeService:
     """A node over the pinned devnet genesis, or over ``chain`` when given."""
     if chain is None:
         return NodeService.open(DEVNET)
@@ -158,20 +161,20 @@ class _Unused:
         raise AssertionError("the client asked for a body proof it should not have")
 
 
-def _header(chain: object, height: int) -> BlockHeader:
+def _header(chain: Chain, height: int) -> BlockHeader:
     """The header at ``height`` on ``chain``'s adopted branch."""
     return _stored(chain, height).block.header
 
 
 @pytest.fixture()
-def mined(devnet_chain: object, mine_block: Callable[..., object]) -> object:
+def mined(devnet_chain: Chain, mine_block: Callable[..., Any]) -> Chain:
     """The devnet chain with two blocks mined on it (heights 1 and 2)."""
     mine_block(devnet_chain, MINER)
     mine_block(devnet_chain, MINER)
     return devnet_chain
 
 
-def test_header_chain_accepts_the_pinned_genesis(devnet_chain: object) -> None:
+def test_header_chain_accepts_the_pinned_genesis(devnet_chain: Chain) -> None:
     chain = HeaderChain(params=default_params())
     header = chain.add(_header(devnet_chain, 0))
     assert header.block_hash == devnet_chain.genesis_hash
@@ -181,7 +184,7 @@ def test_header_chain_accepts_the_pinned_genesis(devnet_chain: object) -> None:
 
 def test_the_genesis_hash_is_the_only_thing_taken_on_faith() -> None:
     """A height-0 header that is not the pinned block is refused, not adopted."""
-    from support import GENESIS_DIR, load_test_genesis
+    from tests.support import GENESIS_DIR, load_test_genesis
 
     block, _state = load_test_genesis(GENESIS_DIR / "devnet.json", DEVNET)
     forged = block.header.model_copy(update={"state_root": "11" * 32})
@@ -190,21 +193,21 @@ def test_the_genesis_hash_is_the_only_thing_taken_on_faith() -> None:
     assert _reason(caught) is LightFailure.GENESIS
 
 
-def test_a_header_from_another_network_is_refused(devnet_chain: object) -> None:
+def test_a_header_from_another_network_is_refused(devnet_chain: Chain) -> None:
     foreign = _header(devnet_chain, 0).model_copy(update={"network": "testnet"})
     with pytest.raises(LightClientError) as caught:
         HeaderChain(params=default_params()).add(foreign)
     assert _reason(caught) is LightFailure.NETWORK
 
 
-def test_an_unknown_header_version_is_refused(devnet_chain: object) -> None:
+def test_an_unknown_header_version_is_refused(devnet_chain: Chain) -> None:
     future = _header(devnet_chain, 0).model_copy(update={"version": HEADER_VERSION + 1})
     with pytest.raises(LightClientError) as caught:
         HeaderChain(params=default_params()).add(future)
     assert _reason(caught) is LightFailure.VERSION
 
 
-def test_a_header_that_skips_a_height_is_refused(mined: object) -> None:
+def test_a_header_that_skips_a_height_is_refused(mined: Chain) -> None:
     chain = HeaderChain(params=default_params())
     chain.add(_header(mined, 0))
     with pytest.raises(LightClientError) as caught:
@@ -213,7 +216,7 @@ def test_a_header_that_skips_a_height_is_refused(mined: object) -> None:
     assert chain.height == 0
 
 
-def test_a_header_that_names_the_wrong_parent_is_refused(mined: object) -> None:
+def test_a_header_that_names_the_wrong_parent_is_refused(mined: Chain) -> None:
     """A reorg cannot be expressed: the parent must be the header just verified."""
     chain = HeaderChain(params=default_params())
     chain.add(_header(mined, 0))
@@ -223,7 +226,7 @@ def test_a_header_that_names_the_wrong_parent_is_refused(mined: object) -> None:
     assert _reason(caught) is LightFailure.LINK
 
 
-def test_a_header_in_the_wrong_epoch_is_refused(mined: object) -> None:
+def test_a_header_in_the_wrong_epoch_is_refused(mined: Chain) -> None:
     chain = HeaderChain(params=default_params())
     chain.add(_header(mined, 0))
     wrong = _header(mined, 1).model_copy(update={"epoch": epoch_of(1, DEVNET) + 1})
@@ -232,7 +235,7 @@ def test_a_header_in_the_wrong_epoch_is_refused(mined: object) -> None:
     assert _reason(caught) is LightFailure.EPOCH
 
 
-def test_a_timestamp_the_median_time_past_forbids_is_refused(mined: object) -> None:
+def test_a_timestamp_the_median_time_past_forbids_is_refused(mined: Chain) -> None:
     chain = HeaderChain(params=default_params())
     genesis = chain.add(_header(mined, 0))
     stale = _header(mined, 1).model_copy(update={"timestamp": genesis.timestamp})
@@ -241,7 +244,7 @@ def test_a_timestamp_the_median_time_past_forbids_is_refused(mined: object) -> N
     assert _reason(caught) is LightFailure.TIMESTAMP
 
 
-def test_a_difficulty_the_schedule_did_not_authorise_is_refused(mined: object) -> None:
+def test_a_difficulty_the_schedule_did_not_authorise_is_refused(mined: Chain) -> None:
     """The retarget is replayed from this client's own headers, not taken on faith."""
     chain = HeaderChain(params=default_params())
     genesis = chain.add(_header(mined, 0))
@@ -251,7 +254,7 @@ def test_a_difficulty_the_schedule_did_not_authorise_is_refused(mined: object) -
     assert _reason(caught) is LightFailure.DIFFICULTY
 
 
-def test_finality_that_contradicts_the_clients_own_headers_is_refused(mined: object) -> None:
+def test_finality_that_contradicts_the_clients_own_headers_is_refused(mined: Chain) -> None:
     """A set naming a block this client did not verify is a rewrite, not finality."""
     chain = HeaderChain(params=default_params())
     chain.add(_header(mined, 0))
@@ -276,7 +279,7 @@ def test_finality_that_contradicts_the_clients_own_headers_is_refused(mined: obj
     assert chain.attested_height == 0
 
 
-def test_a_seal_is_accepted_only_if_the_hash_meets_its_target(devnet_chain: object) -> None:
+def test_a_seal_is_accepted_only_if_the_hash_meets_its_target(devnet_chain: Chain) -> None:
     """Devnet seals are free (0 bits), so the seal rule needs a synthetic pair.
 
     Both headers declare the same target, so the retarget replay agrees with
@@ -389,7 +392,7 @@ def test_mainnet_retargets_and_a_light_client_replays_it() -> None:
 # --- the client against a live node -------------------------------------------
 
 
-def test_a_light_client_syncs_a_live_node(mined: object) -> None:
+def test_a_light_client_syncs_a_live_node(mined: Chain) -> None:
     """Paging, one header at a time, ends at the node's own tip."""
     service = _node(mined)
     try:
@@ -406,7 +409,7 @@ def test_a_light_client_syncs_a_live_node(mined: object) -> None:
         service.close()
 
 
-def test_sync_stops_at_the_first_header_it_cannot_verify(mined: object) -> None:
+def test_sync_stops_at_the_first_header_it_cannot_verify(mined: Chain) -> None:
     """A bad header costs the client that page, not the pages already verified."""
     service = _node(mined)
     genesis_stamp = _header(mined, 0).timestamp
@@ -440,7 +443,7 @@ def test_sync_stops_at_the_first_header_it_cannot_verify(mined: object) -> None:
         service.close()
 
 
-def test_a_node_that_switches_branch_mid_sync_is_refused(mined: object) -> None:
+def test_a_node_that_switches_branch_mid_sync_is_refused(mined: Chain) -> None:
     """A self-consistent forged header is accepted; the next link exposes it.
 
     This is the limit a header chain has: it cannot tell a rewritten
@@ -471,7 +474,7 @@ def test_a_node_that_switches_branch_mid_sync_is_refused(mined: object) -> None:
         service.close()
 
 
-def test_sync_reports_a_node_that_claims_a_height_it_will_not_serve(mined: object) -> None:
+def test_sync_reports_a_node_that_claims_a_height_it_will_not_serve(mined: Chain) -> None:
     service = _node(mined)
 
     def nothing_from_two(route: str, document: dict[str, object]) -> dict[str, object]:
@@ -492,7 +495,7 @@ def test_sync_reports_a_node_that_claims_a_height_it_will_not_serve(mined: objec
         service.close()
 
 
-def test_sync_gives_up_after_the_page_budget(mined: object) -> None:
+def test_sync_gives_up_after_the_page_budget(mined: Chain) -> None:
     """A node that never catches up costs a bounded number of requests."""
     service = _node(mined)
     try:
@@ -512,7 +515,7 @@ def test_a_page_must_ask_for_at_least_one_header() -> None:
     assert _reason(caught) is LightFailure.TRANSPORT
 
 
-def test_a_node_on_another_network_is_refused(mined: object) -> None:
+def test_a_node_on_another_network_is_refused(mined: Chain) -> None:
     service = _node(mined)
 
     def foreign(route: str, document: dict[str, object]) -> dict[str, object]:
@@ -562,9 +565,9 @@ def test_a_forged_balance_is_refused() -> None:
     """The value travels as JSON; the bytes the tree committed to are re-hashed."""
     service = _node()
 
-    def richer(route: str, document: dict[str, object]) -> dict[str, object]:
+    def richer(route: str, document: dict[str, Any]) -> dict[str, Any]:
         if route == "state" and isinstance(document.get("value"), dict):
-            value = dict(document["value"])
+            value: dict[str, Any] = dict(document["value"])
             value["balance"] = int(value["balance"]) + 1
             document["value"] = value
         return document
@@ -598,7 +601,7 @@ def test_a_proof_about_another_block_is_refused() -> None:
         service.close()
 
 
-def test_a_proof_above_the_verified_height_is_refused(mined: object) -> None:
+def test_a_proof_above_the_verified_height_is_refused(mined: Chain) -> None:
     service = _node(mined)
     try:
         with _light(service) as (client, _wire):
@@ -612,7 +615,7 @@ def test_a_proof_above_the_verified_height_is_refused(mined: object) -> None:
         service.close()
 
 
-def test_a_key_that_is_not_an_address_on_this_network_is_refused(mined: object) -> None:
+def test_a_key_that_is_not_an_address_on_this_network_is_refused(mined: Chain) -> None:
     """``account`` only accepts keys this network could actually hold.
 
     The check is the shape and the prefix, not a second network's answer: devnet
@@ -631,7 +634,7 @@ def test_a_key_that_is_not_an_address_on_this_network_is_refused(mined: object) 
         service.close()
 
 
-def test_a_proof_step_that_leaves_no_bit_to_turn_on_is_refused(mined: object) -> None:
+def test_a_proof_step_that_leaves_no_bit_to_turn_on_is_refused(mined: Chain) -> None:
     """An over-long prefix is a refusal, never a crash (audit M-02).
 
     A step's branch sits at ``depth + nbits`` and the walk still needs the one
@@ -667,7 +670,7 @@ def test_a_proof_step_that_leaves_no_bit_to_turn_on_is_refused(mined: object) ->
 # --- body proofs --------------------------------------------------------------
 
 
-def _body_of(block: object) -> list[str]:
+def _body_of(block: Block) -> list[str]:
     """The body items of a block, in the order ``merkle_root`` commits to."""
     items = [] if block.coinbase is None else [txid(block.coinbase)]
     items.extend(txid(transaction) for transaction in block.transactions)
@@ -675,7 +678,7 @@ def _body_of(block: object) -> list[str]:
 
 
 def test_a_body_proof_places_a_transfer_in_its_block(
-    devnet_chain: object, mine_block: Callable[..., object]
+    devnet_chain: Chain, mine_block: Callable[..., Any]
 ) -> None:
     """A three-item body: two transfers and a coinbase, one node promoted."""
     pool = Mempool(params=DEVNET, tip_state=devnet_chain.state, book=devnet_chain.book)
@@ -708,15 +711,13 @@ def test_a_body_proof_places_a_transfer_in_its_block(
     assert {proofs[txid(first)].index, proofs[txid(second)].index} == {1, 2}
 
 
-def test_a_rewritten_body_is_refused(
-    devnet_chain: object, mine_block: Callable[..., object]
-) -> None:
+def test_a_rewritten_body_is_refused(devnet_chain: Chain, mine_block: Callable[..., Any]) -> None:
     """A body size the root does not imply gives a path that cannot fold to it."""
     block = mine_block(devnet_chain, MINER)
     coinbase = _body_of(block)[0]
     service = _node(devnet_chain)
 
-    def longer(route: str, document: dict[str, object]) -> dict[str, object]:
+    def longer(route: str, document: dict[str, Any]) -> dict[str, Any]:
         if route == "body":
             document["count"] = int(document["count"]) + 1
         return document

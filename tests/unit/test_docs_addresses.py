@@ -20,7 +20,8 @@ from pathlib import Path
 
 import pytest
 
-from sccp.crypto.address import AddressError, decode_address
+from sccp.crypto.address import decode_address
+from sccp.errors import AddressError
 
 ROOT = Path(__file__).resolve().parents[2]
 PATTERN = re.compile(r"sccp[a-z]?1[0-9a-z]{20,}")

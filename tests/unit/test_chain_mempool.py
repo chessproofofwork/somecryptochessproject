@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
 import chess
 import pytest
@@ -15,7 +15,7 @@ from sccp.chess.pgn import validate_pgn
 from sccp.config import C960, C960_ASSET_ID, C960_VARIANT
 from sccp.crypto.address import encode_address
 from sccp.errors import MempoolError, PgnValidationError
-from sccp.protocol.models import OpeningRef, WinProof
+from sccp.protocol.models import Color, OpeningRef, WinProof
 from sccp.protocol.transcript import (
     create_result,
     expected_from_certificate,
@@ -83,7 +83,7 @@ def _drawn_proof(match: Any, accounts: Any) -> WinProof:
     result = create_result(certificate, parsed)
     for seat in ("white", "black"):
         address = getattr(certificate, seat)
-        result = sign_result(result, certificate, seat, by_address[address].keypair)
+        result = sign_result(result, certificate, cast("Color", seat), by_address[address].keypair)
 
     winner = certificate.white
     loser = certificate.black

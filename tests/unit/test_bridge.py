@@ -329,13 +329,16 @@ def test_a_closed_htlc_leaves_the_ledger_once_it_is_buried(
     # Closed at 11: the block at 11 + retention - 1 still carries it ...
     retained = state.copy()
     retained.height = 11 + HTLC_CLOSE_RETENTION_BLOCKS - 1
-    apply_block_body(retained, DEVNET, SimpleNamespace(height=retained.height), (), ())
+    # A header stand-in: only the height is read on this path.
+    retained_header: Any = SimpleNamespace(height=retained.height)
+    apply_block_body(retained, DEVNET, retained_header, (), ())
     assert lock_id in retained.htlcs
 
     # ... and the block at 11 + retention reclaims it from state_root.
     reclaimed = state.copy()
     reclaimed.height = 11 + HTLC_CLOSE_RETENTION_BLOCKS
-    apply_block_body(reclaimed, DEVNET, SimpleNamespace(height=reclaimed.height), (), ())
+    reclaimed_header: Any = SimpleNamespace(height=reclaimed.height)
+    apply_block_body(reclaimed, DEVNET, reclaimed_header, (), ())
     assert lock_id not in reclaimed.htlcs
 
 

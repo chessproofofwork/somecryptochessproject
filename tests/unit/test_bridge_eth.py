@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -361,7 +362,7 @@ def test_wait_for_receipt_times_out_reverts_and_waits_for_confirmations(
 
 
 def test_only_the_contracts_locked_event_names_a_lock() -> None:
-    bad_receipts = [
+    bad_receipts: list[dict[str, object]] = [
         {"logs": None},
         {"logs": ["not-a-log"]},
         {"logs": [{"address": "0x" + "99" * 20, "topics": [LOCKED_TOPIC, "0x" + "ab" * 32]}]},
@@ -433,7 +434,9 @@ def test_verify_lock_checks_every_named_field(
     value: object,
     message: str,
 ) -> None:
-    changed = replace(_STORED_LOCK, **{field: value})
+    # The field name is the parameter, so the replacement cannot be typed: the
+    # parametrization above is what keeps it to a real field.
+    changed = replace(_STORED_LOCK, **{field: value})  # type: ignore[arg-type]
     monkeypatch.setattr("sccp.bridge.eth.get_lock", lambda *args, **kwargs: changed)
     with pytest.raises(EthBridgeError, match=message):
         verify_lock(
@@ -624,7 +627,9 @@ def test_the_key_file_must_be_private_and_hold_one_key(tmp_path: Path) -> None:
         read_private_key_file(tmp_path / "missing.key")
 
 
-def _signing_rpc(seen: dict[str, list[object]]) -> object:
+def _signing_rpc(
+    seen: dict[str, list[object]],
+) -> Callable[..., object]:
     """A JSON-RPC stand-in for the calls a locally signed transaction makes."""
 
     def fake_rpc(url: str, method: str, params: list[object], **kwargs: object) -> object:

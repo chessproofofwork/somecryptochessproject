@@ -150,8 +150,30 @@ docstring-code-format = true
 
 [tool.mypy]
 python_version = "3.11"
-files = ["src/sccp"]
+files = ["src/sccp", "tests"]
 strict = true
 warn_unreachable = true
 pretty = true
+# `src` layout: a test's `import sccp` has to resolve from the source tree, and
+# `explicit_package_bases` is what gives `tests/` module names of the form
+# `tests.unit.test_x`. Without it mypy names a test module after the nearest
+# directory it can use, which for a suite directory with no `__init__.py` (the
+# suites stay annotation-free on purpose; only `tests/` itself is a package, for
+# `tests.support`) is a bare, ambiguous `test_x` that matches no `tests.*` override.
+mypy_path = ["src", "."]
+explicit_package_bases = true
+
+[[tool.mypy.overrides]]
+# Audit T-02: `tests/` is type-checked, so a test that calls the node, chain or
+# protocol API with the wrong arity, a `bytes` where a `str` is expected, or an
+# attribute that no longer exists is a mypy error instead of a runtime one. It is
+# not held to `src/`'s standard, because pytest fixtures and the helpers around
+# them are deliberately unannotated (`disallow_untyped_defs` off), and a call to
+# an unannotated helper therefore cannot be an untyped call (`disallow_untyped_calls`
+# off too). Everything else -- `arg-type`, `attr-defined`, `return-value`, the
+# `Any` leaks -- is enforced.
+module = ["tests.*"]
+disallow_untyped_defs = false
+disallow_incomplete_defs = false
+disallow_untyped_calls = false
 

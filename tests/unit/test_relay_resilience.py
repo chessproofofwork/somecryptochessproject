@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, cast
 
 import httpx
 import pytest
@@ -63,7 +63,8 @@ def _join(
         },
     )
     assert response.status_code == 200, response.text
-    return response.json()
+    document: dict[str, Any] = response.json()
+    return document
 
 
 class _ScriptedRelay:
@@ -89,7 +90,7 @@ class _ScriptedRelay:
 
 def _pool(*endpoints: _ScriptedRelay, urls: tuple[str, ...]) -> RelayPool:
     by_url = dict(zip(urls, endpoints, strict=True))
-    return RelayPool(urls, client_factory=lambda url: by_url[url])  # type: ignore[arg-type]
+    return RelayPool(urls, client_factory=lambda url: cast("RelayClient", by_url[url]))
 
 
 def test_a_dead_endpoint_moves_the_pool_and_the_move_sticks() -> None:
@@ -97,11 +98,11 @@ def test_a_dead_endpoint_moves_the_pool_and_the_move_sticks() -> None:
     live = _ScriptedRelay(matches=[{"match": 1}])
     pool = _pool(dead, live, urls=("http://a", "http://b"))
     assert pool.base_url == "http://a"
-    assert pool.matches() == [{"match": 1}]
+    assert cast("Any", pool.matches()) == [{"match": 1}]
     assert pool.base_url == "http://b"
     assert dead.calls == 1
     # The next call goes straight to the endpoint that answered.
-    assert pool.matches() == [{"match": 1}]
+    assert cast("Any", pool.matches()) == [{"match": 1}]
     assert live.calls == 2
     assert dead.calls == 1
 
