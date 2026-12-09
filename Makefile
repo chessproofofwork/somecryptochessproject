@@ -58,7 +58,7 @@ format: venv  ## Apply ruff formatting and safe lint fixes
 typecheck: venv  ## Run mypy in strict mode
 	$(PYTHON) -m mypy
 
-check: lint typecheck test  ## Everything CI runs
+check: lint typecheck test  ## Everything CI runs, plus the tests half of mypy
 
 lock: venv  ## Regenerate requirements.lock from the current venv
 	@printf '%s\n' \

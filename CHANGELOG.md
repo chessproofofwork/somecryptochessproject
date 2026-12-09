@@ -76,7 +76,11 @@ behaviour change for a relay started without a node to poll.
   `tests.*` override relaxes `disallow_untyped_defs`, `disallow_incomplete_defs` and
   `disallow_untyped_calls` — pytest fixtures and their helpers are deliberately
   unannotated — and nothing else;
-  `tests/architecture/test_typecheck_coverage.py` pins that.
+  `tests/architecture/test_typecheck_coverage.py` pins that. CI runs the package
+  half only (`mypy src/sccp`): the tests half added minutes to each Python matrix
+  job on a cold cache, and the gate that has to hold on every PR is the package's.
+  `make typecheck` still runs the whole configured scope, and the ratchet test
+  fails if the CI step ever stops naming the package.
 - **The 436 errors were not all style.** The `tests/` pass also fixed two blocks of
   dead test code (`tests/unit/test_chain_state.py` had eight epoch assertions after a
   `return`, and `tests/unit/test_relay_flow.py` defined `_play` twice), tightened four
@@ -123,6 +127,11 @@ behaviour change for a relay started without a node to poll.
 is a 58-branch refactor of the function that decides whether a game pays a block
 reward, the review's own ordering puts it after the coverage gate, and doing it in
 the same commit as the gate would leave nobody able to tell which of the two broke.
+
+The light client still has no upper bound on a header timestamp — option (b) of
+C-05, and `I-05` of the 2026-12-03 review. 0.74.0 takes option (a) and states the
+trust model instead: adding the check changes what a light client accepts, which
+is a rule change for a later release, not a review response.
 
 ## [0.73.0] - 2026-12-08
 

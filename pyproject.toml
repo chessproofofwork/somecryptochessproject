@@ -103,9 +103,11 @@ asyncio_default_fixture_loop_scope = "function"
 addopts = "-ra -q -m 'not engine and not adversarial and not container'"
 # CI invokes the `pytest` console script rather than `python -m pytest`, which
 # does not add the repository root to sys.path. The tests import root-level
-# helper packages such as `deploy`, and `tests/` itself for shared helpers that
-# are not fixtures (`tests/support.py`).
-pythonpath = [".", "tests"]
+# helper packages such as `deploy`, and the shared helpers that are not fixtures
+# as `tests.support` (audit T-02) -- so the root goes on the path and `tests/`
+# deliberately does not: a bare `import support` should fail rather than work by
+# an accident of path order, which is also why `tests/__init__.py` exists.
+pythonpath = ["."]
 markers = [
   "engine: needs a real UCI engine binary (deselected by default)",
   "adversarial: cheat/self-play/tamper suites (deselected by default)",
