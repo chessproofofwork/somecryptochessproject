@@ -7,15 +7,23 @@ nonce is not. The pool keeps one entry per ``(sender, nonce)`` and one entry per
 ``game_hash``/``proof_id``, which is what makes "exactly one transaction per
 ``(from, nonce)``" true above the chain as well as on it.
 
-Ordering is deterministic: senders take turns by the fee of their next
-transaction, and among senders paying the same fee the order rotates with the
-block height so no sender is starved. Each sender's transactions stay in nonce
-order. Two nodes with the same pool therefore build the same block body.
+Ordering is deterministic and takes the roster first: a proofless block carries
+exactly one transaction (PROTOCOL.md 12.2), so the transaction a block picks is
+the whole of that block's ledger work, and an epoch of five such blocks can only
+complete two seats' worth of ``availability``+``reveal`` pairs. Selection
+therefore ranks a sender's *next* transaction by what the epoch loses if it is
+missed -- one that names state already committed (``reveal``, the timeout family)
+before one that can be committed again later (``availability``) before ordinary
+traffic -- and only then by fee and by the height-rotated turn that keeps one
+sender from owning every slot. Each sender's transactions stay in nonce order,
+so a seat's reveal can never be picked ahead of the availability it needs. Two
+nodes with the same pool therefore build the same block body.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Final
 
 from sccp.chain.block import check_proof
 from sccp.chain.state import State, epoch_end_height
@@ -23,7 +31,7 @@ from sccp.chain.tx import apply_transaction, tx_size, txid, validate_transaction
 from sccp.chess.openings import OpeningBook
 from sccp.config import NetworkParams
 from sccp.errors import LedgerError, MempoolError, SerializationError, TxValidationError
-from sccp.protocol.models import BlockHeader, Transaction, WinProof
+from sccp.protocol.models import BlockHeader, Transaction, TxType, WinProof
 from sccp.serialization import canonical_json
 
 DEFAULT_MAX_BYTES = 16 * 1024 * 1024
@@ -34,6 +42,43 @@ DEFAULT_MAX_PROOF_BYTES = 16 * 1024 * 1024
 
 DEFAULT_MAX_PER_SENDER = 128
 """Default cap on how many transactions one sender may keep pending."""
+
+ONE_SHOT_TYPES: Final[frozenset[TxType]] = frozenset(
+    {TxType.REVEAL, TxType.TIMEOUT_CLAIM, TxType.TIMEOUT_DISPUTE}
+)
+"""Transactions an epoch can **lose**, not defer (selection rank 0).
+
+Each one names state that is already committed -- the availability a reveal
+opens, the clock evidence a claim spends, the claim a dispute answers -- and a
+closed window cannot be re-created by signing again. Missing one costs the epoch
+the game, the win or the dispute permanently, so these outrank everything else.
+"""
+
+ROSTER_TYPES: Final[frozenset[TxType]] = frozenset({TxType.AVAILABILITY})
+"""Transactions that decide which seats can play at all (selection rank 1).
+
+An availability commitment that misses its window costs its seat that epoch and
+nothing more: the miner commits again for a later epoch. It still ranks above
+ordinary traffic, because a heartbeat stretch that spends every slot on
+transfers leaves the roster empty, and an empty roster produces no games -- which
+is the only thing that ever returns capacity to the pool.
+"""
+
+
+def selection_rank(tx: Transaction) -> int:
+    """How much this epoch loses if ``tx`` misses its window: 0 first, 2 last.
+
+    The rank is a property of the *type*, which is what makes it a pure function
+    of the pool: two nodes rank the same pool identically. A sender's queue is
+    ranked by its head only, so a seat's reveal (rank 0) stays invisible until
+    the availability it depends on (rank 1) has been applied -- nonce order, not
+    preference, is what keeps a reveal from arriving before its commitment.
+    """
+    if tx.type in ONE_SHOT_TYPES:
+        return 0
+    if tx.type in ROSTER_TYPES:
+        return 1
+    return 2
 
 
 def proof_size(proof: WinProof) -> int:
@@ -513,7 +558,9 @@ class Mempool:
         """A deterministic block body of transactions that fit the size cap.
 
         ``limit`` caps how many transactions the body may carry; a proofless
-        heartbeat block asks for one at a time.
+        heartbeat block asks for one at a time. Transactions are ranked by
+        :func:`selection_rank` before fee, so a single-transaction block spends
+        the epoch's slot on what the epoch cannot recover.
         """
         if limit is not None and limit < 1:
             raise MempoolError(f"limit must be positive, not {limit}")
@@ -532,7 +579,7 @@ class Mempool:
             if limit is not None and len(chosen) >= limit:
                 break
             ready = [
-                (entries[0].tx.fee, entries[0].tx.sender, entries)
+                (selection_rank(entries[0].tx), entries[0].tx.fee, entries[0].tx.sender, entries)
                 for entries in queues.values()
                 if entries and entries[0].tx.sender not in deferred
             ]
@@ -546,22 +593,29 @@ class Mempool:
                     progressed = False
                     continue
                 break
-            # Highest fee first, then a height-rotated tie-break among the
-            # senders whose next transaction pays the same fee. Flat fees are
-            # the norm (every ordinary transaction pays ``min_fee``), so a plain
-            # ``sender`` tie-break let one low address win every proofless
-            # heartbeat block and starve everyone else -- including the witness
-            # renewals a live testnet needs to reach quorum. Rotating the
-            # tie-break by ``height`` gives every pending sender a turn within
-            # ``len(senders)`` blocks while staying a pure function of the pool
-            # and the block height, so two nodes still build the same body.
-            senders = sorted({item[1] for item in ready})
+            # Least expendable last: window-closing transactions (rank 0), then
+            # roster commitments that can be re-made for a later epoch (rank 1),
+            # then ordinary traffic (rank 2). A proofless block carries exactly one
+            # transaction, so this order *is* an epoch's ability to finish a seat
+            # and open a game: five slots spread over five seats' availabilities
+            # complete no seat at all and leave the roster empty, which is the
+            # deadlock this ranking exists to break.
+            #
+            # Inside a rank, the highest fee goes first and a height-rotated turn
+            # decides among equal fees. Flat fees are the norm (every ordinary
+            # transaction pays ``min_fee``), so a plain ``sender`` tie-break let one
+            # low address win every proofless block and starve everyone else --
+            # including the seat transactions a live testnet needs to reach a
+            # quorum. Rotating by ``height`` gives every pending sender a turn
+            # within ``len(senders)`` blocks while staying a pure function of the
+            # pool and the block height, so two nodes still build the same body.
+            senders = sorted({item[2] for item in ready})
             rotation = height % len(senders)
             rank = {
                 sender: (index - rotation) % len(senders) for index, sender in enumerate(senders)
             }
-            ready.sort(key=lambda item: (-item[0], rank[item[1]]))
-            entries = ready[0][2]
+            ready.sort(key=lambda item: (item[0], -item[1], rank[item[2]]))
+            entries = ready[0][3]
             entry = entries[0]
             if used + entry.size > cap:
                 queues.pop(entry.tx.sender, None)

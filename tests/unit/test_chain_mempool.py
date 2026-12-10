@@ -8,14 +8,16 @@ import chess
 import pytest
 
 from sccp.chain.genesis import faucet_keypair
-from sccp.chain.mempool import Mempool, proof_size
-from sccp.chain.state import TokenRecord, epoch_end_height
-from sccp.chain.tx import tx_size, txid
+from sccp.chain.mempool import Mempool, proof_size, selection_rank
+from sccp.chain.state import State, TokenRecord, epoch_end_height
+from sccp.chain.tx import apply_transaction, tx_size, txid
 from sccp.chess.pgn import validate_pgn
-from sccp.config import C960, C960_ASSET_ID, C960_VARIANT
+from sccp.config import C960, C960_ASSET_ID, C960_VARIANT, TESTNET
 from sccp.crypto.address import encode_address
+from sccp.crypto.pq import HybridKeypair, hybrid_keypair_from_seed
 from sccp.errors import MempoolError, PgnValidationError
-from sccp.protocol.models import Color, OpeningRef, WinProof
+from sccp.protocol.beacon import commitment
+from sccp.protocol.models import Availability, Color, OpeningRef, Transaction, TxType, WinProof
 from sccp.protocol.transcript import (
     create_result,
     expected_from_certificate,
@@ -244,6 +246,129 @@ def test_equal_fee_senders_rotate_with_height(live_chain: Any, protocol_accounts
     assert pool.select_transactions(height=chain.height + 5) == pool.select_transactions(
         height=chain.height + 5
     )
+
+
+# --- selection rank: the roster comes before the fee market ------------------
+
+SEATS = 6
+"""Seats on the testnet stack: four fixed ones plus the two role miners."""
+
+SEAT_EPOCH = 3
+"""TESTNET epoch 3 (heights 15-19): the first epoch every window is open."""
+
+
+def _seat(index: int) -> tuple[HybridKeypair, str, str]:
+    """One deterministic seat: keypair, address, and its availability secret."""
+    keypair = hybrid_keypair_from_seed(bytes([10 + index]) * 32)
+    return keypair, encode_address(keypair.public_key_bytes, TESTNET), f"{index:02x}" * 32
+
+
+def _seat_pool() -> tuple[Mempool, State, list[tuple[HybridKeypair, str, str]]]:
+    """The pool a six-seat testnet stack posts at the start of an epoch.
+
+    Every seat is owed a reveal for epoch 4 -- its availability was committed two
+    epochs earlier, as ``availability_lead`` requires -- and posts, each epoch,
+    availability for epoch 5 plus that reveal. A transfer paying ten times the
+    seats' fee stands in for the traffic drip that keeps the clock moving when
+    nothing else is mineable.
+    """
+    state = State(params=TESTNET, height=(SEAT_EPOCH * TESTNET.epoch_length) - 1)
+    seats = [_seat(index) for index in range(SEATS)]
+    state.availability[SEAT_EPOCH + 1] = {}
+    for keypair, address, secret in seats:
+        account = state.ensure(address)
+        account.public_key = keypair.public_key_hex
+        account.balance = 100 * COINS
+        state.availability[SEAT_EPOCH + 1][address] = Availability(
+            network=TESTNET.network_id,
+            miner=address,
+            epoch=SEAT_EPOCH + 1,
+            max_games=TESTNET.rounds_per_epoch,
+            commitment=commitment(address, SEAT_EPOCH + 1, secret),
+        )
+    drip = hybrid_keypair_from_seed(b"\x77" * 32)
+    state.ensure(encode_address(drip.public_key_bytes, TESTNET)).balance = 100 * COINS
+
+    pool = Mempool(params=TESTNET, tip_state=state)
+    for keypair, _address, secret in seats:
+        pool.add_transaction(
+            WalletService(TESTNET, pool.projection).build_availability(
+                keypair, nonce_secret=secret, max_games=TESTNET.rounds_per_epoch
+            )
+        )
+        pool.add_transaction(WalletService(TESTNET, pool.projection).build_reveal(keypair, secret))
+    pool.add_transaction(
+        WalletService(TESTNET, pool.projection).build_transfer(
+            drip, seats[0][1], COINS, fee=TESTNET.min_fee * 10
+        )
+    )
+    return pool, state, seats
+
+
+@pytest.mark.parametrize(
+    ("kind", "rank"),
+    [
+        (TxType.REVEAL, 0),
+        (TxType.TIMEOUT_CLAIM, 0),
+        (TxType.TIMEOUT_DISPUTE, 0),
+        (TxType.AVAILABILITY, 1),
+        (TxType.TRANSFER, 2),
+        (TxType.SWAP, 2),
+    ],
+)
+def test_selection_rank_puts_the_expendable_transaction_last(kind: TxType, rank: int) -> None:
+    """The rank is a pure function of the type, so every node ranks identically."""
+    keypair = hybrid_keypair_from_seed(bytes(32))
+    tx = Transaction(
+        network=TESTNET.network_id,
+        type=kind,
+        sender=encode_address(keypair.public_key_bytes, TESTNET),
+        nonce=0,
+        fee=TESTNET.min_fee,
+    )
+    assert selection_rank(tx) == rank
+
+
+def test_a_proofless_block_spends_its_one_slot_on_a_seat_not_a_fee() -> None:
+    """Rank before fee: the drip's 10x transfer never takes a seat's only slot."""
+    pool, _, seats = _seat_pool()
+    chosen = pool.select_transactions(height=SEAT_EPOCH * TESTNET.epoch_length, limit=1)
+    assert len(chosen) == 1
+    assert chosen[0].type is TxType.AVAILABILITY
+    assert chosen[0].sender in {address for _, address, _ in seats}
+    # The transfer that used to win the slot outright is still waiting.
+    assert chosen[0].fee < TESTNET.min_fee * 10
+
+
+def test_an_epoch_of_heartbeats_still_completes_a_matchable_pair() -> None:
+    """Five one-transaction blocks finish two seats, so a game can open.
+
+    This is the live-testnet deadlock: an empty roster matches no game, no game
+    yields no proof, and a run of proofless blocks never regains the capacity
+    that would let an availability and a reveal share a block. Under the old
+    ``(-fee, rotation)`` order the transfer opened the epoch and the four
+    remaining slots paid for four different seats' availabilities -- five
+    transactions, no completed seat, an empty roster.
+    """
+    pool, state, seats = _seat_pool()
+    start = SEAT_EPOCH * TESTNET.epoch_length
+    work = state.copy()
+    for height in range(start, start + TESTNET.epoch_length):
+        chosen = pool.select_transactions(height=height, limit=1)
+        assert len(chosen) == 1, f"height {height} had nothing to build"
+        apply_transaction(work, chosen[0], height=height)
+        work.height = height
+        pool.reset(work)
+
+    revealed = set(work.reveals.get(SEAT_EPOCH + 1, {}))
+    committed = set(work.availability.get(SEAT_EPOCH + 2, {}))
+    # Two seats hold both halves of the pair epoch 4's roster is built from.
+    assert len(revealed) == 2
+    assert revealed <= committed
+    assert {address for _, address, _ in seats} >= revealed
+    # Only the seat whose availability took the epoch's last slot is left
+    # half-finished; no seat is split across the epoch's blocks.
+    assert len(committed - revealed) == 1
 
 
 def test_selection_respects_the_size_cap(devnet_chain: Any, protocol_accounts: Any) -> None:
