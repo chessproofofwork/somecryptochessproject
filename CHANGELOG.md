@@ -5,6 +5,50 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
+## [0.77.0] - 2026-12-10
+
+A testnet that could not open a game. The mempool ordered a block body by fee
+alone, and a proofless heartbeat block carries exactly one transaction
+(`PROTOCOL.md` 12.2) -- an epoch is five of them. The traffic drip that keeps the
+clock moving pays `min_fee * 10`, so it won the first slot of every heartbeat
+epoch and the four that were left paid for four *different* seats'
+availabilities: five transactions, no completed `availability`+`reveal` pair, an
+empty roster, no match, no game, no proof -- and so another proofless block. The
+height kept climbing through epochs that could not have produced a game.
+
+`chain/mempool.py: selection_rank` ranks a transaction by what the epoch cannot
+get back before it ranks it by fee: the window-closing types (`reveal`,
+`timeout_claim`, `timeout_dispute`) first, the roster commitment
+(`availability`) second, everything else third. Inside a rank, fees and the
+height-rotated turn still decide, and a sender's nonces are still taken in order,
+so a reveal cannot precede the availability it depends on. The rank is a pure
+function of the transaction type, so two nodes with the same pool and height
+still build the same body.
+
+The regression is the epoch itself:
+`tests/unit/test_chain_mempool.py::test_an_epoch_of_heartbeats_still_completes_a_matchable_pair`
+runs a six-seat testnet pool through a five-block proofless epoch with the drip
+transfer pending and asserts two seats end up holding both halves of the pair;
+under the old order it finishes none of them. `selection_rank`'s own mapping is
+pinned per type, and `tests/architecture/test_size_budgets.py` is unmoved: this
+is node policy, not consensus -- `rules_hash` does not change and no genesis
+document is regenerated.
+
+### Fixed
+
+- **A proofless epoch could starve the roster, and with it every game
+  (`chain/mempool.py`).** Selection sorted by `(-fee, height-rotated sender)`, so
+  a single transaction paying above `min_fee` -- the node's own traffic drip is
+  exactly that -- took the one slot a proofless block has, every block, for as
+  long as it stayed pending. Nothing about the pool was invalid; the ordering
+  simply spent the epoch's five slots on the first of every seat's two
+  transactions, which completes no seat and matches no game. Ordering by type
+  before fee fixes the starvation for all three classes at once: an availability
+  now always precedes a transfer, and a reveal always precedes anything that can
+  wait for a later epoch. A sender that submits both halves of its pair keeps
+  them adjacent in the queue, so consecutive blocks finish one seat rather than
+  splitting five slots across five seats.
+
 ## [0.76.0] - 2026-12-09
 
 The documentation batch for the 2026-12-08 goal audit, two of the small
