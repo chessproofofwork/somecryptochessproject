@@ -5,7 +5,7 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
-## [Unreleased]
+## [0.77.0] - 2026-12-10
 
 A testnet that could not open a game. The mempool ordered a block body by fee
 alone, and a proofless heartbeat block carries exactly one transaction
