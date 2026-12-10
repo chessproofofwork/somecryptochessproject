@@ -49,6 +49,20 @@ document is regenerated.
   them adjacent in the queue, so consecutive blocks finish one seat rather than
   splitting five slots across five seats.
 
+- **The `docker smoke` job could not pass (`tests/e2e/test_container_smoke.py`).**
+  Both failures were fixture facts that went stale while the job was the only
+  thing exercising them, not shipped behaviour. The node fixture binds
+  `--host 0.0.0.0`, which `node run` now refuses in plaintext unless a proxy is
+  declared -- docker-compose.yml's node passes `--i-terminate-tls-elsewhere` for
+  its nginx front end, the fixture did not -- so the container exited 2 before it
+  served and the status route was `ECONNREFUSED` for the whole boot window; it
+  passes the same flag now. The DEX case asserted the creator's LP shares equal
+  `total_shares`, which was only true before audit H-01 stopped crediting the
+  pool's locked floor to its creator (`NetworkParams.minimum_liquidity` since
+  0.76.0): `total_shares` still counts the floor, so the case now asserts
+  `dex.initial_shares` for the total and the total less
+  `DEVNET.minimum_liquidity` for the creator.
+
 ## [0.76.0] - 2026-12-09
 
 The documentation batch for the 2026-12-08 goal audit, two of the small

@@ -270,6 +270,14 @@ def node(node_image: str, private_network: str) -> Iterator[str]:
         "0.0.0.0",
         "--port",
         str(NODE_CONTAINER_PORT),
+        # The API is published on a loopback port and every client in this
+        # module is either the test process or a container on the run's private
+        # bridge network, so no TLS terminates in front of it. `node run`
+        # refuses a plaintext bind on a non-loopback interface without this
+        # flag, and it refuses it before it serves anything: the container
+        # exits 2 and every request here is refused. docker-compose.yml's node
+        # service passes the same flag for its nginx front end.
+        "--i-terminate-tls-elsewhere",
         "--mine",
         "--miner-address",
         MINER_ADDRESS,
@@ -1094,8 +1102,14 @@ def test_image_exercises_dex(
     assert created["asset_a"] is None
     assert created["asset_b"] == CHESS960_ASSET_ID
     assert created["reserve_a"] == created["reserve_b"] == coins_to_units(DEX_CREATE_COINS)
-    assert created["total_shares"] > 0
-    assert created["shares"][creator.address] == created["total_shares"]
+    assert created["total_shares"] == dex.initial_shares(created["reserve_a"], created["reserve_b"])
+    # The locked floor (audit H-01; ``NetworkParams.minimum_liquidity`` since
+    # 0.76.0) counts in ``total_shares`` -- every later deposit prices against
+    # it -- but it sits in nobody's ledger, so the creator is credited the mint
+    # less the floor rather than all of it.
+    assert created["shares"][creator.address] == (
+        created["total_shares"] - DEVNET.minimum_liquidity
+    )
     assert created["fee_bps"] == DEVNET.dex_fee_bps
 
     swap = result["swap"]
