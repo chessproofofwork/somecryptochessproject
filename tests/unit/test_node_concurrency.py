@@ -150,37 +150,72 @@ def test_a_burst_of_finality_reads_walks_the_boundaries_once(
         service.close()
 
 
-def test_the_miner_declines_to_wait_for_a_cold_walk(
+def test_a_read_answers_from_the_cache_while_a_walk_is_in_flight(
     devnet_chain: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """A request's cold walk must not hold the next block.
+    """The request path must not wait for a walk, and a second read must not start one.
 
-    The walk is serialised, so a request that arrives during a cold one waits for
-    it -- and a cold walk is minutes, because settling a boundary replays every
-    block since the snapshot. A miner poll that waits that long produces no
-    block, which is how a node that answers its health check still stops moving
-    the chain: the frozen height on 2026-12-11 was the miner thread inside
-    ``latest``, not a failure anywhere else.
+    A walk below the resident state window replays from genesis -- a drand pairing
+    per epoch boundary and a PGN replay per proof -- so on the 2026-12-11 testnet
+    it outlived the client's timeout while the node answered ``/v1/status``. The
+    miner poll was inside the same walk, which is why the chain stopped producing
+    blocks at height 928: nothing was broken, everything was queued.
     """
     service = _service(devnet_chain)
+    walks: list[str] = []
     walking = threading.Event()
     release = threading.Event()
 
     def slow_walk(self: Any) -> Any:
+        walks.append("walk")
         walking.set()
         release.wait(5)
         return None
 
     monkeypatch.setattr(type(service.checkpoints), "_walk", slow_walk)
-    walker = threading.Thread(target=service.latest_finality_checkpoint)
-    walker.start()
     try:
-        assert walking.wait(2), "the request thread never started its walk"
-        assert service.latest_finality_checkpoint(wait=False) is None
-        assert walker.is_alive(), "the poll waited for the request's walk"
+        # The first read starts a walk and is answered from the (empty) cache.
+        assert service.checkpoints.answer() is None
+        assert walking.wait(2), "the background walk never started"
+        assert walks == ["walk"]
+
+        # Reads that arrive during it answer immediately and start nothing: the
+        # view and the miner's poll both go through this path.
+        assert service.checkpoints.answer() is None
+        service.finality_view()
+        assert service.finality_set_for_next_block(devnet_chain.height + 1) is None
+        assert walks == ["walk"], "a read walked, or started a second walk"
     finally:
         release.set()
-        walker.join(timeout=5)
+        service.close()
+
+
+def test_the_read_path_serves_the_answer_the_last_walk_produced(
+    devnet_chain: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stale answer is served, not held back: the walk that replaces it is running.
+
+    The checkpoint served here is the one the previous walk produced. It is a real
+    boundary of this branch, so the attestations collected for it still apply; the
+    cost of serving it is finality latency, and the cost of not serving it was a
+    timed-out request per poll.
+    """
+    service = _service(devnet_chain)
+    walker = service.checkpoints
+
+    def never_walks(self: Any) -> Any:
+        raise AssertionError("the read path walked")
+
+    monkeypatch.setattr(type(walker), "_walk", never_walks)
+    try:
+        walker._cached_tip = (
+            devnet_chain.tip_hash,
+            devnet_chain.state.finalized_height,
+        )
+        walker._cached = None
+        assert service.checkpoints.answer() is None
+        assert walker.refresh() is False, "a fresh answer was walked for anyway"
+    finally:
         service.close()
 
 
@@ -196,11 +231,7 @@ def test_the_status_route_answers_off_the_worker_pool(devnet_chain: Any) -> None
     service = _service(devnet_chain)
     try:
         app = create_app(service)
-        route = next(
-            route
-            for route in app.routes
-            if getattr(route, "path", None) == "/v1/status"
-        )
+        route = next(route for route in app.routes if getattr(route, "path", None) == "/v1/status")
         assert inspect.iscoroutinefunction(route.endpoint), (
             "a sync status route waits for a worker, so a burst of finality reads "
             "reports a busy node as a wedged one and autoheal restarts it"

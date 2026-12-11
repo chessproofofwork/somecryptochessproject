@@ -48,6 +48,22 @@ backstop, because a cold boot really does replay `chain.sqlite` -- connecting a
 block verifies its drand pairing and replays its PGNs -- and the old budget
 interrupted that replay rather than surviving it.
 
+Then the walk itself turned out to be the deeper problem. `Chain.state_of` keeps
+four states (`DEFAULT_STATE_WINDOW`), so a boundary more than four blocks behind
+the tip has no state to read and is rebuilt by replaying from genesis --
+re-verifying a drand BLS pairing at every epoch boundary and replaying the PGN of
+every proof those blocks settled. On the testnet, at height 928 with the finalised
+height at 919, `GET /v1/finality` was still unanswered after 90 seconds while
+`/v1/status` answered in 8-40ms. Serialising the walk bounded the CPU but left
+every caller holding a connection for a replay, and the miner thread was holding
+one of them, which is why the chain sat at 928 producing nothing.
+
+So the node no longer walks on a caller's thread. `CheckpointWalker.current()`
+returns the checkpoint the last walk produced and `refresh()` starts the next walk
+on a background thread, single-flight; the route and the miner poll both read the
+cache and are answered in milliseconds. What that trades is up to a block of
+finality latency in a read endpoint that already reports its own lag.
+
 No consensus change: `rules_hash` is unmoved and no genesis document is
 regenerated. This is the node's read path and its supervisor.
 
@@ -60,15 +76,22 @@ regenerated. This is the node's read path and its supervisor.
   for. The regression is
   `tests/unit/test_node_concurrency.py::test_a_burst_of_finality_reads_walks_the_boundaries_once`:
   eight threads behind a barrier, and the count of walks must be one.
-- **The miner waited for someone else's walk (`node/service.py`,
-  `node/finality.py`).** Serialising the walk is what makes one request pay for
-  the whole burst, but a miner poll that queues behind a cold one -- minutes on a
-  chain at height 928 -- is a miner that produces no block, which is how the
-  chain froze while the node answered on `/v1/status`. `finality_set_for_next_block`
-  now asks with `wait=False` and gets the last checkpoint of the branch, or
-  `None`, rather than blocking; the builder re-verifies whatever set it is handed,
-  so a skipped poll is a poll and never a wrong block. Pinned by
-  `tests/unit/test_node_concurrency.py::test_the_miner_declines_to_wait_for_a_cold_walk`.
+- **The walk ran on the caller's thread, and on a chain this size it cannot
+  finish there (`node/finality.py`, `node/service.py`).** Serialising the walk
+  stops a burst from paying for itself forty times over, but it does not make one
+  walk cheap: `Chain.state_of` keeps four states (`DEFAULT_STATE_WINDOW`), so a
+  boundary a hundred blocks back replays from genesis, and a replay re-verifies a
+  drand pairing at every epoch boundary and replays every PGN the blocks settled.
+  Measured on the testnet: `GET /v1/finality` unanswered after 90s, while
+  `/v1/status` answered in 8-40ms — the node was healthy and its finality route
+  was not. `CheckpointWalker` now splits the answer from the walk:
+  `current()` returns what the last walk produced and `refresh()` starts one on a
+  background thread, single-flight, so the route and the miner poll are answered
+  from the cache and a cold walk costs a stale checkpoint instead of a timed-out
+  request. The served checkpoint is still a real boundary of this branch, so the
+  attestations collected for it still apply. Pinned by
+  `tests/unit/test_node_concurrency.py::test_a_read_answers_from_the_cache_while_a_walk_is_in_flight`
+  and `test_the_read_path_serves_the_answer_the_last_walk_produced`.
 - **The node's health check shared a thread pool with the node's most expensive
   read (`node/api/node.py`).** `GET /v1/status` is `async def`, so it answers from
   the event loop while every worker is inside a finality walk. Pinned by

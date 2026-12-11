@@ -1793,7 +1793,10 @@ unbonding, de-registers at the current epoch and bans the account until
 `height + unbond_delay`. There is no bond to burn (docs/design/NO_BOND.md §5).
 
 **Node routes.** `GET /v1/finality` reports the finalised height, the lag and the
-newest checkpoint still collecting signatures plus its weight.
+newest checkpoint still collecting signatures plus its weight. The checkpoint is
+the last one the node's background walk settled on, so the route answers without
+replaying anything: it can be a block or two behind the tip, which the lag in the
+same response reports, and it is absent until the first walk finishes.
 `POST /v1/finality/attestations` verifies and collects one signature; a duplicate
 is idempotent and a conflicting signature from the same seat is refused. The
 engine miner walks this route, signs a new checkpoint once, and submits it; the

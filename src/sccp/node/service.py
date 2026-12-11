@@ -532,12 +532,9 @@ class NodeService:
 
         It must be on the adopted branch, be newer than the state's finalised
         height, and have an eligible finality roster. Finding it means replaying
-        boundaries, so the walk and the caches that keep its answer -- see
-        :class:`sccp.node.finality.CheckpointWalker` -- are kept out of this class.
-
-        ``wait=False`` asks for the answer only if no other caller is already
-        walking; the miner passes it so a request's cold walk cannot hold the
-        next block.
+        boundaries, so the walk and its caches live in
+        :class:`sccp.node.finality.CheckpointWalker`. ``wait=False`` asks only if
+        nobody is walking; the read paths use its ``answer``, which never walks.
         """
         return self.checkpoints.latest(wait=wait)
 
@@ -568,9 +565,13 @@ class NodeService:
         )
 
     def finality_view(self) -> FinalityView:
-        """The finalised height and the pending checkpoint with its weight."""
+        """The finalised height and the newest checkpoint the node has walked.
+
+        ``checkpoint`` is the last one the background walk settled: it can trail the
+        tip by a block or two (``finality_lag``), and is ``null`` until a walk ends.
+        """
         state = self.chain.state
-        checkpoint = self.latest_finality_checkpoint()
+        checkpoint = self.checkpoints.answer()
         view = FinalityView(
             network=self.params.network_id,
             finalized_height=state.finalized_height,
@@ -696,9 +697,11 @@ class NodeService:
 
         Nothing is returned for a checkpoint at or above the block being built;
         a header cannot carry signatures over itself. The builder re-verifies the
-        set against this chain and computes the resulting state root.
+        set against this chain and computes the resulting state root. The
+        checkpoint comes from the walker's ``answer``, so this never waits for a
+        walk: a poll that waits is a block nobody produces.
         """
-        checkpoint = self.latest_finality_checkpoint(wait=False)
+        checkpoint = self.checkpoints.answer()
         if checkpoint is None or checkpoint.height >= height:
             return None
         return self._finality_set(checkpoint)

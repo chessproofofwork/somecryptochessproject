@@ -75,6 +75,18 @@ class CheckpointWalker:
     before it, so callers that arrive together all miss and all walk. That is
     what :attr:`_lock` is for -- not the correctness of the answer, which is a
     function of the branch, but the cost of it arriving at forty threads at once.
+
+    The lock bounds the burst but does not shorten the walk, and the walk got
+    longer than the traffic can afford: on the 2026-12-11 testnet a boundary
+    below the resident window replayed from genesis, because
+    ``DEFAULT_STATE_WINDOW`` keeps four states and the boundary was a hundred
+    blocks back. A walk is therefore a *read of the last answer* plus a
+    background walk -- :meth:`current` and :meth:`refresh` -- and never a walk on
+    a caller's thread. A request that arrives with the caches cold is answered
+    with what the last walk produced (possibly a block or two behind, which
+    ``finality_lag`` in the same view reports) instead of holding the connection
+    until a replay finishes, and the miner's poll is answered the same way so a
+    cold walk cannot stop block production either.
     """
 
     chain: Chain
@@ -98,6 +110,65 @@ class CheckpointWalker:
     # drand pairings and replaying PGNs, which saturates the host and starves the
     # health check that shares the pool.
     _lock: threading.RLock = field(default_factory=threading.RLock, repr=False, compare=False)
+    # One background walk at a time, and the mutex that guards the flag. A read
+    # that finds the cache stale does not walk: it asks, and asks again next time
+    # if this one is still going.
+    _refreshing: bool = field(default=False, repr=False, compare=False)
+    _refresh_guard: threading.Lock = field(
+        default_factory=threading.Lock, repr=False, compare=False
+    )
+
+    def current(self) -> FinalityCheckpoint | None:
+        """The last checkpoint a walk produced, without walking.
+
+        ``None`` before the first walk finishes, and otherwise the answer to the
+        tip that walk saw -- which can be a block or two behind the tip now. The
+        view reports the distance as ``finality_lag``, and the checkpoint itself
+        is still a real boundary of this branch, so the attestations collected
+        for it stay valid: what a slightly old answer costs is a block of
+        finality latency, and what walking for a newer one costs is the
+        connection that asked for it.
+        """
+        return self._cached
+
+    def answer(self) -> FinalityCheckpoint | None:
+        """The last checkpoint computed, with a walk started in the background if stale.
+
+        The read path and the miner poll both use this, and neither walks: the
+        answer is whatever the last complete walk produced, and a stale answer is
+        what starts the walk that replaces it. A walk below the resident boundary
+        set replays the branch, so waiting for one is a connection the client
+        abandons -- and, in the miner, a block nobody produces. The answer may be
+        a block or two behind the tip; ``finality_lag`` in the same view says so.
+        """
+        self.refresh()
+        return self.current()
+
+    def refresh(self) -> bool:
+        """Start a background walk if the cached answer is behind the tip.
+
+        Returns whether this call started one. Single-flight: a burst of
+        requests that all find the cache stale starts one walk between them, and
+        the walkers are serialised on :attr:`_lock` besides, so the second
+        caller of this method is never a second replay.
+        """
+        key = (self.chain.tip_hash, self.chain.state.finalized_height)
+        if self._cached_tip == key:
+            return False
+        with self._refresh_guard:
+            if self._refreshing:
+                return False
+            self._refreshing = True
+        threading.Thread(target=self._refresh, name="sccp-finality-walk", daemon=True).start()
+        return True
+
+    def _refresh(self) -> None:
+        """Walk once, for the callers that asked and did not wait."""
+        try:
+            self.latest()
+        finally:
+            with self._refresh_guard:
+                self._refreshing = False
 
     def latest(self, *, wait: bool = True) -> FinalityCheckpoint | None:
         """The newest checkpoint this node still needs attestations for.
