@@ -41,16 +41,35 @@ client is likely to page through. Anything older is rebuilt from the nearest
 retained ancestor.
 """
 
+DEFAULT_BOUNDARY_STATES = 16
+"""How many epoch-boundary states stay resident on top of the tip window.
+
+The one read that reaches below :data:`DEFAULT_STATE_WINDOW` is the finality
+walk: it asks for the state at an epoch boundary, which is usually older than
+four blocks, and rebuilding it means replaying from genesis. A replay is not
+cheap -- it re-verifies a drand pairing at every epoch boundary (35ms each) and
+replays the PGN of every proof the blocks settled -- and on the 2026-12-11
+testnet it was still running after 90 seconds while the node answered
+``/v1/status`` in milliseconds.
+
+Every node has already computed those boundary states once, when it connected
+the blocks, and discarded them. Keeping the last sixteen turns the walk's replay
+into a dict lookup; at a five-block epoch that is eighty blocks of coverage,
+which is more than the lag a healthy chain sees and enough that a restart's
+bootstrap walk finds its boundary resident too.
+"""
+
 
 @dataclass(slots=True)
 class StoredBlock:
     """A validated block plus the state it produces and its cumulative work.
 
-    ``state`` is set only while the chain retains it: the tip and the last
-    :attr:`Chain.state_window` adopted blocks keep one, everything older is
-    reconnected on demand by :meth:`Chain.state_of` (audit D-01). A stored
-    block with ``state is None`` is still a complete block -- its header and
-    body are untouched -- so it can be served, indexed and replayed.
+    ``state`` is set only while the chain retains it: the tip, the last
+    :attr:`Chain.state_window` adopted blocks and the last
+    :attr:`Chain.boundary_states` epoch boundaries keep one, everything older is
+    reconnected on demand by :meth:`Chain.state_of` (audit D-01). A stored block
+    with ``state is None`` is still a complete block -- its header and body are
+    untouched -- so it can be served, indexed and replayed.
     """
 
     block: Block
@@ -114,6 +133,14 @@ class Chain:
     At least one: the tip's state is what the mempool, ``/v1/status`` and the
     next block are all written against. Raising it trades memory for avoiding a
     reconnection on a reorg deeper than the window.
+    """
+    boundary_states: int = DEFAULT_BOUNDARY_STATES
+    """How many epoch-boundary states stay resident on top of the tip window.
+
+    The finality walk reads the state at a boundary, which the tip window does not
+    hold; :data:`DEFAULT_BOUNDARY_STATES` says why that is worth sixteen states.
+    Zero restores the old behaviour (every boundary read replays), which is what
+    the tests that count replays use.
     """
     _retained: set[str] = field(default_factory=set)
     """Hashes whose :attr:`StoredBlock.state` is currently populated.
@@ -279,20 +306,42 @@ class Chain:
         return len(self._retained | set(self._pinned))
 
     def _prune_states(self) -> None:
-        """Drop every state outside the tip window and the pinned set (D-01).
+        """Drop every state outside the tip window, the boundary set and the pins (D-01).
 
         Called after each connection. The window is read from the height index,
-        which :meth:`_adopt` has already brought up to date, so this is O(window)
-        and not a scan of the block tree.
+        which :meth:`_adopt` has already brought up to date, so this is
+        O(window) and not a scan of the block tree.
         """
         keep = {self.genesis_hash}
         keep.update(self._main[-self.state_window :])
+        keep.update(self._boundary_hashes())
         keep.update(self._pinned)
         for block_hash_hex in list(self._retained - keep):
             stored = self.blocks.get(block_hash_hex)
             if stored is not None:
                 self.blocks[block_hash_hex] = replace(stored, state=None)
             self._retained.discard(block_hash_hex)
+
+    def _boundary_hashes(self) -> set[str]:
+        """The most recent epoch-boundary hashes on the adopted branch.
+
+        These are the states :meth:`state_of` is asked for when finality settles a
+        checkpoint, and every one of them was computed when its block connected.
+        Keeping the last :attr:`boundary_states` is what stops that read from
+        replaying the branch from genesis -- see :data:`DEFAULT_BOUNDARY_STATES`.
+        """
+        if self.boundary_states <= 0:
+            return set()
+        epoch = self.params.epoch_length
+        height = self.height - self.height % epoch
+        hashes: set[str] = set()
+        for _ in range(self.boundary_states):
+            if height < 0:
+                break
+            if height < len(self._main):
+                hashes.add(self._main[height])
+            height -= epoch
+        return hashes
 
     def get(self, block_hash_hex: str) -> StoredBlock | None:
         """The stored block with this hash, if any."""
@@ -579,6 +628,7 @@ def new_chain_from_document(
 
 
 __all__ = [
+    "DEFAULT_BOUNDARY_STATES",
     "DEFAULT_STATE_WINDOW",
     "Chain",
     "Reorg",

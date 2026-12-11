@@ -92,6 +92,21 @@ regenerated. This is the node's read path and its supervisor.
   attestations collected for it still apply. Pinned by
   `tests/unit/test_node_concurrency.py::test_a_read_answers_from_the_cache_while_a_walk_is_in_flight`
   and `test_the_read_path_serves_the_answer_the_last_walk_produced`.
+- **A boundary read replayed the branch from genesis (`chain/chain.py`).**
+  `Chain` retained four states (`DEFAULT_STATE_WINDOW`), and the finality walk
+  wants the state at an epoch boundary, which is older than that on any chain with
+  a real epoch — so `state_of` rebuilt it by reconnecting every block from
+  genesis, re-verifying a drand pairing at each epoch (35ms a pairing, measured)
+  and replaying every proof's PGN. That is the work the 90-second `/v1/finality`
+  was doing. The last `DEFAULT_BOUNDARY_STATES` (16) epoch boundaries now stay
+  resident alongside the tip window: the node computed those states when it
+  connected the blocks, so keeping them turns the walk's replay into a dict
+  lookup, and at a five-block epoch it covers eighty blocks — more than the lag a
+  healthy chain sees. Memory cost is sixteen states, which is single-digit MB
+  against a node that sits at 304MB. Pinned by
+  `tests/unit/test_chain_chain.py::test_an_epoch_boundary_state_stays_resident_for_the_finality_walk`,
+  which counts `connect_block` calls during the read and asserts there are none —
+  and that turning the set off brings the replay back.
 - **The node's health check shared a thread pool with the node's most expensive
   read (`node/api/node.py`).** `GET /v1/status` is `async def`, so it answers from
   the event loop while every worker is inside a finality walk. Pinned by

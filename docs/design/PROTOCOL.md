@@ -1689,6 +1689,14 @@ anything older by replaying from the nearest retained ancestor. A replay is the
 same `connect_block` validation that admitted the block, so a reconnected state
 that disagrees with the header that commits it fails rather than being served.
 
+The one read that reaches below that window on a healthy node is the finality
+walk, which wants the state at an epoch boundary in order to weigh the boundary's
+roster. Replaying to reach it re-verifies a drand pairing at every epoch and
+replays every proof's PGN, so `Chain` also keeps the last `boundary_states` epoch
+boundaries (sixteen by default) resident: those states were computed when the
+blocks connected, and keeping them is the difference between a dict lookup and a
+replay of the whole branch.
+
 ### 12.5 Size budgets
 
 Every cap is a consensus constant in `NetworkParams`, chosen so the largest legal

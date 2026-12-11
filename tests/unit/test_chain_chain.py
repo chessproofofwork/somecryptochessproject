@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from sccp.chain.block import block_hash
+from sccp.chain.block import block_hash, connect_block
 from sccp.chain.chain import Chain, Reorg, new_chain_from_document
 from sccp.chain.genesis import genesis_document
 from sccp.chain.mempool import Mempool
@@ -255,10 +255,13 @@ def test_only_the_state_window_and_genesis_keep_a_state(
 
     The genesis state is the base every reconnection replays from, and the tip
     is what the mempool and the next block are written against; everything
-    between them is dropped at the next adoption.
+    between them is dropped at the next adoption. ``boundary_states`` is off here
+    so the window is the only thing retaining anything -- on devnet every block is
+    the start of an epoch, so the boundary set would keep all of them.
     """
     chain = devnet_chain
     chain.state_window = 1
+    chain.boundary_states = 0
     miner = protocol_accounts["carol"].keypair
     first = _mine(chain, miner, offset=0)
     chain.add_block(first)
@@ -285,6 +288,7 @@ def test_a_pruned_state_is_reconnected_from_its_nearest_ancestor(
     """
     chain = devnet_chain
     chain.state_window = 1
+    chain.boundary_states = 0
     miner = protocol_accounts["carol"].keypair
     first = _mine(chain, miner, offset=0)
     chain.add_block(first)
@@ -312,6 +316,7 @@ def test_a_side_branch_is_reconnected_when_its_parent_state_was_evicted(
     """
     chain = devnet_chain
     chain.state_window = 1
+    chain.boundary_states = 0
     miner = protocol_accounts["carol"].keypair
     for offset in range(3):
         chain.add_block(_mine(chain, miner, offset=offset))
@@ -342,9 +347,54 @@ def test_a_side_branch_is_reconnected_when_its_parent_state_was_evicted(
         assert chain.state_of(stored).state_root() == side.state_of(side_stored).state_root()
     retained = {digest for digest, stored in chain.blocks.items() if stored.state is not None}
     # Bounded by the window, its genesis base and the pinned read cache -- not by
-    # how many blocks the chain holds (nine here).
+    # how many blocks the chain holds (nine here). The boundary set is off, so the
+    # nine devnet blocks -- every one of them a boundary -- do not count.
     assert len(retained) <= 2 * chain.state_window + 1
     assert chain.retained_states() <= 2 * chain.state_window + 1
+
+
+def test_an_epoch_boundary_state_stays_resident_for_the_finality_walk(
+    devnet_chain: Chain, protocol_accounts: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The finality walk reads a boundary below the tip window, so keep the boundary.
+
+    ``state_of`` keeps four states and the walk asks for the state at an epoch
+    boundary -- older than four blocks on any chain with a real epoch, which is
+    the read that replayed from genesis and held the testnet's ``/v1/finality``
+    past 90 seconds. A boundary state is one the node already computed when it
+    connected the block, so keeping it turns that replay into a dict lookup.
+    """
+    chain = devnet_chain
+    chain.state_window = 1
+    chain.boundary_states = 3
+    miner = protocol_accounts["carol"].keypair
+    for offset in range(3):
+        chain.add_block(_mine(chain, miner, offset=offset))
+
+    boundary = chain.block_at_height(1)
+    assert boundary is not None and boundary.state is not None
+    assert chain.state_window == 1, "the boundary is never inside the tip window"
+
+    replayed: list[int] = []
+    original = connect_block
+
+    def counting(block: Any, **kwargs: Any) -> Any:
+        replayed.append(block.header.height)
+        return original(block, **kwargs)
+
+    monkeypatch.setattr("sccp.chain.chain.connect_block", counting)
+    digest = boundary.block_hash
+    assert chain.state_of(digest).state_root() == boundary.block.header.state_root
+    assert replayed == [], "the boundary was replayed instead of retained"
+
+    # The old behaviour is still reachable, which is what makes this a fix and not
+    # a restatement of the tip window: with the boundary set off, the same read
+    # has to reconnect the block.
+    chain.boundary_states = 0
+    chain._prune_states()
+    chain._pinned.clear()
+    assert chain.state_of(digest).state_root() == boundary.block.header.state_root
+    assert replayed == [1], "the boundary was not replayed once the set was off"
 
 
 def test_add_blocks_reports_every_reorg(devnet_chain: Chain, protocol_accounts: Any) -> None:
