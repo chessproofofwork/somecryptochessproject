@@ -527,15 +527,19 @@ class NodeService:
             rules_hash=self.params.rules_hash,
         )
 
-    def latest_finality_checkpoint(self) -> FinalityCheckpoint | None:
+    def latest_finality_checkpoint(self, *, wait: bool = True) -> FinalityCheckpoint | None:
         """The newest epoch-boundary checkpoint this node still needs attestations for.
 
         It must be on the adopted branch, be newer than the state's finalised
         height, and have an eligible finality roster. Finding it means replaying
         boundaries, so the walk and the caches that keep its answer -- see
         :class:`sccp.node.finality.CheckpointWalker` -- are kept out of this class.
+
+        ``wait=False`` asks for the answer only if no other caller is already
+        walking; the miner passes it so a request's cold walk cannot hold the
+        next block.
         """
-        return self.checkpoints.latest()
+        return self.checkpoints.latest(wait=wait)
 
     def _finality_attestations_for(
         self, checkpoint: FinalityCheckpoint
@@ -694,7 +698,7 @@ class NodeService:
         a header cannot carry signatures over itself. The builder re-verifies the
         set against this chain and computes the resulting state root.
         """
-        checkpoint = self.latest_finality_checkpoint()
+        checkpoint = self.latest_finality_checkpoint(wait=False)
         if checkpoint is None or checkpoint.height >= height:
             return None
         return self._finality_set(checkpoint)

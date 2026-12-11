@@ -60,6 +60,15 @@ regenerated. This is the node's read path and its supervisor.
   for. The regression is
   `tests/unit/test_node_concurrency.py::test_a_burst_of_finality_reads_walks_the_boundaries_once`:
   eight threads behind a barrier, and the count of walks must be one.
+- **The miner waited for someone else's walk (`node/service.py`,
+  `node/finality.py`).** Serialising the walk is what makes one request pay for
+  the whole burst, but a miner poll that queues behind a cold one -- minutes on a
+  chain at height 928 -- is a miner that produces no block, which is how the
+  chain froze while the node answered on `/v1/status`. `finality_set_for_next_block`
+  now asks with `wait=False` and gets the last checkpoint of the branch, or
+  `None`, rather than blocking; the builder re-verifies whatever set it is handed,
+  so a skipped poll is a poll and never a wrong block. Pinned by
+  `tests/unit/test_node_concurrency.py::test_the_miner_declines_to_wait_for_a_cold_walk`.
 - **The node's health check shared a thread pool with the node's most expensive
   read (`node/api/node.py`).** `GET /v1/status` is `async def`, so it answers from
   the event loop while every worker is inside a finality walk. Pinned by

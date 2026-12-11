@@ -150,6 +150,40 @@ def test_a_burst_of_finality_reads_walks_the_boundaries_once(
         service.close()
 
 
+def test_the_miner_declines_to_wait_for_a_cold_walk(
+    devnet_chain: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A request's cold walk must not hold the next block.
+
+    The walk is serialised, so a request that arrives during a cold one waits for
+    it -- and a cold walk is minutes, because settling a boundary replays every
+    block since the snapshot. A miner poll that waits that long produces no
+    block, which is how a node that answers its health check still stops moving
+    the chain: the frozen height on 2026-12-11 was the miner thread inside
+    ``latest``, not a failure anywhere else.
+    """
+    service = _service(devnet_chain)
+    walking = threading.Event()
+    release = threading.Event()
+
+    def slow_walk(self: Any) -> Any:
+        walking.set()
+        release.wait(5)
+        return None
+
+    monkeypatch.setattr(type(service.checkpoints), "_walk", slow_walk)
+    walker = threading.Thread(target=service.latest_finality_checkpoint)
+    walker.start()
+    try:
+        assert walking.wait(2), "the request thread never started its walk"
+        assert service.latest_finality_checkpoint(wait=False) is None
+        assert walker.is_alive(), "the poll waited for the request's walk"
+    finally:
+        release.set()
+        walker.join(timeout=5)
+        service.close()
+
+
 def test_the_status_route_answers_off_the_worker_pool(devnet_chain: Any) -> None:
     """The health check must not queue behind the pool's expensive reads.
 

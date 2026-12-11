@@ -99,24 +99,36 @@ class CheckpointWalker:
     # health check that shares the pool.
     _lock: threading.RLock = field(default_factory=threading.RLock, repr=False, compare=False)
 
-    def latest(self) -> FinalityCheckpoint | None:
+    def latest(self, *, wait: bool = True) -> FinalityCheckpoint | None:
         """The newest checkpoint this node still needs attestations for.
 
         Serialised, and the key is read on both sides of the lock: a caller that
         waited on another's walk returns that walk's answer instead of making a
         second one. The answer itself is unchanged -- the walk is a pure function
         of the branch, and every waiter is asking about the same branch.
+
+        ``wait=False`` is for the miner, which can decline to wait: a cold walk
+        is minutes on a chain this size, and a miner poll that blocks behind
+        one stops producing blocks for that long, which is how the chain stalls
+        while the node looks healthy. It gets the checkpoint of the branch it
+        already walked, or ``None`` before the first walk finishes; either is a
+        real boundary of this branch, and the builder re-verifies the attestation
+        set it is given, so a poll that skips is a poll, not a wrong block.
         """
         key = (self.chain.tip_hash, self.chain.state.finalized_height)
         if self._cached_tip == key:
             return self._cached
-        with self._lock:
+        if not self._lock.acquire(blocking=wait):
+            return self._cached
+        try:
             if self._cached_tip == key:
                 return self._cached
             checkpoint = self._walk()
             self._cached_tip = key
             self._cached = checkpoint
             return checkpoint
+        finally:
+            self._lock.release()
 
     def _walk(self) -> FinalityCheckpoint | None:
         """One walk back over the boundaries this node has not judged yet."""
