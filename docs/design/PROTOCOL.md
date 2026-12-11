@@ -1689,6 +1689,14 @@ anything older by replaying from the nearest retained ancestor. A replay is the
 same `connect_block` validation that admitted the block, so a reconnected state
 that disagrees with the header that commits it fails rather than being served.
 
+The one read that reaches below that window on a healthy node is the finality
+walk, which wants the state at an epoch boundary in order to weigh the boundary's
+roster. Replaying to reach it re-verifies a drand pairing at every epoch and
+replays every proof's PGN, so `Chain` also keeps the last `boundary_states` epoch
+boundaries (sixteen by default) resident: those states were computed when the
+blocks connected, and keeping them is the difference between a dict lookup and a
+replay of the whole branch.
+
 ### 12.5 Size budgets
 
 Every cap is a consensus constant in `NetworkParams`, chosen so the largest legal
@@ -1793,7 +1801,10 @@ unbonding, de-registers at the current epoch and bans the account until
 `height + unbond_delay`. There is no bond to burn (docs/design/NO_BOND.md §5).
 
 **Node routes.** `GET /v1/finality` reports the finalised height, the lag and the
-newest checkpoint still collecting signatures plus its weight.
+newest checkpoint still collecting signatures plus its weight. The checkpoint is
+the last one the node's background walk settled on, so the route answers without
+replaying anything: it can be a block or two behind the tip, which the lag in the
+same response reports, and it is absent until the first walk finishes.
 `POST /v1/finality/attestations` verifies and collects one signature; a duplicate
 is idempotent and a conflicting signature from the same seat is refused. The
 engine miner walks this route, signs a new checkpoint once, and submits it; the

@@ -126,7 +126,10 @@ def register(app: FastAPI, service: NodeService) -> None:
         ``finalized_height`` is advanced only by a block whose header carries
         2/3 of the eligible finality weight. ``checkpoint`` is the newest boundary
         still short of that quorum; its ``attestations`` are signatures this node
-        has verified and will put in the next block it builds.
+        has verified and will put in the next block it builds. It is the last
+        boundary the node's background walk settled on, so answering does not
+        replay the chain -- it can be a block behind the tip, which the lag in
+        this same view reports, and it is absent until that walk finishes.
         """
         return service.finality_view()
 

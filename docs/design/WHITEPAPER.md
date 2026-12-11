@@ -2,7 +2,7 @@
 
 ## Chess as proof of work
 
-**Whitepaper for protocol v1 · reference implementation 0.77.0 · December 2026**
+**Whitepaper for protocol v1 · reference implementation 0.78.0 · December 2026**
 
 > **Scope.** This document explains how the current reference implementation
 > works end to end: identity, chess proofs, matchmaking, the ledger, consensus,
@@ -1975,6 +1975,14 @@ reconnects the branch by replaying from the nearest retained ancestor — the sa
 validation that admitted the block — so retention is a memory policy rather than
 a property of the chain, and a year of blocks no longer costs a full ledger copy
 per block.
+
+That window is sized for the request paths, and the finality walk is not one of
+them: it reads the state at an epoch boundary, which is older than four blocks,
+and every node already computed that state once when it connected the block. So
+the last `boundary_states` boundaries (sixteen by default) stay resident too.
+Without them the walk rebuilt its boundary by replaying the branch from genesis —
+a drand pairing per epoch and a PGN replay per settled proof — which on the
+2026-12-11 testnet was still running when the relay's request timed out.
 
 The snapshot interval comes from the network's `snapshot_interval`: 100 blocks by
 default, 200 on testnet, because halving the block time doubled every

@@ -2,7 +2,9 @@
 
 ``NodeService`` is the process's concurrency boundary: every sync route is a
 plain ``def``, so FastAPI runs it on the anyio worker pool and two request
-threads really are inside the object at once. The ledger underneath is safe for
+threads really are inside the object at once (``GET /v1/status`` is the one
+exception -- it answers off the event loop, so a pool full of expensive reads
+cannot fail a health check). The ledger underneath is safe for
 a reason worth relying on -- a ``State`` is replaced, never mutated -- so what is
 left is the mutable *side tables* (transcripts, finality attestations, the peer
 table) and the caches keyed by the tip hash.
@@ -16,16 +18,19 @@ hoping a scheduler interleaves two threads the right way.
 
 from __future__ import annotations
 
+import inspect
 import threading
 import time
 from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
+from fastapi.routing import APIRoute
 
 from sccp.chain.chain import Chain
 from sccp.chain.mempool import Mempool
 from sccp.errors import MempoolError
+from sccp.node.app import create_app
 from sccp.node.p2p import PeerRecord, PeerTable
 from sccp.node.service import NodeService
 from sccp.protocol.models import Block
@@ -99,6 +104,143 @@ def test_a_second_read_at_an_unchanged_tip_reuses_the_ledger(devnet_chain: Any) 
         first = service._rating_ledger()
         service.chain = cast("Chain", _AdvancingChain(devnet_chain, "ab" * 32))
         assert service._rating_ledger() is first
+    finally:
+        service.close()
+
+
+def test_a_burst_of_finality_reads_walks_the_boundaries_once(
+    devnet_chain: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``GET /v1/finality`` is a worker-pool route, so a burst must not walk per thread.
+
+    Every cache in the walker is written after a walk, never before it: callers
+    that arrive together all read a miss, and took a replay each. On the
+    2026-12-11 testnet that was a drand pairing and a PGN replay per thread,
+    forty at a time, which saturated two vCPUs -- and the health check, queued in
+    the same pool, reported the node wedged until autoheal restarted it. A
+    restart emptied these caches and armed the next burst, every seven minutes.
+    """
+    service = _service(devnet_chain)
+    walks: list[str] = []
+    arrived = threading.Barrier(8)
+
+    def slow_walk(self: Any) -> Any:
+        walks.append("walk")
+        # Long enough that every caller reaches ``latest`` while this one holds
+        # the lock; without the lock they would all be inside ``_walk``.
+        time.sleep(0.05)
+        return None
+
+    monkeypatch.setattr(type(service.checkpoints), "_walk", slow_walk)
+    answers: list[Any] = []
+
+    def read() -> None:
+        arrived.wait()
+        answers.append(service.latest_finality_checkpoint())
+
+    readers = [threading.Thread(target=read) for _ in range(8)]
+    for reader in readers:
+        reader.start()
+    for reader in readers:
+        reader.join(timeout=10)
+    try:
+        assert not any(reader.is_alive() for reader in readers)
+        assert len(walks) == 1, "each caller walked the boundaries for itself"
+        assert answers == [None] * 8, "a waiter has to see the walk's answer"
+    finally:
+        service.close()
+
+
+def test_a_read_answers_from_the_cache_while_a_walk_is_in_flight(
+    devnet_chain: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The request path must not wait for a walk, and a second read must not start one.
+
+    A walk below the resident state window replays from genesis -- a drand pairing
+    per epoch boundary and a PGN replay per proof -- so on the 2026-12-11 testnet
+    it outlived the client's timeout while the node answered ``/v1/status``. The
+    miner poll was inside the same walk, which is why the chain stopped producing
+    blocks at height 928: nothing was broken, everything was queued.
+    """
+    service = _service(devnet_chain)
+    walks: list[str] = []
+    walking = threading.Event()
+    release = threading.Event()
+
+    def slow_walk(self: Any) -> Any:
+        walks.append("walk")
+        walking.set()
+        release.wait(5)
+        return None
+
+    monkeypatch.setattr(type(service.checkpoints), "_walk", slow_walk)
+    try:
+        # The first read starts a walk and is answered from the (empty) cache.
+        assert service.checkpoints.answer() is None
+        assert walking.wait(2), "the background walk never started"
+        assert walks == ["walk"]
+
+        # Reads that arrive during it answer immediately and start nothing: the
+        # view and the miner's poll both go through this path.
+        assert service.checkpoints.answer() is None
+        service.finality_view()
+        assert service.finality_set_for_next_block(devnet_chain.height + 1) is None
+        assert walks == ["walk"], "a read walked, or started a second walk"
+    finally:
+        release.set()
+        service.close()
+
+
+def test_the_read_path_serves_the_answer_the_last_walk_produced(
+    devnet_chain: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A stale answer is served, not held back: the walk that replaces it is running.
+
+    The checkpoint served here is the one the previous walk produced. It is a real
+    boundary of this branch, so the attestations collected for it still apply; the
+    cost of serving it is finality latency, and the cost of not serving it was a
+    timed-out request per poll.
+    """
+    service = _service(devnet_chain)
+    walker = service.checkpoints
+
+    def never_walks(self: Any) -> Any:
+        raise AssertionError("the read path walked")
+
+    monkeypatch.setattr(type(walker), "_walk", never_walks)
+    try:
+        walker._cached_tip = (
+            devnet_chain.tip_hash,
+            devnet_chain.state.finalized_height,
+        )
+        walker._cached = None
+        assert service.checkpoints.answer() is None
+        assert walker.refresh() is False, "a fresh answer was walked for anyway"
+    finally:
+        service.close()
+
+
+def test_the_status_route_answers_off_the_worker_pool(devnet_chain: Any) -> None:
+    """The health check must not queue behind the pool's expensive reads.
+
+    A ``def`` route runs on the anyio worker pool, and the pool is where a
+    finality walk sits: it reconnects blocks, re-verifies their drand pairings
+    and replays their PGNs. The check that decides whether autoheal restarts the
+    node is a client of ``GET /v1/status``, so it has to answer while the pool is
+    full -- which it can only do from the event loop.
+    """
+    service = _service(devnet_chain)
+    try:
+        app = create_app(service)
+        route = next(
+            route
+            for route in app.routes
+            if isinstance(route, APIRoute) and route.path == "/v1/status"
+        )
+        assert inspect.iscoroutinefunction(route.endpoint), (
+            "a sync status route waits for a worker, so a burst of finality reads "
+            "reports a busy node as a wedged one and autoheal restarts it"
+        )
     finally:
         service.close()
 

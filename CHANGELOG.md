@@ -5,6 +5,120 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
+## [0.78.0] - 2026-12-11
+
+The 502s on the deployed testnet were a restart loop with a seven-minute period,
+and the seven minutes were the health check's own budget: `start_period: 300s`
+plus `retries: 12` ten seconds apart. `autoheal` was killing a node that was not
+wedged. `docker inspect` showed the node's `StartedAt` moving on a 300+120s
+cadence, `journalctl` showed the container rejoining the network at 15:09, 15:16,
+15:23, 15:30, 15:38, 15:45, 15:53, 16:00, 16:07, 16:15, 16:22 and 16:29, its last
+log line was uvicorn's `timeout graceful shutdown exceeded`, and the autoheal
+sidecar's log named the reason plainly: `found to be unhealthy - Restarting
+container now with 30s timeout`.
+
+A `py-spy dump` of the live process named the work. Two worker threads were
+inside `connect_block` reconnecting blocks 924 and 929, one re-verifying a drand
+signature in `py_ecc`'s pairing (`_quicknet_signature` ->
+`drand_signature_valid`) and one replaying a PGN in `sccp/chess/pgn.py`; the
+stack below both was `Chain.state_of` <- `CheckpointWalker._settle` <-
+`_walk` <- `latest` <- `NodeService.finality_view` <- `GET /v1/finality`. The
+relay, the two witnesses and the explorer poll that route, so it is never quiet
+-- and every one of those calls was walking. A walk is cached by tip, but the
+cache is written *after* the walk, so a burst reads a miss and walks in parallel:
+forty anyio workers, each spending seconds of pure-Python BLS and chess replay,
+on a host with two vCPUs shared with four miners, two witnesses and a traffic
+generator. `/v1/status` is a `def` route, so it queued behind them in the same
+pool, and measured 36-40 seconds from inside the host against an 8s health-check
+timeout. The node was slow, not dead; the check said otherwise, and the restart
+it triggered emptied the very caches the burst was filling. Same shape as the
+relay's 1,993 restarts: it exits when the node refuses a connection, and every
+restart re-runs its own setup on the same starved CPUs.
+
+`CheckpointWalker.latest` now takes a lock, and the tip key is read on both sides
+of it: the first caller walks, the ones that arrived with it return that walk's
+answer. The answer is unchanged -- the walk is a pure function of the branch and
+every waiter is asking about the same branch -- so this is the cost of the answer
+arriving at forty threads at once, not its content. `GET /v1/status` moved from
+`def` to `async def`, which puts it on the event loop instead of the worker pool:
+a body that waits on nothing should not be able to queue behind one that waits on
+seconds. Those two are the fix; the compose health check went from
+`timeout: 10s / retries: 12 / start_period: 300s` to `15s / 30 / 900s` as the
+backstop, because a cold boot really does replay `chain.sqlite` -- connecting a
+block verifies its drand pairing and replays its PGNs -- and the old budget
+interrupted that replay rather than surviving it.
+
+Then the walk itself turned out to be the deeper problem. `Chain.state_of` keeps
+four states (`DEFAULT_STATE_WINDOW`), so a boundary more than four blocks behind
+the tip has no state to read and is rebuilt by replaying from genesis --
+re-verifying a drand BLS pairing at every epoch boundary and replaying the PGN of
+every proof those blocks settled. On the testnet, at height 928 with the finalised
+height at 919, `GET /v1/finality` was still unanswered after 90 seconds while
+`/v1/status` answered in 8-40ms. Serialising the walk bounded the CPU but left
+every caller holding a connection for a replay, and the miner thread was holding
+one of them, which is why the chain sat at 928 producing nothing.
+
+So the node no longer walks on a caller's thread. `CheckpointWalker.current()`
+returns the checkpoint the last walk produced and `refresh()` starts the next walk
+on a background thread, single-flight; the route and the miner poll both read the
+cache and are answered in milliseconds. What that trades is up to a block of
+finality latency in a read endpoint that already reports its own lag.
+
+No consensus change: `rules_hash` is unmoved and no genesis document is
+regenerated. This is the node's read path and its supervisor.
+
+### Fixed
+
+- **A burst of `GET /v1/finality` walked the epoch boundaries once per thread
+  (`node/finality.py`).** `latest()` memoised by tip but published the memo after
+  the walk, so concurrent callers all missed and all replayed. It is serialised
+  now, with the key re-read under the lock so a waiter returns the walk it waited
+  for. The regression is
+  `tests/unit/test_node_concurrency.py::test_a_burst_of_finality_reads_walks_the_boundaries_once`:
+  eight threads behind a barrier, and the count of walks must be one.
+- **The walk ran on the caller's thread, and on a chain this size it cannot
+  finish there (`node/finality.py`, `node/service.py`).** Serialising the walk
+  stops a burst from paying for itself forty times over, but it does not make one
+  walk cheap: `Chain.state_of` keeps four states (`DEFAULT_STATE_WINDOW`), so a
+  boundary a hundred blocks back replays from genesis, and a replay re-verifies a
+  drand pairing at every epoch boundary and replays every PGN the blocks settled.
+  Measured on the testnet: `GET /v1/finality` unanswered after 90s, while
+  `/v1/status` answered in 8-40ms — the node was healthy and its finality route
+  was not. `CheckpointWalker` now splits the answer from the walk:
+  `current()` returns what the last walk produced and `refresh()` starts one on a
+  background thread, single-flight, so the route and the miner poll are answered
+  from the cache and a cold walk costs a stale checkpoint instead of a timed-out
+  request. The served checkpoint is still a real boundary of this branch, so the
+  attestations collected for it still apply. Pinned by
+  `tests/unit/test_node_concurrency.py::test_a_read_answers_from_the_cache_while_a_walk_is_in_flight`
+  and `test_the_read_path_serves_the_answer_the_last_walk_produced`.
+- **A boundary read replayed the branch from genesis (`chain/chain.py`).**
+  `Chain` retained four states (`DEFAULT_STATE_WINDOW`), and the finality walk
+  wants the state at an epoch boundary, which is older than that on any chain with
+  a real epoch — so `state_of` rebuilt it by reconnecting every block from
+  genesis, re-verifying a drand pairing at each epoch (35ms a pairing, measured)
+  and replaying every proof's PGN. That is the work the 90-second `/v1/finality`
+  was doing. The last `DEFAULT_BOUNDARY_STATES` (16) epoch boundaries now stay
+  resident alongside the tip window: the node computed those states when it
+  connected the blocks, so keeping them turns the walk's replay into a dict
+  lookup, and at a five-block epoch it covers eighty blocks — more than the lag a
+  healthy chain sees. Memory cost is sixteen states, which is single-digit MB
+  against a node that sits at 304MB. Pinned by
+  `tests/unit/test_chain_chain.py::test_an_epoch_boundary_state_stays_resident_for_the_finality_walk`,
+  which counts `connect_block` calls during the read and asserts there are none —
+  and that turning the set off brings the replay back.
+- **The node's health check shared a thread pool with the node's most expensive
+  read (`node/api/node.py`).** `GET /v1/status` is `async def`, so it answers from
+  the event loop while every worker is inside a finality walk. Pinned by
+  `tests/unit/test_node_concurrency.py::test_the_status_route_answers_off_the_worker_pool`,
+  which asserts the registered endpoint is a coroutine function.
+- **The health check's budget was shorter than the work it was measuring
+  (`docker-compose.yml`).** 300s + 12 x 10s is exactly the seven-minute restart
+  cadence observed on the testnet; 900s + 30 x 10s survives a cold boot and a
+  finality burst.
+  `tests/unit/test_deploy_compose.py::test_the_node_healthcheck_covers_a_replay`
+  now pins both numbers, not just the start period.
+
 ## [0.77.0] - 2026-12-10
 
 A testnet that could not open a game. The mempool ordered a block body by fee

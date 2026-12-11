@@ -9,6 +9,7 @@ memoisation live together here instead of inside the god object.
 
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass, field
 
 from sccp.chain.block import checkpoint_hash
@@ -69,6 +70,23 @@ class CheckpointWalker:
     leave the recent boundaries rosterless, and the deeper the walk goes the
     longer each replay takes. A cold walk that eats the health check's budget is
     a restart that empties the caches again.
+
+    And no cache helps a *burst*: every cache here is written after a walk, not
+    before it, so callers that arrive together all miss and all walk. That is
+    what :attr:`_lock` is for -- not the correctness of the answer, which is a
+    function of the branch, but the cost of it arriving at forty threads at once.
+
+    The lock bounds the burst but does not shorten the walk, and the walk got
+    longer than the traffic can afford: on the 2026-12-11 testnet a boundary
+    below the resident window replayed from genesis, because
+    ``DEFAULT_STATE_WINDOW`` keeps four states and the boundary was a hundred
+    blocks back. A walk is therefore a *read of the last answer* plus a
+    background walk -- :meth:`current` and :meth:`refresh` -- and never a walk on
+    a caller's thread. A request that arrives with the caches cold is answered
+    with what the last walk produced (possibly a block or two behind, which
+    ``finality_lag`` in the same view reports) instead of holding the connection
+    until a replay finishes, and the miner's poll is answered the same way so a
+    cold walk cannot stop block production either.
     """
 
     chain: Chain
@@ -81,16 +99,107 @@ class CheckpointWalker:
     _settled: tuple[int, str, FinalityCheckpoint] | None = field(
         default=None, repr=False, compare=False
     )
+    # One walk at a time. The caches above make a repeated walk free, but they
+    # are only written *after* it finishes, so a burst of callers that arrives
+    # with the caches cold all walk: they read ``_cached_tip`` as a miss and
+    # proceed in parallel. ``GET /v1/finality`` is reachable from the request
+    # pool, and the relay, the witnesses and the explorer poll it, so the burst
+    # is the normal case after a restart -- which is exactly when the pool is
+    # busiest. Under the lock the first caller walks and the rest return the
+    # answer; the alternative is one replay per thread, each one re-verifying
+    # drand pairings and replaying PGNs, which saturates the host and starves the
+    # health check that shares the pool.
+    _lock: threading.RLock = field(default_factory=threading.RLock, repr=False, compare=False)
+    # One background walk at a time, and the mutex that guards the flag. A read
+    # that finds the cache stale does not walk: it asks, and asks again next time
+    # if this one is still going.
+    _refreshing: bool = field(default=False, repr=False, compare=False)
+    _refresh_guard: threading.Lock = field(
+        default_factory=threading.Lock, repr=False, compare=False
+    )
 
-    def latest(self) -> FinalityCheckpoint | None:
-        """The newest checkpoint this node still needs attestations for."""
+    def current(self) -> FinalityCheckpoint | None:
+        """The last checkpoint a walk produced, without walking.
+
+        ``None`` before the first walk finishes, and otherwise the answer to the
+        tip that walk saw -- which can be a block or two behind the tip now. The
+        view reports the distance as ``finality_lag``, and the checkpoint itself
+        is still a real boundary of this branch, so the attestations collected
+        for it stay valid: what a slightly old answer costs is a block of
+        finality latency, and what walking for a newer one costs is the
+        connection that asked for it.
+        """
+        return self._cached
+
+    def answer(self) -> FinalityCheckpoint | None:
+        """The last checkpoint computed, with a walk started in the background if stale.
+
+        The read path and the miner poll both use this, and neither walks: the
+        answer is whatever the last complete walk produced, and a stale answer is
+        what starts the walk that replaces it. A walk below the resident boundary
+        set replays the branch, so waiting for one is a connection the client
+        abandons -- and, in the miner, a block nobody produces. The answer may be
+        a block or two behind the tip; ``finality_lag`` in the same view says so.
+        """
+        self.refresh()
+        return self.current()
+
+    def refresh(self) -> bool:
+        """Start a background walk if the cached answer is behind the tip.
+
+        Returns whether this call started one. Single-flight: a burst of
+        requests that all find the cache stale starts one walk between them, and
+        the walkers are serialised on :attr:`_lock` besides, so the second
+        caller of this method is never a second replay.
+        """
+        key = (self.chain.tip_hash, self.chain.state.finalized_height)
+        if self._cached_tip == key:
+            return False
+        with self._refresh_guard:
+            if self._refreshing:
+                return False
+            self._refreshing = True
+        threading.Thread(target=self._refresh, name="sccp-finality-walk", daemon=True).start()
+        return True
+
+    def _refresh(self) -> None:
+        """Walk once, for the callers that asked and did not wait."""
+        try:
+            self.latest()
+        finally:
+            with self._refresh_guard:
+                self._refreshing = False
+
+    def latest(self, *, wait: bool = True) -> FinalityCheckpoint | None:
+        """The newest checkpoint this node still needs attestations for.
+
+        Serialised, and the key is read on both sides of the lock: a caller that
+        waited on another's walk returns that walk's answer instead of making a
+        second one. The answer itself is unchanged -- the walk is a pure function
+        of the branch, and every waiter is asking about the same branch.
+
+        ``wait=False`` is for the miner, which can decline to wait: a cold walk
+        is minutes on a chain this size, and a miner poll that blocks behind
+        one stops producing blocks for that long, which is how the chain stalls
+        while the node looks healthy. It gets the checkpoint of the branch it
+        already walked, or ``None`` before the first walk finishes; either is a
+        real boundary of this branch, and the builder re-verifies the attestation
+        set it is given, so a poll that skips is a poll, not a wrong block.
+        """
         key = (self.chain.tip_hash, self.chain.state.finalized_height)
         if self._cached_tip == key:
             return self._cached
-        checkpoint = self._walk()
-        self._cached_tip = key
-        self._cached = checkpoint
-        return checkpoint
+        if not self._lock.acquire(blocking=wait):
+            return self._cached
+        try:
+            if self._cached_tip == key:
+                return self._cached
+            checkpoint = self._walk()
+            self._cached_tip = key
+            self._cached = checkpoint
+            return checkpoint
+        finally:
+            self._lock.release()
 
     def _walk(self) -> FinalityCheckpoint | None:
         """One walk back over the boundaries this node has not judged yet."""
