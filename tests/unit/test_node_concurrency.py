@@ -25,6 +25,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
+from fastapi.routing import APIRoute
 
 from sccp.chain.chain import Chain
 from sccp.chain.mempool import Mempool
@@ -231,7 +232,11 @@ def test_the_status_route_answers_off_the_worker_pool(devnet_chain: Any) -> None
     service = _service(devnet_chain)
     try:
         app = create_app(service)
-        route = next(route for route in app.routes if getattr(route, "path", None) == "/v1/status")
+        route = next(
+            route
+            for route in app.routes
+            if isinstance(route, APIRoute) and route.path == "/v1/status"
+        )
         assert inspect.iscoroutinefunction(route.endpoint), (
             "a sync status route waits for a worker, so a burst of finality reads "
             "reports a busy node as a wedged one and autoheal restarts it"
