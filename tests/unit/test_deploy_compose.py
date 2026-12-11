@@ -291,6 +291,18 @@ def test_the_node_healthcheck_covers_a_replay() -> None:
         "a node replaying chain.sqlite takes minutes; a shorter start period lets "
         "autoheal restart it mid-replay, a loop that never finishes"
     )
+    # 2026-12-11: 300s of start period plus 12 retries ten seconds apart is
+    # seven minutes to the second, and the testnet restarted the node on exactly
+    # that cadence for hours. The node was not wedged -- a burst of
+    # `GET /v1/finality` polls was replaying PGNs and verifying drand pairings on
+    # every worker thread. Fewer retries means a busy node is shot before it can
+    # answer, and the restart is what empties the caches that made it busy.
+    retries = re.search(r"retries:\s*(\d+)", node)
+    assert retries is not None, "the node healthcheck lost its retry budget"
+    assert int(retries.group(1)) >= 30, (
+        "a burst of finality walks holds every worker for tens of seconds; a "
+        "shorter retry budget turns that into a restart, not a slow answer"
+    )
 
 
 def _miner_healthchecks(text: str) -> list[str]:

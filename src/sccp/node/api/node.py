@@ -21,12 +21,20 @@ def register(app: FastAPI, service: NodeService, gossip_limiter: anyio.CapacityL
     """Attach these routes to ``app``."""
 
     @app.get("/v1/status", response_model=NodeStatus, tags=["node"])
-    def status() -> NodeStatus:
+    async def status() -> NodeStatus:
         """Return the node's network, height, tip hash and sync state.
 
         This is the cheapest route for a client or a load balancer to check that
         the node is on the expected network and is following the head of the
         chain. It never reads beyond the service's in-memory tip.
+
+        It is ``async`` on purpose: every other read route is a plain ``def`` and
+        so runs on the anyio worker pool, where the expensive ones sit for
+        seconds -- a finality walk reconnecting blocks re-verifies drand pairings
+        and replays PGNs. A health check queued behind them reports a busy node
+        as a wedged one, and a supervisor that restarts it empties the caches
+        that made it busy. This body waits on nothing, so it does not need a
+        worker thread and cannot be queued behind one.
         """
         return service.status()
 

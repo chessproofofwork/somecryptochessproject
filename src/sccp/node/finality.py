@@ -9,6 +9,7 @@ memoisation live together here instead of inside the god object.
 
 from __future__ import annotations
 
+import threading
 from dataclasses import dataclass, field
 
 from sccp.chain.block import checkpoint_hash
@@ -69,6 +70,11 @@ class CheckpointWalker:
     leave the recent boundaries rosterless, and the deeper the walk goes the
     longer each replay takes. A cold walk that eats the health check's budget is
     a restart that empties the caches again.
+
+    And no cache helps a *burst*: every cache here is written after a walk, not
+    before it, so callers that arrive together all miss and all walk. That is
+    what :attr:`_lock` is for -- not the correctness of the answer, which is a
+    function of the branch, but the cost of it arriving at forty threads at once.
     """
 
     chain: Chain
@@ -81,16 +87,36 @@ class CheckpointWalker:
     _settled: tuple[int, str, FinalityCheckpoint] | None = field(
         default=None, repr=False, compare=False
     )
+    # One walk at a time. The caches above make a repeated walk free, but they
+    # are only written *after* it finishes, so a burst of callers that arrives
+    # with the caches cold all walk: they read ``_cached_tip`` as a miss and
+    # proceed in parallel. ``GET /v1/finality`` is reachable from the request
+    # pool, and the relay, the witnesses and the explorer poll it, so the burst
+    # is the normal case after a restart -- which is exactly when the pool is
+    # busiest. Under the lock the first caller walks and the rest return the
+    # answer; the alternative is one replay per thread, each one re-verifying
+    # drand pairings and replaying PGNs, which saturates the host and starves the
+    # health check that shares the pool.
+    _lock: threading.RLock = field(default_factory=threading.RLock, repr=False, compare=False)
 
     def latest(self) -> FinalityCheckpoint | None:
-        """The newest checkpoint this node still needs attestations for."""
+        """The newest checkpoint this node still needs attestations for.
+
+        Serialised, and the key is read on both sides of the lock: a caller that
+        waited on another's walk returns that walk's answer instead of making a
+        second one. The answer itself is unchanged -- the walk is a pure function
+        of the branch, and every waiter is asking about the same branch.
+        """
         key = (self.chain.tip_hash, self.chain.state.finalized_height)
         if self._cached_tip == key:
             return self._cached
-        checkpoint = self._walk()
-        self._cached_tip = key
-        self._cached = checkpoint
-        return checkpoint
+        with self._lock:
+            if self._cached_tip == key:
+                return self._cached
+            checkpoint = self._walk()
+            self._cached_tip = key
+            self._cached = checkpoint
+            return checkpoint
 
     def _walk(self) -> FinalityCheckpoint | None:
         """One walk back over the boundaries this node has not judged yet."""

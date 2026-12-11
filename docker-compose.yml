@@ -111,22 +111,33 @@ services:
         - -c
         - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8645/v1/status', timeout=8)"
       interval: 10s
-      # Ten seconds, not three: this host runs the node, the relay, the traffic
-      # generator, four miners and two witnesses on two vCPUs, and the check
-      # itself starts a Python interpreter. Under that contention a healthy node
-      # answers in hundreds of milliseconds but the *check* can take seconds, and
-      # a 3s timeout reports `unhealthy` for a node that is only busy — which is
-      # how a slow host turns into a restart loop. A node that is really wedged
-      # still fails 12 consecutive checks before autoheal acts.
-      timeout: 10s
-      retries: 12
+      # Fifteen seconds, not three: this host runs the node, the relay, the
+      # traffic generator, four miners and two witnesses on two vCPUs, and the
+      # check itself starts a Python interpreter. Under that contention a healthy
+      # node answers in hundreds of milliseconds but the *check* can take seconds,
+      # and a 3s timeout reports `unhealthy` for a node that is only busy — which
+      # is how a slow host turns into a restart loop.
+      timeout: 15s
+      # Thirty consecutive failures, not twelve. The node's costliest read
+      # (`GET /v1/finality`, which walks epoch boundaries) was measured at tens of
+      # seconds of pure-Python BLS and PGN replay per call, so a burst of polls
+      # against a cold cache can keep every worker busy for a minute without the
+      # node being wedged. Twelve retries made that a restart every seven minutes
+      # (300s of start period plus 120s of failing checks), which emptied the
+      # caches the burst was filling and re-armed the same burst -- a steady
+      # state of one 502 window per restart. `GET /v1/status` now answers off the
+      # event loop (see `sccp/node/api/node.py`), so this budget is a backstop
+      # for a node that is really stuck, not the primary defence.
+      retries: 30
       # Generous, because a node that starts against an existing volume replays
-      # `chain.sqlite` before it binds 8645 — minutes, not seconds. A start period
-      # shorter than that reports `unhealthy` mid-replay and autoheal restarts it,
-      # which is a loop that can never finish the replay it keeps interrupting.
-      # The node also writes a snapshot on the way down (`persist_snapshot`), so
-      # in steady state that replay is bounded rather than from genesis.
-      start_period: 300s
+      # `chain.sqlite` before it binds 8645 — minutes, not seconds: connecting a
+      # block re-verifies its drand pairing and replays the PGNs in its proofs.
+      # A start period shorter than that reports `unhealthy` mid-replay and
+      # autoheal restarts it, which is a loop that can never finish the replay it
+      # keeps interrupting. The node also writes a snapshot on the way down
+      # (`persist_snapshot`) and every `snapshot_interval` blocks while up, so in
+      # steady state that replay is bounded rather than from genesis.
+      start_period: 900s
     depends_on:
       init:
         condition: service_completed_successfully
