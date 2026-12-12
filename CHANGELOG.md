@@ -5,6 +5,40 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
+## [0.79.0] - 2026-12-12
+
+The testnet's miners were alive and not producing games: the chain sat at a
+height while `/v1/status` answered, which is the shape 0.78.0 had just moved
+rather than removed. That release keeps the last sixteen epoch boundaries
+resident so the finality walk reads its boundary instead of replaying to it --
+but it kept the wrong sixteen blocks. `Chain._boundary_hashes` counted back from
+`height - height % epoch`, which is the *first* block of the current epoch, while
+the walk starts at `checkpoint_height_for_tip`, which is the *last* block of the
+last completed epoch: the checkpoint height finality is defined at. At height 928
+the walk asked for the state at 924 and the resident set held 925, 920, 915, ...,
+so `state_of(924)` reconnected 921 through 924 -- four blocks of PGN replay and
+state validation, every block, on the same two vCPUs as the miners themselves. A
+boundary read that 0.78.0 reported as a dict lookup was still a replay; it was
+just a shorter one, and it repeated every poll.
+
+`_boundary_hashes` now starts at `checkpoint_height_for_tip` and steps back one
+epoch, so the retained set is exactly the heights the walk asks for and the
+state a settled checkpoint needs is the one that was kept. No consensus change:
+`rules_hash` is unmoved and no genesis document is regenerated.
+
+### Fixed
+
+- **The retained boundary set held each epoch's first block, not its last
+  (`chain/chain.py`).** The finality walk reads the epoch-end state, so the
+  epoch-start block it retained was never the state `state_of` was asked for:
+  every boundary read replayed from the epoch start to the epoch end, and since
+  the walk runs on every miner poll, so did that replay. `_boundary_hashes` now
+  derives its heights from the same `checkpoint_height_for_tip` the walk uses,
+  which makes the retention set and the read set the same set. Pinned by
+  `tests/unit/test_chain_chain.py::test_the_retained_boundary_is_the_last_block_of_its_epoch`:
+  a five-block epoch mined to height 11 must keep the boundary at 9 and must not
+  keep the epoch-start block at 10.
+
 ## [0.78.0] - 2026-12-11
 
 The 502s on the deployed testnet were a restart loop with a seven-minute period,

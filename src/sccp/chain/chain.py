@@ -21,7 +21,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 
 from sccp.chain.block import ConnectedBlock, block_hash, checkpoint_hash, connect_block
-from sccp.chain.finality import FinalityCheckpoint
+from sccp.chain.finality import FinalityCheckpoint, checkpoint_height_for_tip
 from sccp.chain.genesis import load_genesis
 from sccp.chain.state import State
 from sccp.chess.openings import OpeningBook
@@ -325,16 +325,20 @@ class Chain:
     def _boundary_hashes(self) -> set[str]:
         """The most recent epoch-boundary hashes on the adopted branch.
 
-        These are the states :meth:`state_of` is asked for when finality settles a
-        checkpoint, and every one of them was computed when its block connected.
-        Keeping the last :attr:`boundary_states` is what stops that read from
-        replaying the branch from genesis -- see :data:`DEFAULT_BOUNDARY_STATES`.
+        A boundary is the *last* block of its epoch, which is the height
+        :func:`sccp.chain.finality.checkpoint_height_for_tip` names and the state
+        :meth:`state_of` is asked for when finality settles a checkpoint. Every
+        one of them was computed when its block connected. Keeping the last
+        :attr:`boundary_states` is what stops that read from replaying the branch
+        from genesis -- see :data:`DEFAULT_BOUNDARY_STATES`.
         """
         if self.boundary_states <= 0:
             return set()
         epoch = self.params.epoch_length
-        height = self.height - self.height % epoch
+        height = checkpoint_height_for_tip(self.height, self.params)
         hashes: set[str] = set()
+        if height is None:
+            return hashes
         for _ in range(self.boundary_states):
             if height < 0:
                 break
