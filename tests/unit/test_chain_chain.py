@@ -5,12 +5,14 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from tests.support import GENESIS_DIR, load_test_genesis
 
 from sccp.chain.block import block_hash, connect_block
 from sccp.chain.chain import Chain, Reorg, new_chain_from_document
 from sccp.chain.genesis import genesis_document
 from sccp.chain.mempool import Mempool
-from sccp.config import DEVNET, derive_variant_asset_id
+from sccp.chess.openings import OpeningBook
+from sccp.config import DEVNET, NetworkParams, derive_variant_asset_id
 from sccp.errors import ChainError
 from sccp.miner.block_builder import BlockBuilder
 from sccp.wallet.service import WalletService
@@ -395,6 +397,46 @@ def test_an_epoch_boundary_state_stays_resident_for_the_finality_walk(
     chain._pinned.clear()
     assert chain.state_of(digest).state_root() == boundary.block.header.state_root
     assert replayed == [1], "the boundary was not replayed once the set was off"
+
+
+def test_the_retained_boundary_is_the_last_block_of_its_epoch(
+    protocol_params: NetworkParams, protocol_book: OpeningBook, protocol_accounts: Any
+) -> None:
+    """The walk reads an epoch's *last* block, so retention must keep that one.
+
+    :func:`sccp.chain.finality.checkpoint_height_for_tip` names height 9 of a
+    five-block epoch, not the epoch's first block at 10. Retention used to count
+    down from ``height - height % epoch``, the first block of the *current* epoch,
+    so the boundary the walk asked for was never in the set: on the 2026-12-11
+    testnet, at height 928, the walk asked for 924 while 925 was resident and
+    replayed the four blocks between them -- on every poll, in a walk that
+    competes with the miner for the same interpreter. With the boundary set
+    aligned, state 9 stays resident once the tip is 11 and state 10, the next
+    epoch's first block, does not.
+    """
+    params = NetworkParams.model_validate({**protocol_params.model_dump(), "epoch_length": 5})
+    genesis_block, genesis_state = load_test_genesis(GENESIS_DIR / "devnet.json", params)
+    chain = Chain(
+        params=params,
+        genesis_block=genesis_block,
+        genesis_state=genesis_state,
+        book=protocol_book,
+    )
+    chain.state_window = 1
+    chain.boundary_states = 2
+    miner = protocol_accounts["carol"].keypair
+    for offset in range(11):
+        chain.add_block(_mine(chain, miner, offset=offset))
+
+    boundary = chain.block_at_height(9)
+    assert boundary is not None and boundary.state is not None
+    earlier = chain.block_at_height(4)
+    assert earlier is not None and earlier.state is not None
+
+    # The first block of the next epoch is not a boundary, and keeping it is how
+    # the state the walk actually reads (9) got evicted.
+    first_of_next = chain.block_at_height(10)
+    assert first_of_next is not None and first_of_next.state is None
 
 
 def test_add_blocks_reports_every_reorg(devnet_chain: Chain, protocol_accounts: Any) -> None:
