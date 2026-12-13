@@ -5,6 +5,53 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
+## [0.79.1] - 2026-12-13
+
+0.79.0 fixed the boundary replay that made the testnet look wedged, and the
+deployed chain kept producing blocks -- but it still opened no games. The live
+state at height 2765 named the real shape: epoch 553's roster held one standard
+seat and one Chess960 seat, every recent block was a one-transaction heartbeat
+from the node's own miner, and the newest game was at height 447 (epoch 81).
+The chain was not stalled; its roster could not produce a legal match.
+
+A proofless block carries exactly one transaction (PROTOCOL.md 12.2), so a
+five-block epoch can finish two seats' worth of `availability`+`reveal` pairs and
+no more. The six-seat deployment has four standard seats and two Chess960 seats,
+and pairing is within a variant. Selection completed whichever two seats the
+height rotation reached; when those were one of each variant the next roster had
+no legal pair, no game opened, no proof was won, and every block stayed
+proofless -- so the larger transaction budget a proof-carrying block has never
+arrived to break the loop. It repeated until the deployed relay itself stopped
+answering through `/relay/` (502 at diagnosis time); a redeploy restarts it.
+
+Selection now groups the seats it can still finish for the next epoch by variant
+and spends the epoch's slots on one pairable variant before any seat that would
+leave the roster without a legal match. A seat already revealed for the epoch
+anchors the choice, so a pair is not abandoned halfway; the pairable variants
+rotate by epoch so both kinds of chess get their turn. The existing
+rank/fee/height-rotation order still decides inside that group, and the ordering
+remains a pure function of the pool and height, so two nodes build the same body.
+
+### Fixed
+
+- **An epoch's two completed seats could be different variants
+  (`chain/mempool.py`).** Five one-transaction blocks complete at most two seats,
+  and the relay pairs only within a variant, so a standard + Chess960 roster
+  produced no game and therefore no proof. Selection now prefers the seats of
+  one pairable variant, anchored by any seat already revealed for the epoch and
+  rotating between pairable variants by epoch. Pinned by
+  `tests/unit/test_chain_mempool.py::test_an_epoch_of_heartbeats_finishes_a_same_variant_pair`:
+  the six-seat, two-variant pool that previously finished one standard and one
+  Chess960 seat must finish two seats of the same variant.
+
+### Operational
+
+- The deployed relay answered **502** through
+  `https://app.proofofchess.com/relay/v1/` at diagnosis time while the node on
+  `/v1/status` was healthy. The roster fix is necessary but not sufficient until
+  the relay is restarted; capture `docker compose logs --no-color relay` before
+  or during the redeploy if it fails again.
+
 ## [0.79.0] - 2026-12-12
 
 The testnet's miners were alive and not producing games: the chain sat at a
