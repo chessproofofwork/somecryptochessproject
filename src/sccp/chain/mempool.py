@@ -16,8 +16,18 @@ missed -- one that names state already committed (``reveal``, the timeout family
 before one that can be committed again later (``availability``) before ordinary
 traffic -- and only then by fee and by the height-rotated turn that keeps one
 sender from owning every slot. Each sender's transactions stay in nonce order,
-so a seat's reveal can never be picked ahead of the availability it needs. Two
-nodes with the same pool therefore build the same block body.
+so a seat's reveal can never be picked ahead of the availability it needs.
+
+Two completed seats are only a game if they play the *same variant*, and an
+epoch has fewer slots than a six-seat, two-variant roster needs. Selection
+therefore also groups the seats it can still finish for the next epoch by
+variant and spends the epoch's slots on one pairable variant (rotating between
+pairable variants by epoch) before it spends any on a seat that would leave the
+roster with no legal match. Matching is within a variant
+(:func:`sccp.protocol.pairing.pair`), so two seats of different variants are two
+half-games, not one -- the live testnet sat at epoch 553 with a roster that held
+one standard and one Chess960 seat and had not opened a game since epoch 81.
+Two nodes with the same pool therefore build the same block body.
 """
 
 from __future__ import annotations
@@ -156,6 +166,86 @@ def _current_txid(tx: Transaction) -> str | None:
         return txid(tx)
     except SerializationError:
         return None
+
+
+def _variant_of(state: State, sender: str) -> str | None:
+    """The variant ``sender`` registered for, or ``None`` if unregistered."""
+    account = state.account(sender)
+    if account.public_key is None:
+        return None
+    return account.variant or "standard"
+
+
+def _preferred_variant(
+    queues: dict[str, list[MempoolEntry]],
+    work: State,
+    *,
+    current: int,
+) -> str | None:
+    """The variant whose seats this epoch should finish first.
+
+    ``epoch_length`` slots are too few for a six-seat, two-variant roster: every
+    seat needs an availability and a reveal, and a reveal still pending when the
+    epoch ends is dropped at the boundary and never retried. Completing two seats
+    of *different* variants leaves the next roster with no legal match (pairing is
+    within a variant), so no proof is won and the chain stays proofless forever.
+    This chooses one pairable variant and spends the epoch's slots on it; the next
+    epoch re-evaluates from the state the first one left.
+
+    A seat is finishable this epoch when its availability for ``current+1`` is
+    already on chain and a reveal for that epoch is still pending. Seats already
+    revealed for the epoch anchor the choice, so a pair completed across
+    consecutive blocks is not abandoned halfway. Ties rotate by epoch, which
+    keeps two nodes deterministic and lets each variant have its turn. ``None``
+    means no variant can complete a pair, so the normal rank/fee/rotation order
+    applies.
+    """
+    reveal_epoch = current + 1
+    revealed = work.reveals.get(reveal_epoch, {})
+    anchored: dict[str, int] = {}
+    for sender in revealed:
+        variant = _variant_of(work, sender)
+        if variant is not None:
+            anchored[variant] = anchored.get(variant, 0) + 1
+    if anchored:
+        return min(anchored, key=lambda variant: (-anchored[variant], variant))
+    eligible: dict[str, set[str]] = {}
+    for sender, entries in queues.items():
+        if sender in revealed:
+            continue
+        if sender not in work.availability.get(reveal_epoch, {}):
+            continue
+        if not any(
+            entry.tx.type is TxType.REVEAL and entry.tx.payload.get("epoch") == reveal_epoch
+            for entry in entries
+        ):
+            continue
+        variant = _variant_of(work, sender)
+        if variant is not None:
+            eligible.setdefault(variant, set()).add(sender)
+    pairable = sorted(variant for variant, senders in eligible.items() if len(senders) > 1)
+    if not pairable:
+        return None
+    return pairable[current % len(pairable)]
+
+
+def _variant_priority(
+    tx: Transaction,
+    variant: str | None,
+    preferred: str | None,
+) -> int:
+    """Where ``tx`` sits in the preferred-variant ordering: 0 first, 2 last.
+
+    Window-closing work (a reveal, a timeout claim or dispute) keeps its own
+    priority: losing one is permanent and is never a pairing decision. Availability
+    and reveal belong to the roster, so the preferred variant goes first; ordinary
+    traffic goes last as before.
+    """
+    if tx.type not in (TxType.AVAILABILITY, TxType.REVEAL):
+        return 0 if tx.type in ONE_SHOT_TYPES else 2
+    if preferred is None:
+        return 0
+    return 0 if variant == preferred else 1
 
 
 @dataclass(slots=True)
@@ -559,8 +649,10 @@ class Mempool:
 
         ``limit`` caps how many transactions the body may carry; a proofless
         heartbeat block asks for one at a time. Transactions are ranked by
-        :func:`selection_rank` before fee, so a single-transaction block spends
-        the epoch's slot on what the epoch cannot recover.
+        :func:`selection_rank` before fee, and roster transactions of the
+        epoch's preferred variant come before any seat that could not pair, so
+        a single-transaction block spends the epoch's slot on what gets a game
+        opened.
         """
         if limit is not None and limit < 1:
             raise MempoolError(f"limit must be positive, not {limit}")
@@ -571,6 +663,9 @@ class Mempool:
         for entries in queues.values():
             entries.sort(key=lambda entry: entry.tx.nonce)
         work = self.tip_state.copy()
+        current = height // self.params.epoch_length
+        preferred = _preferred_variant(queues, work, current=current)
+        variants = {sender: _variant_of(work, sender) for sender in queues}
         chosen: list[Transaction] = []
         used = 0
         deferred: set[str] = set()
@@ -599,7 +694,9 @@ class Mempool:
             # transaction, so this order *is* an epoch's ability to finish a seat
             # and open a game: five slots spread over five seats' availabilities
             # complete no seat at all and leave the roster empty, which is the
-            # deadlock this ranking exists to break.
+            # deadlock this ranking exists to break. Within that order the seats
+            # of one pairable variant go first: two completed seats of different
+            # variants are still no game, and the epoch cannot afford both pairs.
             #
             # Inside a rank, the highest fee goes first and a height-rotated turn
             # decides among equal fees. Flat fees are the norm (every ordinary
@@ -614,7 +711,14 @@ class Mempool:
             rank = {
                 sender: (index - rotation) % len(senders) for index, sender in enumerate(senders)
             }
-            ready.sort(key=lambda item: (item[0], -item[1], rank[item[2]]))
+            ready.sort(
+                key=lambda item: (
+                    _variant_priority(item[3][0].tx, variants.get(item[2]), preferred),
+                    item[0],
+                    -item[1],
+                    rank[item[2]],
+                )
+            )
             entries = ready[0][3]
             entry = entries[0]
             if used + entry.size > cap:

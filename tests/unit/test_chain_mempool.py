@@ -371,6 +371,71 @@ def test_an_epoch_of_heartbeats_still_completes_a_matchable_pair() -> None:
     assert len(committed - revealed) == 1
 
 
+def _variant_seat_pool() -> tuple[Mempool, State, dict[str, tuple[HybridKeypair, str, str]]]:
+    """The six-seat testnet stack split across the two variants the live one uses.
+
+    Variants are assigned in address order so that, without the pairing rule, the
+    epoch's two completed seats are a standard seat and a Chess960 seat -- the
+    exact roster the live chain held at epoch 553 while it opened no games.
+    """
+    state = State(params=TESTNET, height=(SEAT_EPOCH * TESTNET.epoch_length) - 1)
+    seats = [_seat(index) for index in range(SEATS)]
+    by_address = {address: (keypair, address, secret) for keypair, address, secret in seats}
+    order = sorted(by_address)
+    variants: dict[str, str] = {}
+    for position, address in enumerate(order):
+        variants[address] = "standard" if position in (0, 1, 3) else C960_VARIANT
+    state.availability[SEAT_EPOCH + 1] = {}
+    for keypair, address, secret in seats:
+        account = state.ensure(address)
+        account.public_key = keypair.public_key_hex
+        account.balance = 100 * COINS
+        account.variant = variants[address]
+        state.availability[SEAT_EPOCH + 1][address] = Availability(
+            network=TESTNET.network_id,
+            miner=address,
+            epoch=SEAT_EPOCH + 1,
+            max_games=TESTNET.rounds_per_epoch,
+            commitment=commitment(address, SEAT_EPOCH + 1, secret),
+        )
+    pool = Mempool(params=TESTNET, tip_state=state)
+    for keypair, _address, secret in seats:
+        pool.add_transaction(
+            WalletService(TESTNET, pool.projection).build_availability(
+                keypair, nonce_secret=secret, max_games=TESTNET.rounds_per_epoch
+            )
+        )
+        pool.add_transaction(WalletService(TESTNET, pool.projection).build_reveal(keypair, secret))
+    return pool, state, by_address
+
+
+def test_an_epoch_of_heartbeats_finishes_a_same_variant_pair() -> None:
+    """Five one-transaction blocks must leave a roster the relay can pair.
+
+    The epoch can complete only two seats. If those two registered for different
+    variants the next roster has no legal match, no game opens, no proof is won,
+    and the chain stays proofless -- the live testnet deadlock (epoch 81 to 553).
+    The completed seats must therefore share a variant.
+    """
+    pool, state, seats = _variant_seat_pool()
+    variants = {address: state.accounts[address].variant for address in seats}
+    work = state.copy()
+    start = SEAT_EPOCH * TESTNET.epoch_length
+    for height in range(start, start + TESTNET.epoch_length):
+        chosen = pool.select_transactions(height=height, limit=1)
+        assert len(chosen) == 1, f"height {height} had nothing to build"
+        apply_transaction(work, chosen[0], height=height)
+        work.height = height
+        pool.reset(work)
+
+    revealed = set(work.reveals.get(SEAT_EPOCH + 1, {}))
+    assert len(revealed) == 2, revealed
+    assert len({variants[address] for address in revealed}) == 1, (
+        f"the epoch completed a cross-variant pair: "
+        f"{ {address: variants[address] for address in revealed} }"
+    )
+
+
 def test_selection_respects_the_size_cap(devnet_chain: Any, protocol_accounts: Any) -> None:
     chain = devnet_chain
     pool = _pool(chain)
