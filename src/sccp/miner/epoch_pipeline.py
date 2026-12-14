@@ -13,7 +13,10 @@ nonce and the same node, and it must not collide with an availability or reveal
 that is already pending, so both kinds of transaction share one nonce sequence.
 A submitted claim is remembered by match id and re-checked against
 ``GET /v1/transactions/{txid}`` on later ticks; if the node no longer knows it,
-the claim is rebuilt with a fresh nonce instead of silently disappearing.
+the claim is rebuilt with a fresh nonce instead of silently disappearing. A
+remembered claim that fell out of the mempool without being mined no longer
+reserves its nonce either: otherwise every new transaction is handed a nonce
+above the chain's next one and is rejected as ahead of it forever.
 
 The pipeline is deliberately dumb about ordering: it reads the chain's height
 and the account nonce from the node, then hands out consecutive nonces for the
@@ -162,6 +165,7 @@ class EpochPipeline:
                 "register it before mining"
             )
 
+        self._forget_stale_claims(chain_nonce)
         desired = (
             (TxType.AVAILABILITY.value, availability_epoch),
             (TxType.REVEAL.value, reveal_epoch),
@@ -225,6 +229,7 @@ class EpochPipeline:
         height = _int_field(status, "height", where="/v1/status")
         account = self.node.account(self.address)
         chain_nonce = _int_field(account, "nonce", where=f"/v1/accounts/{self.address}")
+        self._forget_stale_claims(chain_nonce)
         nonce_floor = chain_nonce
         for _attempt in range(3):
             nonce = self._next_nonce(nonce_floor)
@@ -288,6 +293,31 @@ class EpochPipeline:
             return "pending"
         return "pending"
 
+    def _forget_stale_claims(self, chain_nonce: int) -> None:
+        """Drop remembered claims the node no longer has pending or in a block.
+
+        A claim admitted to the mempool can disappear without being mined: a
+        block reset drops it when the transaction carrying its nonce before it
+        expired. Remembering that claim's nonce as reserved then hands out only
+        nonces above the gap, and the node refuses each one as ahead of the
+        chain forever -- the account can never submit availability again. A
+        claim behind the chain nonce already consumes nothing and one the node
+        reports in a block is marked included so it stops reserving too.
+        """
+        for match_id, action in list(self._claims.items()):
+            if action.included or action.nonce < chain_nonce:
+                continue
+            try:
+                status = self._claim_status(action.txid)
+            except EpochPipelineError:
+                # A lookup the node could not answer must not block availability
+                # submission; the next tick retries the reconciliation.
+                continue
+            if status == "unknown":
+                self._claims.pop(match_id, None)
+            elif status == "included":
+                self._claims[match_id] = replace(action, included=True)
+
     def _forget(self, keep: tuple[tuple[str, int], ...]) -> None:
         """Drop transactions whose epoch window has closed.
 
@@ -305,7 +335,7 @@ class EpochPipeline:
             [
                 chain_nonce,
                 *(nonce + 1 for nonce in self._pending.values()),
-                *(action.nonce + 1 for action in self._claims.values()),
+                *(action.nonce + 1 for action in self._claims.values() if not action.included),
             ]
         )
 

@@ -5,6 +5,42 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
+## [0.79.2] - 2026-12-14
+
+The testnet still opened no new games, and the remaining cause was a wedged
+miner nonce sequence rather than roster pairing. On-chain history showed three
+of the four miners' last on-chain transactions were followed by two
+`timeout_claim` transactions accepted into the mempool but never mined. A block
+reset then dropped the claims when an earlier transaction for the same sender
+expired (a reveal at an epoch boundary), leaving the chain's account nonce below
+the claims' nonces. The pipeline remembered each submitted claim by match id and
+kept reserving `claim.nonce + 1` in `_next_nonce` even though the node no longer
+held the transaction, so every later availability was built at a nonce such as
+331 while the chain stood at 328 and the node refused it as ahead of the account
+nonce. The miner fell out of every roster permanently while the one miner that
+never queued a claim kept producing availability and reveal transactions.
+
+Claims are now reconciled against `GET /v1/transactions/{txid}` before nonces are
+handed out: a remembered claim the node no longer reports is forgotten, an
+included claim stops reserving its nonce, and a failed lookup does not block
+availability submission. Restarting the miners clears the stale in-memory
+claims; the reconciliation stops the wedge from recurring when a block reset
+drops a claim again.
+
+### Fixed
+
+- **A dropped timeout claim wedged a miner's nonce sequence
+  (`miner/epoch_pipeline.py`).** `_next_nonce` now ignores included claims and
+  `step`/`submit_timeout_claim` drop claims the node no longer has pending or in
+  a block. Pinned by
+  `tests/unit/test_epoch_pipeline.py::test_a_dropped_timeout_claim_does_not_wedge_the_nonce_sequence`
+  and `tests/unit/test_epoch_pipeline.py::test_a_pending_timeout_claim_still_reserves_its_nonce`.
+
+### Operational
+
+- Existing testnet miner processes must be restarted (redeployed) to clear the
+  stale nonce reservations in memory before they can submit availability again.
+
 ## [0.79.1] - 2026-12-13
 
 0.79.0 fixed the boundary replay that made the testnet look wedged, and the
