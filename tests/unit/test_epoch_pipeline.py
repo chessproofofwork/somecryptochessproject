@@ -386,3 +386,75 @@ def test_a_timeout_claim_shares_the_availability_nonce_sequence(
     included = pipeline.submit_timeout_claim(claim)
     assert included.included is True
     assert included.txid == action.txid
+
+
+def test_a_dropped_timeout_claim_does_not_wedge_the_nonce_sequence(
+    signed_match: Any,
+) -> None:
+    """A claim the mempool dropped without mining stops reserving its nonce."""
+    certificate = signed_match.certificate
+    account = next(
+        item for item in signed_match.accounts.values() if item.address == certificate.white
+    )
+    node = _StubNode(
+        height=OPEN_HEIGHT,
+        network=signed_match.params.network_id,
+        balance=100 * 100_000_000,
+    )
+    pipeline = EpochPipeline(
+        signed_match.params,
+        account.keypair,
+        node,
+        nonce_secret=SECRET,
+        max_games=signed_match.params.rounds_per_epoch,
+    )
+    assert [action.nonce for action in pipeline.step()] == [0, 1]
+    claim = _timeout_claim(signed_match)
+    action = pipeline.submit_timeout_claim(claim)
+    assert action.nonce == 2
+
+    # The availability and reveal landed; the claim was dropped from the mempool
+    # at a block reset, leaving a nonce gap above the chain's account nonce.
+    node.height = OPEN_HEIGHT + TESTNET.epoch_length
+    node.nonce = 2
+    node.known.discard(action.txid)
+
+    actions = pipeline.step()
+
+    assert [(item.kind, item.nonce) for item in actions] == [
+        (TxType.AVAILABILITY.value, 2),
+        (TxType.REVEAL.value, 3),
+    ]
+    assert pipeline.claims == {}
+
+
+def test_a_pending_timeout_claim_still_reserves_its_nonce(signed_match: Any) -> None:
+    """Reconciliation keeps a claim the node still reports in its mempool."""
+    certificate = signed_match.certificate
+    account = next(
+        item for item in signed_match.accounts.values() if item.address == certificate.white
+    )
+    node = _StubNode(
+        height=OPEN_HEIGHT,
+        network=signed_match.params.network_id,
+        balance=100 * 100_000_000,
+    )
+    pipeline = EpochPipeline(
+        signed_match.params,
+        account.keypair,
+        node,
+        nonce_secret=SECRET,
+        max_games=signed_match.params.rounds_per_epoch,
+    )
+    assert [action.nonce for action in pipeline.step()] == [0, 1]
+    claim = _timeout_claim(signed_match)
+    action = pipeline.submit_timeout_claim(claim)
+    assert action.nonce == 2
+
+    node.height = OPEN_HEIGHT + TESTNET.epoch_length
+    node.nonce = 2
+
+    actions = pipeline.step()
+
+    assert [item.nonce for item in actions] == [3, 4]
+    assert pipeline.claims == {claim.match_id: action}
