@@ -223,6 +223,8 @@ def matchmaker_run(
                     typer.echo(f"opened round {state.current_round} with {len(opened)} matches")
             except SccpError as exc:
                 typer.echo(f"relay sweep failed: {exc}", err=True)
+            except Exception as exc:  # pragma: no cover - a background thread must survive
+                typer.echo(f"relay sweep crashed: {exc}", err=True)
 
     thread = Thread(target=service, name="relay-service", daemon=True)
     thread.start()

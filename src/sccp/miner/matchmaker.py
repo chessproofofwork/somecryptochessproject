@@ -861,10 +861,12 @@ class Matchmaker:
     def _flag_locked(self, session: MatchSession, now_ms: int) -> bool:
         """Flag a seat whose clock reached zero and finish the match.
 
-        Returns ``False`` when no clock has run out. The flag receipt is signed
-        by the relay's witness key, so the opponent can settle the game on chain
-        with a ``timeout_claim`` even though the flagged seat never
-        answered (PROTOCOL.md sections 8.4 and 10.4).
+        Returns ``False`` when no clock has run out. A flag at ply 0 is a
+        no-show instead: the game is abandoned because no result can have zero
+        plies. Otherwise the flag receipt is signed by the relay's witness key,
+        so the opponent can settle the game on chain with a ``timeout_claim``
+        even though the flagged seat never answered (PROTOCOL.md sections 8.4
+        and 10.4).
         """
         clock = session.clock
         if session.status is not SessionStatus.ACTIVE or clock is None:
@@ -872,8 +874,23 @@ class Matchmaker:
         flagged = clock.flag(now_ms)
         if flagged is None:
             return False
-        clocks = clock.snapshot(now_ms)
         seat = session.certificate.white if flagged == "white" else session.certificate.black
+        if not session.san_moves:
+            # A flag at ply 0 is a no-show, not a forfeited game. A Chess960
+            # opening is empty, so the side to move can lose on time before a
+            # single move exists; GameResult requires plies >= 1, and a
+            # time_forfeit PGN without moves is not a game. Abandoning here is
+            # also what keeps the flag path from poisoning every later read.
+            clock.stop(now_ms)
+            session.status = SessionStatus.ABANDONED
+            self._no_shows[seat] = self._no_shows.get(seat, 0) + 1
+            logger.warning(
+                "match %s: %s flagged before any move; abandoning as a no-show",
+                session.matchup.match_id,
+                flagged,
+            )
+            return True
+        clocks = clock.snapshot(now_ms)
         receipt = FlagReceipt(
             match_id=session.matchup.match_id,
             ply=len(session.san_moves),
@@ -907,6 +924,13 @@ class Matchmaker:
         *,
         now_ms: int | None = None,
     ) -> None:
+        if not session.san_moves:
+            # GameResult.plies is >= 1 and a result cannot hash an empty SAN
+            # list; a zero-ply finish is a no-show (handled by _flag_locked) or
+            # a request that cannot be represented, never a finished game.
+            raise RelayError(
+                f"match {session.matchup.match_id} cannot finish before any move is played"
+            )
         if now_ms is not None and session.clock is not None:
             session.clock.stop(now_ms)
         session.pgn = render_transcript_pgn(
