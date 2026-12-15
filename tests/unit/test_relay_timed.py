@@ -19,9 +19,13 @@ from fastapi.testclient import TestClient
 from sccp.chain.state import State, WitnessRecord
 from sccp.chain.tx import apply_transaction, txid, validate_transaction
 from sccp.chess.engines import ScriptedEngine
-from sccp.config import DEVNET
+from sccp.config import C960, C960_VARIANT, DEVNET
 from sccp.crypto.address import encode_address
-from sccp.crypto.pq import generate_hybrid_keypair, hybrid_sign_domain
+from sccp.crypto.pq import (
+    generate_hybrid_keypair,
+    hybrid_keypair_from_seed,
+    hybrid_sign_domain,
+)
 from sccp.errors import RelayError
 from sccp.miner.engine_miner import EngineMiner, MinerConfig, RelayClient
 from sccp.miner.matchmaker import MATCH_SEATS, Matchmaker, SessionStatus, create_app
@@ -31,12 +35,15 @@ from sccp.protocol.clocks import (
     verify_timeout_claim,
 )
 from sccp.protocol.models import (
+    Beacon,
+    MatchCertificate,
     MoveMessage,
     SignedMove,
     TimeoutClaim,
     Transaction,
     TxType,
 )
+from sccp.protocol.pairing import RosterEntry
 from sccp.protocol.transcript import certificate_payload
 from sccp.serialization import Domain
 from sccp.transport import client_for
@@ -752,3 +759,117 @@ def test_a_miner_without_witness_keys_refuses_the_flag(signed_match: Any) -> Non
     assert settled.claims == ()
     assert match_id not in white.claims
     assert any("does not verify" in reason for reason in white.refusals)
+
+
+def _chess960_relay(
+    *,
+    time: FakeTime,
+    witness: Any,
+    store: Path | None = None,
+) -> tuple[Matchmaker, dict[str, Any]]:
+    keypairs = [hybrid_keypair_from_seed(bytes([60 + index]) * 32) for index in range(2)]
+    addresses = [encode_address(keypair.public_key_bytes, DEVNET) for keypair in keypairs]
+    roster = [
+        RosterEntry(address=address, max_games=3, variant=C960_VARIANT) for address in addresses
+    ]
+    public_keys = {
+        address: keypair.public_key_hex
+        for address, keypair in zip(addresses, keypairs, strict=True)
+    }
+    engines = {address: "mock-v1:test" for address in addresses}
+    beacon = Beacon(
+        network=DEVNET.network_id,
+        epoch=3,
+        hash="ef" * 32,
+        block_hash="12" * 32,
+    )
+    relay = Matchmaker(
+        DEVNET,
+        beacon=beacon,
+        roster=roster,
+        public_keys=public_keys,
+        engines=engines,
+        variants={C960_VARIANT: C960},
+        store=store,
+        clock=time.now_seconds,
+        clock_ms=time.now_ms,
+        timeout_seconds=300,
+        witness_keypair=witness,
+    )
+    relay.set_witness_coverage(DEVNET.clock_witness_quorum + MATCH_SEATS)
+    return relay, {address: keypair for address, keypair in zip(addresses, keypairs, strict=True)}
+
+
+def _open_chess960_session(
+    client: TestClient, relay: Matchmaker, keypairs: dict[str, Any]
+) -> dict[str, Any]:
+    assert relay.open_round(0)
+    view: dict[str, Any] = client.get("/v1/matches").json()[0]
+    assert view["certificate"]["variant"] == C960_VARIANT
+    assert view["san_moves"] == []
+    match_id = view["matchup"]["match_id"]
+    for seat in ("white", "black"):
+        address = view["certificate"][seat]
+        keypair = keypairs[address]
+        certificate = MatchCertificate.model_validate(view["certificate"])
+        signature = hybrid_sign_domain(
+            keypair, Domain.CERTIFICATE, certificate_payload(certificate)
+        ).hex()
+        response = client.post(
+            f"/v1/matches/{match_id}/join",
+            json={
+                "seat": address,
+                "public_key": keypair.public_key_hex,
+                "signature": signature,
+            },
+        )
+        assert response.status_code == 200, response.text
+        view = response.json()
+    assert view["status"] == "active"
+    return view
+
+
+def test_a_chess960_flag_before_the_first_move_is_a_no_show(tmp_path: Path) -> None:
+    """A zero-ply clock expiry must not crash the relay or poison its store.
+
+    Chess960's opening is empty, so a seat can lose on time before any move
+    exists. GameResult requires at least one ply, so a flag here cannot become
+    a time-forfeit result: it abandons the game as a no-show. Before the fix
+    the flag receipt was attached, GameResult validation raised, and every
+    later read of the relay failed in the same place.
+    """
+    time = FakeTime()
+    witness = generate_hybrid_keypair()
+    store = tmp_path / "relay.json"
+    relay, keypairs = _chess960_relay(time=time, witness=witness, store=store)
+    client = TestClient(create_app(relay))
+    view = _open_chess960_session(client, relay, keypairs)
+    match_id = view["matchup"]["match_id"]
+    white = view["certificate"]["white"]
+
+    # Resigning before moving is not a representable result either, and must
+    # be refused without leaving the session half-finished.
+    resigned = client.post(f"/v1/matches/{match_id}/resign", json={"seat": white})
+    assert resigned.status_code == 400
+    assert "before any move" in resigned.json()["detail"]
+    assert client.get(f"/v1/matches/{match_id}").json()["status"] == "active"
+
+    time.advance(FIXED_TIME_CONTROL.initial_ms + 1_000)
+    assert relay.sweep() == []
+
+    abandoned = client.get(f"/v1/matches/{match_id}").json()
+    assert abandoned["status"] == "abandoned"
+    assert abandoned["flagged"] is None
+    assert abandoned["result"] is None
+    assert abandoned["pgn"] is None
+    assert relay.reputation() == {white: 1}
+    assert client.get("/v1/status").status_code == 200
+
+    # The abandoned zero-ply session is persisted and must reload cleanly.
+    restarted, _ = _chess960_relay(time=time, witness=witness, store=store)
+    restarted_client = TestClient(create_app(restarted))
+    assert restarted.sweep() == []
+    assert restarted_client.get("/v1/status").status_code == 200
+    reloaded = restarted_client.get(f"/v1/matches/{match_id}").json()
+    assert reloaded["status"] == "abandoned"
+    assert reloaded["result"] is None

@@ -5,6 +5,44 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
+## [0.79.3] - 2026-12-15
+
+The testnet relay stopped producing new games and answered 502 through
+`/relay/` while the node stayed healthy. The stall was a zero-ply Chess960
+timeout: a Chess960 opening has no moves, so a seat that joined and never moved
+could run its clock to zero at ply 0. The flag path then tried to finish the
+game with a `time_forfeit` result whose `plies` field was 0. `GameResult`
+requires at least one ply (a time-forfeit PGN with no moves is not a game), so
+validation raised inside the sweep after the session had already been marked
+with a flag. Every later read ran the same sweep and failed at the same place;
+the healthcheck saw a failing `/v1/status`, autoheal restarted the relay, and
+the active zero-ply session reloaded from the store only to crash again. The
+result was a relay that stayed unhealthy behind nginx's 502 while the chain and
+node were fine.
+
+A flag at ply 0 is now a no-show, not a forfeit: the session is abandoned, the
+flagged seat's no-show count is incremented, and no result, PGN, or flag
+receipt is written. `_finish_locked` also refuses to finish a zero-ply game, so
+a resignation before the first move returns a clear relay error instead of
+tripping the same validation, and the relay's background service loop now logs
+and survives unexpected exceptions instead of dying silently.
+
+### Fixed
+
+- **A Chess960 timeout before the first move crashed every relay read
+  (`miner/matchmaker.py`).** `_flag_locked` abandons a zero-ply clock expiry as
+  a no-show and `_finish_locked` guards against zero-ply results. Pinned by
+  `tests/unit/test_relay_timed.py::test_a_chess960_flag_before_the_first_move_is_a_no_show`.
+- **The relay's service thread died on non-`SccpError` exceptions
+  (`cli/matchmaker.py`).** The sweep loop now reports unexpected failures and
+  keeps running.
+
+### Operational
+
+- Restart/redeploy the testnet relay so any active zero-ply Chess960 session in
+  `relay-state.json` is swept to `abandoned`; new games resume on the next
+  round.
+
 ## [0.79.2] - 2026-12-14
 
 The testnet still opened no new games, and the remaining cause was a wedged

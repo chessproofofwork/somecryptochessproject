@@ -55,6 +55,7 @@ from sccp.crypto.pq import (
     require_pq,
 )
 from sccp.errors import ClockError, KeyEncodingError, RelayError
+from sccp.miner.relay_store import clock_from_document, clock_to_document
 from sccp.protocol.clocks import (
     DEFAULT_LAG_GRACE_MS,
     MatchClock,
@@ -89,7 +90,6 @@ from sccp.protocol.models import (
     RosterMember,
     StreamCheckpoint,
     TerminationValue,
-    TimeControl,
     Transcript,
 )
 from sccp.protocol.pairing import RosterEntry, pair
@@ -196,48 +196,6 @@ class RoundRequest(ProtocolModel):
     round: int = Field(ge=0)
 
 
-def _clock_document(clock: MatchClock | None) -> dict[str, object] | None:
-    """Serialize a live clock for the JSON store."""
-    if clock is None:
-        return None
-    return {
-        "white_ms": clock.white_ms,
-        "black_ms": clock.black_ms,
-        "turn": clock.turn,
-        "turn_started_at_ms": clock.turn_started_at_ms,
-        "lag_grace_ms": clock.lag_grace_ms,
-        "started": clock.started,
-        "ply": clock.ply,
-    }
-
-
-def _clock_from_document(document: object, control: TimeControl) -> MatchClock | None:
-    """Rebuild a clock from the JSON store, rejecting nonsense values."""
-    if document is None:
-        return None
-    if not isinstance(document, Mapping):
-        raise RelayError("stored match clock is malformed")
-    turn = document.get("turn")
-    if turn not in ("white", "black"):
-        raise RelayError("stored match clock has an invalid turn")
-    try:
-        ply = int(document.get("ply", 0))
-        if ply < 0:
-            raise ValueError("ply must not be negative")
-        return MatchClock(
-            control=control,
-            white_ms=int(document["white_ms"]),
-            black_ms=int(document["black_ms"]),
-            turn=turn,
-            turn_started_at_ms=int(document["turn_started_at_ms"]),
-            lag_grace_ms=int(document.get("lag_grace_ms", DEFAULT_LAG_GRACE_MS)),
-            started=bool(document.get("started", True)),
-            ply=ply,
-        )
-    except (KeyError, TypeError, ValueError) as exc:
-        raise RelayError(f"stored match clock is invalid: {exc}") from None
-
-
 @dataclass(slots=True)
 class MatchSession:
     """One relayed game. ``san_moves`` includes the opening prefix."""
@@ -302,7 +260,7 @@ class MatchSession:
             "last_seen_at": self.last_seen_at,
             "result": self.result.model_dump(mode="json") if self.result else None,
             "pgn": self.pgn,
-            "clock": _clock_document(self.clock),
+            "clock": clock_to_document(self.clock),
             "receipts": [receipt.model_dump(mode="json") for receipt in self.receipts],
             "flag": self.flag.model_dump(mode="json") if self.flag else None,
         }
@@ -330,7 +288,7 @@ class MatchSession:
             result = GameResult.model_validate(raw_result) if raw_result else None
             raw_pgn = document.get("pgn")
             pgn = str(raw_pgn) if raw_pgn is not None else None
-            clock = _clock_from_document(document.get("clock"), certificate.time_control)
+            clock = clock_from_document(document.get("clock"), certificate.time_control)
             raw_receipts = document.get("receipts") or []
             if not isinstance(raw_receipts, list):
                 raise RelayError("receipts must be a list")
@@ -861,10 +819,12 @@ class Matchmaker:
     def _flag_locked(self, session: MatchSession, now_ms: int) -> bool:
         """Flag a seat whose clock reached zero and finish the match.
 
-        Returns ``False`` when no clock has run out. The flag receipt is signed
-        by the relay's witness key, so the opponent can settle the game on chain
-        with a ``timeout_claim`` even though the flagged seat never
-        answered (PROTOCOL.md sections 8.4 and 10.4).
+        Returns ``False`` when no clock has run out. A flag at ply 0 is a
+        no-show instead: the game is abandoned because no result can have zero
+        plies. Otherwise the flag receipt is signed by the relay's witness key,
+        so the opponent can settle the game on chain with a ``timeout_claim``
+        even though the flagged seat never answered (PROTOCOL.md sections 8.4
+        and 10.4).
         """
         clock = session.clock
         if session.status is not SessionStatus.ACTIVE or clock is None:
@@ -872,8 +832,23 @@ class Matchmaker:
         flagged = clock.flag(now_ms)
         if flagged is None:
             return False
-        clocks = clock.snapshot(now_ms)
         seat = session.certificate.white if flagged == "white" else session.certificate.black
+        if not session.san_moves:
+            # A flag at ply 0 is a no-show, not a forfeited game. A Chess960
+            # opening is empty, so the side to move can lose on time before a
+            # single move exists; GameResult requires plies >= 1, and a
+            # time_forfeit PGN without moves is not a game. Abandoning here is
+            # also what keeps the flag path from poisoning every later read.
+            clock.stop(now_ms)
+            session.status = SessionStatus.ABANDONED
+            self._no_shows[seat] = self._no_shows.get(seat, 0) + 1
+            logger.warning(
+                "match %s: %s flagged before any move; abandoning as a no-show",
+                session.matchup.match_id,
+                flagged,
+            )
+            return True
+        clocks = clock.snapshot(now_ms)
         receipt = FlagReceipt(
             match_id=session.matchup.match_id,
             ply=len(session.san_moves),
@@ -907,6 +882,13 @@ class Matchmaker:
         *,
         now_ms: int | None = None,
     ) -> None:
+        if not session.san_moves:
+            # GameResult.plies is >= 1 and a result cannot hash an empty SAN
+            # list; a zero-ply finish is a no-show (handled by _flag_locked) or
+            # a request that cannot be represented, never a finished game.
+            raise RelayError(
+                f"match {session.matchup.match_id} cannot finish before any move is played"
+            )
         if now_ms is not None and session.clock is not None:
             session.clock.stop(now_ms)
         session.pgn = render_transcript_pgn(
