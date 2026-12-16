@@ -27,16 +27,10 @@ from typing import Final
 
 from sccp.chain.difficulty import Difficulty, initial_difficulty
 from sccp.chain.state_tree import StateProof, StateTree
+from sccp.chain.timeout_record import TimeoutClaimRecord
 from sccp.config import NetworkParams, VariantParams
 from sccp.errors import ConfigError, StateError
-from sccp.protocol.models import (
-    Availability,
-    Beacon,
-    ClockEvidence,
-    MatchCertificate,
-    RosterMember,
-    SignedMove,
-)
+from sccp.protocol.models import Availability, Beacon, RosterMember
 from sccp.serialization import canonical_json, merkle_root_hex
 
 ZERO_HASH: Final = "00" * 32
@@ -824,69 +818,6 @@ class EpochRecord:
 
 
 @dataclass(slots=True)
-class TimeoutClaimRecord:
-    """A timeout claim and its dispute/finalisation lifecycle."""
-
-    claim_id: str
-    claimant: str
-    accused: str
-    match_id: str
-    opened_height: int
-    deadline_height: int
-    certificate: MatchCertificate
-    clock_evidence: ClockEvidence
-    last_move: SignedMove
-    disputed_height: int | None = None
-    finalised_height: int | None = None
-
-    @property
-    def open(self) -> bool:
-        """Whether the claim is neither disputed nor finalised."""
-        return self.disputed_height is None and self.finalised_height is None
-
-    def as_dict(self) -> dict[str, object]:
-        """Canonical mapping for snapshots."""
-        return {
-            "claim_id": self.claim_id,
-            "claimant": self.claimant,
-            "accused": self.accused,
-            "match_id": self.match_id,
-            "opened_height": self.opened_height,
-            "deadline_height": self.deadline_height,
-            "certificate": self.certificate.model_dump(mode="json"),
-            "clock_evidence": self.clock_evidence.model_dump(mode="json"),
-            "last_move": self.last_move.model_dump(mode="json"),
-            "disputed_height": self.disputed_height,
-            "finalised_height": self.finalised_height,
-        }
-
-    @classmethod
-    def from_dict(cls, document: Mapping[str, object]) -> TimeoutClaimRecord:
-        """Rebuild a claim record from :meth:`as_dict` output."""
-        return cls(
-            claim_id=str(document["claim_id"]),
-            claimant=str(document["claimant"]),
-            accused=str(document["accused"]),
-            match_id=str(document["match_id"]),
-            opened_height=_as_int(document.get("opened_height"), "opened_height"),
-            deadline_height=_as_int(document.get("deadline_height"), "deadline_height"),
-            certificate=MatchCertificate.model_validate(document["certificate"]),
-            clock_evidence=ClockEvidence.model_validate(document["clock_evidence"]),
-            last_move=SignedMove.model_validate(document["last_move"]),
-            disputed_height=(
-                None
-                if document.get("disputed_height") is None
-                else _as_int(document.get("disputed_height"), "disputed_height")
-            ),
-            finalised_height=(
-                None
-                if document.get("finalised_height") is None
-                else _as_int(document.get("finalised_height"), "finalised_height")
-            ),
-        )
-
-
-@dataclass(slots=True)
 class State:
     """The complete ledger state after applying a block.
 
@@ -915,6 +846,12 @@ class State:
     """``epoch -> {miner: nonce}`` revealed during the previous epoch."""
     witnesses: dict[str, WitnessRecord] = field(default_factory=dict)
     timeout_claims: dict[str, TimeoutClaimRecord] = field(default_factory=dict)
+    timeout_claim_attempts: dict[str, str] = field(default_factory=dict)
+    """``match_id -> claim_id`` for every match that ever opened a timeout claim.
+
+    A claim record is pruned after its settlement horizon, but re-claiming the
+    same match is never allowed: this map is the durable one-attempt marker.
+    """
     difficulty: Difficulty | None = None
     last_k_change_height: int | None = None
     timestamps: list[int] = field(default_factory=list)
@@ -1663,6 +1600,11 @@ class State:
                 claim_id: record.as_dict()
                 for claim_id, record in sorted(self.timeout_claims.items())
             },
+            **(
+                {"timeout_claim_attempts": dict(sorted(self.timeout_claim_attempts.items()))}
+                if self.timeout_claim_attempts
+                else {}
+            ),
             "difficulty": self.difficulty.as_dict() if self.difficulty else None,
             "last_k_change_height": self.last_k_change_height,
             "timestamps": list(self.timestamps),
@@ -1724,6 +1666,9 @@ class State:
         reveals_raw = _as_mapping(document.get("reveals"), "reveals")
         witnesses_raw = _as_mapping(document.get("witnesses"), "witnesses")
         claims_raw = _as_mapping(document.get("timeout_claims"), "timeout_claims")
+        attempts_raw = _as_mapping(
+            document.get("timeout_claim_attempts", {}), "timeout_claim_attempts"
+        )
         pools_raw = _as_mapping(document.get("pools", {}), "pools")
         htlcs_raw = _as_mapping(document.get("htlcs", {}), "htlcs")
         commits_raw = _as_mapping(document.get("swap_commits", {}), "swap_commits")
@@ -1840,6 +1785,9 @@ class State:
             reveals=reveals,
             witnesses=witnesses,
             timeout_claims=claims,
+            timeout_claim_attempts={
+                str(match_id): str(claim_id) for match_id, claim_id in attempts_raw.items()
+            },
             difficulty=difficulty,
             last_k_change_height=(
                 None
@@ -1884,6 +1832,7 @@ class State:
             reveals={epoch: dict(entries) for epoch, entries in self.reveals.items()},
             witnesses=dict(self.witnesses),
             timeout_claims=_copy.deepcopy(self.timeout_claims),
+            timeout_claim_attempts=dict(self.timeout_claim_attempts),
             timestamps=list(self.timestamps),
             proof_counts=list(self.proof_counts),
             minted_assets=dict(self.minted_assets),

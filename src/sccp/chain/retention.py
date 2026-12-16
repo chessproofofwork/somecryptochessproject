@@ -68,6 +68,10 @@ def prune_settled_timeout_claims(state: State, height: int, *, retention: int) -
         raise StateError("the timeout claim retention must be at least one block")
     stale: list[str] = []
     for claim_id, record in state.timeout_claims.items():
+        if record.dispute_bond > 0:
+            # A held bond must be released (or burned) before its record can be
+            # forgotten; ``release_dispute_bonds`` runs before this sweep.
+            continue
         resolved = record.disputed_height
         if record.finalised_height is not None:
             resolved = record.finalised_height

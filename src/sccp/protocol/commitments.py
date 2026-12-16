@@ -145,6 +145,18 @@ def clock_root(
     )
 
 
+def receipt_root(network: str, receipt: MoveReceipt) -> str:
+    """The root of one accepted-move receipt used by a timeout dispute.
+
+    A dispute has to prove that the relay/witness quorum accepted the move the
+    accused claims was played, rather than the accused simply signing a move
+    offline. The receipt's Ed25519 witness signatures are anchored by a hybrid
+    ``StreamCheckpoint`` over this one-leaf fold, exactly as a flag bundle anchors
+    its clock window.
+    """
+    return fold([receipt_leaf(network, receipt)])
+
+
 def checkpoint_payload(checkpoint: StreamCheckpoint) -> dict[str, object]:
     """The payload a witness hybrid-signs to attest a stream root."""
     return {
@@ -165,5 +177,6 @@ __all__ = [
     "move_leaf",
     "move_root",
     "receipt_leaf",
+    "receipt_root",
     "seat_for_ply",
 ]

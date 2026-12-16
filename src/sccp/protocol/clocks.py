@@ -50,6 +50,7 @@ from sccp.protocol.commitments import (
     clock_root,
     evidence_root,
     receipt_leaf,
+    receipt_root,
 )
 from sccp.protocol.models import (
     MAX_CLOCK_MS,
@@ -685,6 +686,23 @@ def clock_window(receipts: Sequence[MoveReceipt]) -> tuple[MoveReceipt, ...]:
     return tuple(receipts[-CLOCK_EVIDENCE_PLIES:])
 
 
+def build_receipt_checkpoint(
+    receipt: MoveReceipt,
+    *,
+    signers: Iterable[tuple[str, HybridKeypair]],
+    network: str,
+) -> StreamCheckpoint:
+    """Hybrid-checkpoint one accepted-move receipt for a timeout dispute."""
+    return build_checkpoint(
+        network=network,
+        kind="receipt",
+        match_id=receipt.match_id,
+        ply=receipt.ply,
+        root=receipt_root(network, receipt),
+        signers=signers,
+    )
+
+
 def build_clock_evidence(
     *,
     time_control: TimeControl,
@@ -1143,6 +1161,7 @@ __all__ = [
     "Clock",
     "MatchClock",
     "ReceiptT",
+    "build_receipt_checkpoint",
     "clock_receipt_payload",
     "flag_result",
     "independent_witness_keys",

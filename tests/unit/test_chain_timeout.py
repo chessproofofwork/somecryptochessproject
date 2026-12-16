@@ -3,19 +3,22 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
 
 from sccp.chain import retention, timeout
+from sccp.chain.block import apply_block_body
 from sccp.chain.mempool import Mempool
 from sccp.chain.state import State, WitnessRecord, epoch_end_height
 from sccp.chain.tx import apply_transaction, sign_transaction, txid, validate_transaction
 from sccp.config import DEVNET, NetworkParams
-from sccp.errors import StateError, TimeoutClaimError
+from sccp.errors import StateError, TimeoutClaimError, TxValidationError
 from sccp.protocol.clocks import (
     FIXED_TIME_CONTROL,
     build_clock_evidence,
+    build_receipt_checkpoint,
     move_payload,
     sign_move,
     sign_receipt,
@@ -202,13 +205,22 @@ def test_a_claim_needs_a_registered_witness_signature(
         timeout.validate_claim(timeout_state, forged, HEIGHT)
 
 
-def test_one_open_claim_per_match(signed_match: Any, timeout_state: State) -> None:
+def test_one_claim_attempt_per_match(signed_match: Any, timeout_state: State) -> None:
     first = _claim_tx(signed_match, evidence=_flag_evidence(signed_match))
     validate_transaction(first, timeout_state.params, timeout_state, height=HEIGHT)
     apply_transaction(timeout_state, first, height=HEIGHT)
 
     second = _claim_tx(signed_match, evidence=_flag_evidence(signed_match), nonce=1)
-    with pytest.raises(TimeoutClaimError, match="already has an open timeout claim"):
+    with pytest.raises(TimeoutClaimError, match="already has a timeout claim"):
+        timeout.validate_claim(timeout_state, second, HEIGHT)
+
+    # A dispute does not reset the attempt: the record stays, and the durable
+    # marker survives even after pruning removes it.
+    record = timeout_state.timeout_claims[txid(first)]
+    record.disputed_height = HEIGHT + 1
+    record.dispute_bond = 0
+    del timeout_state.timeout_claims[record.claim_id]
+    with pytest.raises(TimeoutClaimError, match="already has a timeout claim"):
         timeout.validate_claim(timeout_state, second, HEIGHT)
 
 
@@ -224,25 +236,47 @@ def _dispute_tx(
     match: Any,
     claim_id: str,
     *,
-    evidence: ClockEvidence,
     signer: str | None = None,
     ply: int | None = None,
     nonce: int = 0,
     signature: str | None = None,
+    san: str = "Nf6",
+    received_at_ms: int = 1_000_001,
+    receipt_signer: str = "carol",
 ) -> Transaction:
-    """The accused's answer: a later move of its own."""
+    """The accused's answer: the next move plus its witness-signed receipt."""
     certificate = match.certificate
     account = match.accounts[signer or _owner(match, certificate.black)]
+    move_ply = ply if ply is not None else len(certificate.opening.moves) + 1
     message = sign_move(
         SignedMove(
             network=certificate.network,
             match_id=certificate.match_id,
             seat=certificate.black,
-            ply=ply if ply is not None else len(certificate.opening.moves) + 1,
-            san="Nf6",
+            ply=move_ply,
+            san=san,
             signature="00" * 64,
         ),
         account.keypair,
+    )
+    witness = match.accounts[receipt_signer]
+    receipt = sign_receipt(
+        MoveReceipt(
+            match_id=certificate.match_id,
+            ply=move_ply,
+            seat=certificate.black,
+            san=san,
+            received_at_ms=received_at_ms,
+            white_ms=1_500_000,
+            black_ms=1_400_000,
+        ),
+        witness.keypair,
+        network=certificate.network,
+    )
+    checkpoint = build_receipt_checkpoint(
+        receipt,
+        signers=((witness.address, witness.keypair),),
+        network=certificate.network,
     )
     tx = Transaction(
         network=certificate.network,
@@ -254,7 +288,36 @@ def _dispute_tx(
             "claim_id": claim_id,
             "move": move_payload(message) | {"signature": signature or message.signature},
             "move_signature": signature or message.signature,
-            "clock_evidence": evidence.model_dump(mode="json", by_alias=True),
+            "receipt": receipt.model_dump(mode="json", by_alias=True),
+            "checkpoint": checkpoint.model_dump(mode="json", by_alias=True),
+            "public_key": account.keypair.public_key_hex,
+        },
+    )
+    return sign_transaction(account.keypair, tx)
+
+
+def _answer_tx(
+    match: Any,
+    claim_id: str,
+    *,
+    evidence: ClockEvidence | None = None,
+    signer: str | None = None,
+    nonce: int = 0,
+) -> Transaction:
+    """The claimant's rebuttal to a pending dispute."""
+    certificate = match.certificate
+    account = match.accounts[signer or _owner(match, certificate.white)]
+    tx = Transaction(
+        network=certificate.network,
+        type=TxType.TIMEOUT_ANSWER,
+        sender=account.address,
+        nonce=nonce,
+        fee=DEVNET.min_fee,
+        payload={
+            "claim_id": claim_id,
+            "clock_evidence": (evidence or _flag_evidence(match)).model_dump(
+                mode="json", by_alias=True
+            ),
             "public_key": account.keypair.public_key_hex,
         },
     )
@@ -319,41 +382,141 @@ def test_the_accused_dispute_cancels_the_claim(open_claim: tuple[State, Any, str
     state, match, claim_id = open_claim
     record = state.timeout_claims[claim_id]
     assert record.accused == match.certificate.black
-    before = state.account(record.claimant).balance
+    claimant_before = state.account(record.claimant).balance
+    accused_before = state.account(record.accused).balance
 
-    tx = _dispute_tx(match, claim_id, evidence=_flag_evidence(match))
+    tx = _dispute_tx(match, claim_id)
     validate_transaction(tx, state.params, state, height=HEIGHT + 1)
     apply_transaction(state, tx, height=HEIGHT + 1)
 
     assert record.disputed_height == HEIGHT + 1
+    assert record.dispute_deadline_height == HEIGHT + 1 + DEVNET.timeout_dispute_window
+    assert record.dispute_bond == DEVNET.timeout_dispute_bond
     assert record.open is False
-    # A claim holds no bond, so a dispute moves no money back.
-    assert state.account(record.claimant).balance == before
+    assert state.account(record.claimant).balance == claimant_before
+    assert (
+        state.account(record.accused).balance
+        == accused_before - DEVNET.min_fee - DEVNET.timeout_dispute_bond
+    )
     with pytest.raises(TimeoutClaimError, match="was disputed"):
         timeout.finalise_claim(state, claim_id, HEIGHT + DEVNET.timeout_dispute_window + 1)
 
 
+def test_an_unanswered_dispute_returns_its_bond_after_the_window(
+    open_claim: tuple[State, Any, str],
+) -> None:
+    state, match, claim_id = open_claim
+    record = state.timeout_claims[claim_id]
+    tx = _dispute_tx(match, claim_id)
+    apply_transaction(state, tx, height=HEIGHT + 1)
+    accused_before = state.account(record.accused).balance
+    deadline = record.dispute_deadline_height
+    assert deadline is not None
+
+    assert timeout.release_dispute_bonds(state, deadline) == 0
+    assert record.dispute_bond == DEVNET.timeout_dispute_bond
+    assert timeout.release_dispute_bonds(state, deadline + 1) == DEVNET.timeout_dispute_bond
+    assert record.dispute_bond == 0
+    assert state.account(record.accused).balance == accused_before + DEVNET.timeout_dispute_bond
+    # An upheld dispute is still final: the claim can never settle.
+    with pytest.raises(TimeoutClaimError, match="was disputed"):
+        timeout.finalise_claim(state, claim_id, deadline + 2)
+
+
+def test_a_block_releases_an_unanswered_dispute_bond(
+    open_claim: tuple[State, Any, str],
+) -> None:
+    state, match, claim_id = open_claim
+    record = state.timeout_claims[claim_id]
+    apply_transaction(state, _dispute_tx(match, claim_id), height=HEIGHT + 1)
+    deadline = record.dispute_deadline_height
+    assert deadline is not None
+    before = state.account(record.accused).balance
+
+    apply_block_body(
+        state,
+        state.params,
+        cast("Any", SimpleNamespace(height=deadline + 1)),
+    )
+
+    assert record.dispute_bond == 0
+    assert state.account(record.accused).balance == before + DEVNET.timeout_dispute_bond
+
+
+def test_dispute_state_and_claim_attempts_survive_a_snapshot(
+    open_claim: tuple[State, Any, str],
+) -> None:
+    state, match, claim_id = open_claim
+    apply_transaction(state, _dispute_tx(match, claim_id), height=HEIGHT + 1)
+    restored = State.from_snapshot(state.params, state.snapshot())
+    record = restored.timeout_claims[claim_id]
+
+    assert restored.timeout_claim_attempts[record.match_id] == claim_id
+    assert record.disputed_height == HEIGHT + 1
+    assert record.dispute_deadline_height == HEIGHT + 1 + DEVNET.timeout_dispute_window
+    assert record.dispute_bond == DEVNET.timeout_dispute_bond
+    assert record.dispute_receipt is not None
+    assert record.dispute_checkpoint is not None
+    assert restored.copy().timeout_claim_attempts == restored.timeout_claim_attempts
+
+
+def test_the_claimant_can_answer_a_baseless_dispute_and_slash_its_bond(
+    open_claim: tuple[State, Any, str],
+) -> None:
+    state, match, claim_id = open_claim
+    record = state.timeout_claims[claim_id]
+    dispute = _dispute_tx(match, claim_id, received_at_ms=1_000_001)
+    apply_transaction(state, dispute, height=HEIGHT + 1)
+    accused_after_dispute = state.account(record.accused).balance
+    burned_before = state.burned
+
+    answer = _answer_tx(match, claim_id, nonce=1)
+    validate_transaction(answer, state.params, state, height=HEIGHT + 2)
+    apply_transaction(state, answer, height=HEIGHT + 2)
+
+    assert record.dispute_answered_height == HEIGHT + 2
+    assert record.dispute_bond == 0
+    assert state.burned == burned_before + DEVNET.timeout_dispute_bond
+    assert state.account(record.accused).balance == accused_after_dispute
+    # The baseless dispute no longer blocks finalisation once the claim deadline
+    # has passed.
+    closed = timeout.finalise_claim(state, claim_id, max(record.deadline_height, HEIGHT + 2) + 1)
+    assert closed.finalised_height == max(record.deadline_height, HEIGHT + 2) + 1
+
+
+def test_an_answer_cannot_rebut_a_move_accepted_before_the_flag(
+    open_claim: tuple[State, Any, str],
+) -> None:
+    state, match, claim_id = open_claim
+    dispute = _dispute_tx(match, claim_id, received_at_ms=999_999)
+    apply_transaction(state, dispute, height=HEIGHT + 1)
+
+    with pytest.raises(TimeoutClaimError, match="does not prove"):
+        timeout.validate_answer(state, _answer_tx(match, claim_id), HEIGHT + 2)
+
+
 def test_only_the_accused_may_dispute(open_claim: tuple[State, Any, str]) -> None:
     state, match, claim_id = open_claim
-    tx = _dispute_tx(match, claim_id, evidence=_flag_evidence(match), signer="carol")
+    tx = _dispute_tx(match, claim_id, signer="carol")
     with pytest.raises(TimeoutClaimError, match="only the accused seat"):
         timeout.validate_dispute(state, tx, HEIGHT + 1)
 
 
 def test_a_dispute_must_be_timely_and_later(open_claim: tuple[State, Any, str]) -> None:
     state, match, claim_id = open_claim
-    evidence = _flag_evidence(match)
     late = HEIGHT + DEVNET.timeout_dispute_window + 1
     with pytest.raises(TimeoutClaimError, match="closed at height"):
-        timeout.validate_dispute(state, _dispute_tx(match, claim_id, evidence=evidence), late)
+        timeout.validate_dispute(state, _dispute_tx(match, claim_id), late)
 
     stale = len(match.certificate.opening.moves)
     with pytest.raises(TimeoutClaimError, match="not after the claimed last move"):
-        timeout.validate_dispute(
-            state, _dispute_tx(match, claim_id, evidence=evidence, ply=stale), HEIGHT + 1
-        )
+        timeout.validate_dispute(state, _dispute_tx(match, claim_id, ply=stale), HEIGHT + 1)
 
-    forged = _dispute_tx(match, claim_id, evidence=evidence, signature="00" * 64)
+    future = len(match.certificate.opening.moves) + 2
+    with pytest.raises(TimeoutClaimError, match="expected the next ply"):
+        timeout.validate_dispute(state, _dispute_tx(match, claim_id, ply=future), HEIGHT + 1)
+
+    forged = _dispute_tx(match, claim_id, signature="00" * 64)
     with pytest.raises(TimeoutClaimError, match="does not verify"):
         timeout.validate_dispute(state, forged, HEIGHT + 1)
 
@@ -770,7 +933,7 @@ def test_a_claim_with_two_empty_clocks_proves_nothing(
 
 def test_a_dispute_payload_must_be_well_shaped(open_claim: tuple[State, Any, str]) -> None:
     state, match, claim_id = open_claim
-    tx = _dispute_tx(match, claim_id, evidence=_flag_evidence(match))
+    tx = _dispute_tx(match, claim_id)
     unknown = _repayload(tx, note="hi")
     with pytest.raises(TimeoutClaimError, match="unknown timeout_dispute payload fields"):
         timeout.validate_dispute(state, unknown, HEIGHT + 1)
@@ -778,14 +941,67 @@ def test_a_dispute_payload_must_be_well_shaped(open_claim: tuple[State, Any, str
         timeout.validate_dispute(state, _repayload(tx, claim_id="ab" * 32), HEIGHT + 1)
     with pytest.raises(TimeoutClaimError, match="must be an object"):
         timeout.validate_dispute(state, _repayload(tx, move=7), HEIGHT + 1)
+    with pytest.raises(TimeoutClaimError, match="must be an object"):
+        timeout.validate_dispute(state, _repayload(tx, receipt=7), HEIGHT + 1)
+    with pytest.raises(TimeoutClaimError, match="must be an object"):
+        timeout.validate_dispute(state, _repayload(tx, checkpoint=7), HEIGHT + 1)
+
+
+def test_a_dispute_requires_a_witness_signed_receipt_and_checkpoint(
+    open_claim: tuple[State, Any, str],
+) -> None:
+    state, match, claim_id = open_claim
+    tx = _dispute_tx(match, claim_id)
+
+    unsigned = cast("dict[str, object]", _payload_of(tx)["receipt"])
+    witnesses = cast("list[dict[str, object]]", unsigned["witnesses"])
+    stripped = {
+        **unsigned,
+        "witnesses": [dict(item, witness=match.certificate.white) for item in witnesses],
+    }
+    with pytest.raises(TimeoutClaimError, match="witness verification"):
+        timeout.validate_dispute(state, _repayload(tx, receipt=stripped), HEIGHT + 1)
+
+    receipt = cast("dict[str, object]", _payload_of(tx)["receipt"])
+    wrong_san = _repayload(tx, receipt={**receipt, "san": "Nc6"})
+    with pytest.raises(TimeoutClaimError, match="SAN does not match"):
+        timeout.validate_dispute(state, wrong_san, HEIGHT + 1)
+
+    checkpoint = cast("dict[str, object]", _payload_of(tx)["checkpoint"])
+    wrong_kind = _repayload(tx, checkpoint={**checkpoint, "kind": "clock"})
+    with pytest.raises(TimeoutClaimError, match="checkpoint kind"):
+        timeout.validate_dispute(state, wrong_kind, HEIGHT + 1)
+
+    wrong_root = _repayload(tx, checkpoint={**checkpoint, "root": "ab" * 32})
+    with pytest.raises(TimeoutClaimError, match="does not cover the receipt"):
+        timeout.validate_dispute(state, wrong_root, HEIGHT + 1)
+
+
+def test_a_dispute_requires_the_configured_bond(open_claim: tuple[State, Any, str]) -> None:
+    state, match, claim_id = open_claim
+    accused = match.certificate.black
+    original = state.account(accused).balance
+    state.account(accused).balance = DEVNET.min_fee + DEVNET.timeout_dispute_bond - 1
+    tx = _dispute_tx(match, claim_id)
+    with pytest.raises(TxValidationError, match="timeout dispute bond"):
+        validate_transaction(tx, state.params, state, height=HEIGHT + 1)
+
+    # Exactly fee + bond is enough: validation and application must agree at the
+    # edge, including the applier running after the fee was debited.
+    state.account(accused).balance = DEVNET.min_fee + DEVNET.timeout_dispute_bond
+    validate_transaction(tx, state.params, state, height=HEIGHT + 1)
+    apply_transaction(state, tx, height=HEIGHT + 1)
+    assert state.account(accused).balance == 0
+    assert state.timeout_claims[claim_id].dispute_bond == DEVNET.timeout_dispute_bond
+    state.account(accused).balance = original
 
 
 def test_a_resolved_claim_cannot_be_disputed_twice(open_claim: tuple[State, Any, str]) -> None:
     """Disputing is one answer per claim; a second one is a replay of a settled rule."""
     state, match, claim_id = open_claim
-    first = _dispute_tx(match, claim_id, evidence=_flag_evidence(match))
+    first = _dispute_tx(match, claim_id)
     apply_transaction(state, first, height=HEIGHT + 1)
-    second = _dispute_tx(match, claim_id, evidence=_flag_evidence(match), nonce=1)
+    second = _dispute_tx(match, claim_id, nonce=1)
     with pytest.raises(TimeoutClaimError, match="already resolved"):
         timeout.validate_dispute(state, second, HEIGHT + 1)
 
@@ -795,7 +1011,7 @@ def test_a_dispute_move_must_be_a_later_move_of_this_match(
 ) -> None:
     """The answer is a move, so it has to be *this* game's next move by the accused."""
     state, match, claim_id = open_claim
-    tx = _dispute_tx(match, claim_id, evidence=_flag_evidence(match))
+    tx = _dispute_tx(match, claim_id)
     move = cast("dict[str, object]", _payload_of(tx)["move"])
 
     wrong_match = _repayload(tx, move={**move, "match_id": "ab" * 32})
@@ -806,7 +1022,7 @@ def test_a_dispute_move_must_be_a_later_move_of_this_match(
     with pytest.raises(TimeoutClaimError, match="signed by the accused seat"):
         timeout.validate_dispute(state, wrong_seat, HEIGHT + 1)
 
-    earlier = _dispute_tx(match, claim_id, evidence=_flag_evidence(match), ply=1)
+    earlier = _dispute_tx(match, claim_id, ply=1)
     with pytest.raises(TimeoutClaimError, match="not after the claimed last move"):
         timeout.validate_dispute(state, earlier, HEIGHT + 1)
 
@@ -815,7 +1031,7 @@ def test_a_dispute_needs_a_usable_registered_key(open_claim: tuple[State, Any, s
     """Three ways the accused's key can be unusable: absent, malformed, or a bad signature."""
     state, match, claim_id = open_claim
     accused = match.certificate.black
-    tx = _dispute_tx(match, claim_id, evidence=_flag_evidence(match))
+    tx = _dispute_tx(match, claim_id)
     key = state.account(accused).public_key
 
     state.account(accused).public_key = None
@@ -827,12 +1043,52 @@ def test_a_dispute_needs_a_usable_registered_key(open_claim: tuple[State, Any, s
         timeout.validate_dispute(state, tx, HEIGHT + 1)
 
     state.account(accused).public_key = key
-    not_hex = _repayload(
-        _dispute_tx(match, claim_id, evidence=_flag_evidence(match)), move_signature="zz"
-    )
+    not_hex = _repayload(_dispute_tx(match, claim_id), move_signature="zz")
     with pytest.raises(TimeoutClaimError, match="not valid hex"):
         timeout.validate_dispute(state, not_hex, HEIGHT + 1)
 
-    forged = _dispute_tx(match, claim_id, evidence=_flag_evidence(match), signature="00" * 64)
+    forged = _dispute_tx(match, claim_id, signature="00" * 64)
     with pytest.raises(TimeoutClaimError, match="does not verify"):
         timeout.validate_dispute(state, forged, HEIGHT + 1)
+
+
+def test_an_answered_dispute_lets_the_forfeit_proof_settle(
+    open_claim: tuple[State, Any, str],
+) -> None:
+    state, match, claim_id = open_claim
+    record = state.timeout_claims[claim_id]
+    proof = match.proof.model_copy(
+        update={
+            "termination": "time_forfeit",
+            "timeout_claim_id": claim_id,
+            "clock_evidence": record.clock_evidence,
+        }
+    )
+    apply_transaction(
+        state, _dispute_tx(match, claim_id, received_at_ms=1_000_001), height=HEIGHT + 1
+    )
+    pool = Mempool(params=state.params, tip_state=state, proofs={proof.proof_id: proof})
+    settle_height = record.deadline_height + 1
+    assert pool.select_proofs(proof.winner, 1, height=settle_height) == []
+
+    apply_transaction(state, _answer_tx(match, claim_id, nonce=1), height=HEIGHT + 2)
+    pool.reset(state)
+    assert pool.select_proofs(proof.winner, 1, height=settle_height) == [proof]
+
+
+def test_only_the_claimant_may_answer(open_claim: tuple[State, Any, str]) -> None:
+    state, match, claim_id = open_claim
+    dispute = _dispute_tx(match, claim_id, received_at_ms=1_000_001)
+    apply_transaction(state, dispute, height=HEIGHT + 1)
+    with pytest.raises(TimeoutClaimError, match="only the claimant seat"):
+        timeout.validate_answer(state, _answer_tx(match, claim_id, signer="carol"), HEIGHT + 2)
+
+
+def test_an_answer_must_be_timely(open_claim: tuple[State, Any, str]) -> None:
+    state, match, claim_id = open_claim
+    dispute = _dispute_tx(match, claim_id, received_at_ms=1_000_001)
+    apply_transaction(state, dispute, height=HEIGHT + 1)
+    deadline = state.timeout_claims[claim_id].dispute_deadline_height
+    assert deadline is not None
+    with pytest.raises(TimeoutClaimError, match="answer window"):
+        timeout.validate_answer(state, _answer_tx(match, claim_id), deadline + 1)

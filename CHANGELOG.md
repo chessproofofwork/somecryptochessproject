@@ -5,6 +5,28 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
+## [0.80.0] - 2026-12-16
+
+The timeout-dispute path could be abused with a move signed offline: `validate_dispute` checked only a seat signature and a ply greater than the claimed last move, while the claim's later `WinProof` could be denied by an unauthenticated transaction at the cost of one fee. Witness receipts were not required, a disputed claim could be re-opened for a fresh deadline, and there was no way for the claimant to prove that the disputed move was never accepted. This release hardens all four gaps as a consensus change.
+
+### Added
+
+- **`timeout_dispute` now carries acceptance evidence.** The accused's signed move must be at exactly `last_move.ply + 1` with the correct network, seat, turn parity and signature, and must be accompanied by a witness-signed `MoveReceipt` and a hybrid `StreamCheckpoint` of kind `receipt` over `receipt_root(network, receipt)` (`chain/timeout.py`, `protocol/commitments.py`, `protocol/clocks.py`). Both receipts and checkpoint require `clock_witness_quorum` eligible, independent witnesses; a forged offline move has no such receipt.
+- **Optional, slashable dispute bond.** `NetworkParams.timeout_dispute_bond` (10 ZQWX on devnet/testnet/mainnet; part of `rules_hash`) is locked when a dispute is accepted. It is returned after an unanswered answer window via the deterministic block-start sweep (`timeout.release_dispute_bonds`) and burned when the claimant disproves the dispute.
+- **`timeout_answer` rebuttal.** The claimant can answer a pending dispute with flag `clock_evidence` at the disputed ply whose witness-signed `received_at_ms` is no later than the move receipt's. That proves the game was already flagged when the move arrived, so the move was not accepted; the baseless dispute bond is burned and the claim is restored to finalisable (`chain/timeout.py`, `chain/tx.py`, `chain/block.py`, `chain/mempool.py`).
+- **Durable one-claim-attempt-per-match rule.** `State.timeout_claim_attempts` records `match_id -> claim_id` and survives pruning the claim record, so a disputed claim cannot be re-claimed in a war of attrition. Claims and clock-witness registration remain bond-free, keeping the `NO_BOND.md` ethos: only the optional dispute action carries a stake.
+- Pinned receipt-root, dispute-evidence, bond, answer, snapshot and block-sweep tests in `tests/unit/test_chain_timeout.py`.
+
+### Changed
+
+- **Timeout lifecycle and wire formats.** `timeout_dispute` payload keys are now `claim_id`, `move`, `move_signature`, `receipt`, `checkpoint`, `public_key`; `timeout_answer` uses `claim_id`, `clock_evidence`, `public_key`. `StreamCheckpoint.kind` adds `receipt`. `TimeoutClaimRecord` moved to `chain/timeout_record.py` and records the dispute deadline, answer, bond and evidence so snapshots round-trip the full lifecycle.
+- **`rules_hash` moved, so genesis pins and the shipped genesis documents were regenerated.** `timeout_dispute_bond` is consensus-relevant; `genesis/{devnet,mainnet,testnet}.json` and `NetworkParams.genesis_hash` carry the new hashes (devnet `381b6ba3…`, mainnet `3624d3b8…`, testnet `c9d48160…`).
+- Protocol, threat-model, whitepaper, no-bond and economics documentation updated for the new lifecycle and the optional dispute bond.
+
+### Operational
+
+- This is a rule-set change: deploy fresh devnet/testnet genesis documents (or coordinate the reset), and update nodes, relays and fixtures together. Claims remain bond-free; disputes submitted after the upgrade need a witness-signed receipt/checkpoint and must fund `timeout_dispute_bond`.
+
 ## [0.79.4] - 2026-12-16
 
 The testnet still produced almost no new games per epoch even though miners were

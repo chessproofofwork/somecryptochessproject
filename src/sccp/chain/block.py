@@ -876,7 +876,7 @@ def check_proof(  # noqa: C901  complexity 25
             _fail(BlockFailure.PROOFS, "the timeout claim carries a different certificate")
         if claim.claimant != proof.winner:
             _fail(BlockFailure.PROOFS, "the timeout claim was opened by the other seat")
-        if claim.disputed_height is not None:
+        if claim.disputed_without_answer:
             _fail(BlockFailure.PROOFS, "the timeout claim was disputed")
 
     try:
@@ -1121,6 +1121,9 @@ def apply_block_body(
     # drops the same keys at the same height, and none of the maps is a leaf of
     # ``state_root`` -- they change what a node remembers, not the root this block
     # commits.
+    from sccp.chain import timeout
+
+    timeout.release_dispute_bonds(work, header.height)
     prune_settled_timeout_claims(
         work,
         header.height,

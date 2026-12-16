@@ -54,7 +54,7 @@ DEFAULT_MAX_PER_SENDER = 128
 """Default cap on how many transactions one sender may keep pending."""
 
 ONE_SHOT_TYPES: Final[frozenset[TxType]] = frozenset(
-    {TxType.REVEAL, TxType.TIMEOUT_CLAIM, TxType.TIMEOUT_DISPUTE}
+    {TxType.REVEAL, TxType.TIMEOUT_CLAIM, TxType.TIMEOUT_DISPUTE, TxType.TIMEOUT_ANSWER}
 )
 """Transactions an epoch can **lose**, not defer (selection rank 0).
 
@@ -141,7 +141,11 @@ def _waiting_for_its_claim(proof: WinProof, state: State, *, height: int) -> boo
     if proof.termination != "time_forfeit" or proof.timeout_claim_id is None:
         return False
     record = state.timeout_claims.get(proof.timeout_claim_id)
-    return record is None or height <= record.deadline_height
+    if record is None:
+        return True
+    if record.disputed_without_answer:
+        return True
+    return height <= record.deadline_height
 
 
 @dataclass(slots=True)
