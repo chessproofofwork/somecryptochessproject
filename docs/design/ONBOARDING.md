@@ -90,6 +90,10 @@ tail is a hash of a public seed, so no one holds a private key for it and only
 the protocol rules spend it. It is an ordinary account leaf, so its balance is
 committed by `state_root` and survives a restart.
 
+There is no custodian handoff and no template key to replace: the premine those
+keys belonged to was removed on 2026-11-30, and `BOOTSTRAP.md` §2 is pre-11/30
+history. The reserve and the bootstrap window are the only onboarding mechanisms.
+
 `_onboarding_sponsored` (`chain/tx.py`) decides when the reserve, not the
 sender, pays a fee. All four conditions must hold:
 

@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from sccp.config import DEVNET
 from sccp.crypto.pq import hybrid_sign_domain
 from sccp.errors import RelayError
-from sccp.miner.matchmaker import MATCH_SEATS, Matchmaker, SessionStatus, create_app
+from sccp.miner.matchmaker import MATCH_SEATS, Matchmaker, MatchSession, SessionStatus, create_app
 from sccp.node.routes import create_app as create_node_app
 from sccp.protocol.models import GameResult, Transcript
 from sccp.protocol.transcript import (
@@ -176,6 +176,45 @@ def test_match_list_filters_by_status(signed_match) -> None:
     assert [item["matchup"]["match_id"] for item in both] == [match_id]
     assert client.get("/v1/matches?status=finished").json() == []
     assert client.get("/v1/matches?status=nonsense").status_code == 422
+
+
+def test_filtered_listing_does_not_render_excluded_sessions(
+    signed_match, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A filtered poll and the status healthcheck skip finished views.
+
+    Rendering every finished game is what made a relay with thousands of
+    sessions answer a miner poll with tens of megabytes and a healthcheck with
+    a timeout. The filter is applied to sessions before ``view`` is built.
+    """
+    state = _relay(signed_match)
+    view = state.open_round(0)[0].model_dump(mode="json")
+    match_id = view["matchup"]["match_id"]
+    client = TestClient(create_app(state))
+    view = _join(client, signed_match, view)
+    white = view["certificate"]["white"]
+    response = client.post(f"/v1/matches/{match_id}/resign", json={"seat": white})
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "finished"
+
+    rendered: list[str] = []
+    original = MatchSession.view
+
+    def spy(self: MatchSession, now_ms: int) -> Any:
+        rendered.append(self.matchup.match_id)
+        return original(self, now_ms)
+
+    monkeypatch.setattr(MatchSession, "view", spy)
+
+    assert client.get("/v1/matches?status=pending&status=active").json() == []
+    assert rendered == []
+    status = client.get("/v1/status").json()
+    assert status["matches"] == 1
+    assert status["open"] == 0
+    assert rendered == []
+
+    assert len(client.get("/v1/matches").json()) == 1
+    assert rendered == [match_id]
 
 
 def test_relay_rejects_bad_requests(signed_match) -> None:

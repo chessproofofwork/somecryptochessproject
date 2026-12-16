@@ -133,18 +133,32 @@ class VerifiedProof:
     parsed: ParsedGame
 
 
-def verify_win_proof(proof: WinProof, context: ProofContext) -> VerifiedProof:  # noqa: C901  complexity 58
+def verify_win_proof(proof: WinProof, context: ProofContext) -> VerifiedProof:
     """Verify a win proof or raise :class:`ProofVerificationError`.
 
     ``context`` supplies the independent facts: network parameters, the epoch
     beacon, the roster with registered keys, and optionally the opening book and
     already-seen hashes.
     """
+    variant_params = _verify_network_and_variant(proof, context)
+    beacon_bytes = _verify_beacon(proof, context)
+    _verify_certificate(proof, context, variant_params, beacon_bytes)
+    _verify_opening(proof, context, variant_params, beacon_bytes)
+    _verify_roster_and_pairing(proof, context, beacon_bytes)
+    _verify_signatures(proof, context)
+    parsed = _replay_game(proof, context)
+    _verify_replayed_game(proof, parsed)
+    _verify_evidence(proof, context, variant_params, parsed)
+    _verify_proof_id(proof)
+    _verify_uniqueness(proof, context)
+    return VerifiedProof(proof=proof, parsed=parsed)
+
+
+def _verify_network_and_variant(proof: WinProof, context: ProofContext) -> VariantParams:
+    """Bind the proof, certificate and beacon to the network and resolve its variant."""
     params = context.params
     cert = proof.certificate
     beacon = context.beacon
-
-    # 1. Network binding, before anything expensive.
     if proof.network != params.network_id:
         _fail(
             ProofFailure.NETWORK,
@@ -165,21 +179,24 @@ def verify_win_proof(proof: WinProof, context: ProofContext) -> VerifiedProof:  
             ProofFailure.BEACON,
             f"beacon is for epoch {beacon.epoch}, proof claims epoch {proof.epoch}",
         )
-    try:
-        registered = context.variants.get(proof.variant) if context.variants is not None else None
-        if registered is None and context.variants is not None:
-            # A registry was supplied and does not list this variant. That is a
-            # gap in what the verifier was told, not a verdict on the proof:
-            # falling through to the built-ins would check a token proof against
-            # parameters the network never ran it under (audit D-04).
-            _fail(
-                ProofFailure.CONTEXT,
-                f"verification context lists {len(context.variants)} variants but not "
-                f"{proof.variant!r}",
-            )
-        variant_params = registered if registered is not None else params.variant(proof.variant)
-    except ConfigError as exc:
-        _fail(ProofFailure.CERTIFICATE, str(exc))
+    registered = context.variants.get(proof.variant) if context.variants is not None else None
+    if registered is None and context.variants is not None:
+        # A registry was supplied and does not list this variant. That is a
+        # gap in what the verifier was told, not a verdict on the proof:
+        # falling through to the built-ins would check a token proof against
+        # parameters the network never ran it under (audit D-04).
+        _fail(
+            ProofFailure.CONTEXT,
+            f"verification context lists {len(context.variants)} variants but not "
+            f"{proof.variant!r}",
+        )
+    if registered is not None:
+        variant_params = registered
+    else:
+        try:
+            variant_params = params.variant(proof.variant)
+        except ConfigError as exc:
+            _fail(ProofFailure.CERTIFICATE, str(exc))
     if cert.variant != proof.variant:
         _fail(
             ProofFailure.CERTIFICATE,
@@ -187,9 +204,13 @@ def verify_win_proof(proof: WinProof, context: ProofContext) -> VerifiedProof:  
         )
     if cert.opening.variant != proof.variant:
         _fail(ProofFailure.OPENING, "opening variant disagrees with the certificate")
+    return variant_params
 
-    # 2. Beacon: recompute from reveals, availability and (optionally) drand.
+
+def _verify_beacon(proof: WinProof, context: ProofContext) -> bytes:
+    """Recompute the beacon from reveals, availability and (optionally) drand."""
     availability = dict(context.availability) if context.availability is not None else None
+    beacon = context.beacon
     try:
         verify_beacon(
             beacon,
@@ -199,9 +220,18 @@ def verify_win_proof(proof: WinProof, context: ProofContext) -> VerifiedProof:  
         )
     except BeaconError as exc:
         _fail(ProofFailure.BEACON, str(exc))
-    beacon_bytes = bytes.fromhex(beacon.hash)
+    return bytes.fromhex(beacon.hash)
 
-    # 3. Certificate shape, match id and colour draw.
+
+def _verify_certificate(
+    proof: WinProof,
+    context: ProofContext,
+    variant_params: VariantParams,
+    beacon_bytes: bytes,
+) -> None:
+    """Check certificate shape, match id and colour draw."""
+    cert = proof.certificate
+    params = context.params
     if cert.match_id != proof.match_id or cert.epoch != proof.epoch or cert.round != proof.round:
         _fail(
             ProofFailure.CERTIFICATE,
@@ -251,8 +281,15 @@ def verify_win_proof(proof: WinProof, context: ProofContext) -> VerifiedProof:  
     if white_seat(beacon_bytes, proof.match_id, seats) != cert.white:
         _fail(ProofFailure.CERTIFICATE, "certificate colours do not match the beacon draw")
 
-    # 4. Opening: the certificate carries the line, so no local book is needed.
-    if proof.opening != cert.opening:
+
+def _verify_opening(
+    proof: WinProof,
+    context: ProofContext,
+    variant_params: VariantParams,
+    beacon_bytes: bytes,
+) -> None:
+    """Check the opening against the certificate, variant rules and beacon selection."""
+    if proof.opening != proof.certificate.opening:
         _fail(ProofFailure.OPENING, "proof opening does not match the certificate")
     rules = ruleset_for(variant_params.ruleset or variant_params.name)
     try:
@@ -271,47 +308,52 @@ def verify_win_proof(proof: WinProof, context: ProofContext) -> VerifiedProof:  
                 ProofFailure.OPENING,
                 "opening is not the line the beacon selected from the token's book",
             )
-    else:
-        selected = start_position_for(
-            variant_params.ruleset or proof.variant, beacon_bytes, proof.match_id
-        )
-        if selected is not None:
-            if (
-                proof.opening.line_id != selected.line_id
-                or proof.opening.start_fen != selected.start_fen
-                or proof.opening.moves != selected.moves
-                or proof.opening.book_version != selected.book_version
-            ):
-                _fail(
-                    ProofFailure.OPENING,
-                    "opening is not the position the beacon selected",
-                )
-        elif (
-            context.book is not None
-            and rules.allow_book_moves
-            and proof.opening.book_version == context.book.version
+        return
+    selected = start_position_for(
+        variant_params.ruleset or proof.variant, beacon_bytes, proof.match_id
+    )
+    if selected is not None:
+        if (
+            proof.opening.line_id != selected.line_id
+            or proof.opening.start_fen != selected.start_fen
+            or proof.opening.moves != selected.moves
+            or proof.opening.book_version != selected.book_version
         ):
-            try:
-                expected = book_opening_ref(
-                    proof.variant,
-                    rules,
-                    context.book,
-                    beacon_bytes,
-                    proof.match_id,
-                )
-            except OpeningBookError as exc:
-                _fail(ProofFailure.OPENING, str(exc))
-            if proof.opening != expected:
-                _fail(
-                    ProofFailure.OPENING,
-                    "opening is not the line the beacon selected from the network book",
-                )
-        elif proof.opening.book_version == "none" and proof.opening != start_opening_ref(
-            proof.variant, rules
-        ):
-            _fail(ProofFailure.OPENING, "a no-book opening must be the ruleset's start")
+            _fail(
+                ProofFailure.OPENING,
+                "opening is not the position the beacon selected",
+            )
+        return
+    if (
+        context.book is not None
+        and rules.allow_book_moves
+        and proof.opening.book_version == context.book.version
+    ):
+        try:
+            expected = book_opening_ref(
+                proof.variant,
+                rules,
+                context.book,
+                beacon_bytes,
+                proof.match_id,
+            )
+        except OpeningBookError as exc:
+            _fail(ProofFailure.OPENING, str(exc))
+        if proof.opening != expected:
+            _fail(
+                ProofFailure.OPENING,
+                "opening is not the line the beacon selected from the network book",
+            )
+        return
+    if proof.opening.book_version == "none" and proof.opening != start_opening_ref(
+        proof.variant, rules
+    ):
+        _fail(ProofFailure.OPENING, "a no-book opening must be the ruleset's start")
 
-    # 5. Roster membership and the pairing the beacon produced.
+
+def _verify_roster_and_pairing(proof: WinProof, context: ProofContext, beacon_bytes: bytes) -> None:
+    """Check roster membership and the pairing the beacon produced."""
+    cert = proof.certificate
     for seat in (cert.white, cert.black):
         entry = context.roster.get(seat)
         if entry is None or entry.address != seat:
@@ -334,12 +376,14 @@ def verify_win_proof(proof: WinProof, context: ProofContext) -> VerifiedProof:  
         matchup,
         list(context.roster.values()),
         beacon_bytes,
-        rounds_per_epoch=params.rounds_per_epoch,
+        rounds_per_epoch=context.params.rounds_per_epoch,
         quotas=context.quotas,
     ):
         _fail(ProofFailure.PAIRING, "matchup is not the one this roster and beacon produce")
 
-    # 6. Start signatures, plus the result signatures the evidence supports.
+
+def _verify_signatures(proof: WinProof, context: ProofContext) -> None:
+    """Check start signatures, plus the result signatures the evidence supports."""
     result_seats: tuple[Color, ...] = ("white", "black")
     missing = [seat for seat in result_seats if seat not in proof.result_signatures]
     if missing:
@@ -372,17 +416,19 @@ def verify_win_proof(proof: WinProof, context: ProofContext) -> VerifiedProof:  
         result_signatures=proof.result_signatures,
     )
     try:
-        verify_certificate_signatures(cert, context.public_keys)
-        verify_result_signatures(result, cert, context.public_keys, seats=result_seats)
+        verify_certificate_signatures(proof.certificate, context.public_keys)
+        verify_result_signatures(result, proof.certificate, context.public_keys, seats=result_seats)
     except (TranscriptError, ValueError) as exc:
         _fail(ProofFailure.SIGNATURE, str(exc))
 
-    # 7. Replay the PGN against the certificate's opening and result.
+
+def _replay_game(proof: WinProof, context: ProofContext) -> ParsedGame:
+    """Replay the PGN against the certificate's opening and result."""
     try:
-        parsed = validate_pgn(
+        return validate_pgn(
             proof.pgn,
-            params=params,
-            expected=expected_from_certificate(cert),
+            params=context.params,
+            expected=expected_from_certificate(proof.certificate),
             require_win=True,
             clock_evidence=proof.clock_evidence,
             variants=context.variants,
@@ -390,7 +436,9 @@ def verify_win_proof(proof: WinProof, context: ProofContext) -> VerifiedProof:  
     except PgnValidationError as exc:
         _fail(ProofFailure.PGN, str(exc))
 
-    # 8. Hashes and declared fields must match the replay.
+
+def _verify_replayed_game(proof: WinProof, parsed: ParsedGame) -> None:
+    """Require hashes and declared fields to match the replayed game."""
     if parsed.game_hash != proof.game_hash:
         _fail(
             ProofFailure.GAME_HASH,
@@ -405,7 +453,7 @@ def verify_win_proof(proof: WinProof, context: ProofContext) -> VerifiedProof:  
             ProofFailure.RESULT,
             "proof result/termination/plies do not match the replayed game",
         )
-    replayed_commitment = certificate_move_root(cert, parsed.san_moves)
+    replayed_commitment = certificate_move_root(proof.certificate, parsed.san_moves)
     if proof.move_commitment != replayed_commitment:
         _fail(
             ProofFailure.RESULT,
@@ -420,7 +468,14 @@ def verify_win_proof(proof: WinProof, context: ProofContext) -> VerifiedProof:  
             f"proof low_ply is {proof.low_ply}, the replay says {parsed.low_ply}",
         )
 
-    # 8b. Clock and board evidence must cover exactly the replayed game.
+
+def _verify_evidence(
+    proof: WinProof,
+    context: ProofContext,
+    variant_params: VariantParams,
+    parsed: ParsedGame,
+) -> None:
+    """Check clock and board evidence against the witness set for the proof's epoch."""
     if proof.timeout_claim_id is not None and proof.termination != "time_forfeit":
         _fail(ProofFailure.RESULT, "timeout_claim_id is only valid for a time forfeit")
     # Evidence is signed by clock witnesses, so it is checked against the
@@ -429,45 +484,74 @@ def verify_win_proof(proof: WinProof, context: ProofContext) -> VerifiedProof:  
     # only knows the roster -- keeps the historical fallback.
     witness_keys = context.witnesses if context.witnesses is not None else context.public_keys
     if proof.termination == "time_forfeit":
-        if proof.clock_evidence is None:
-            _fail(ProofFailure.RESULT, "a time forfeit needs clock_evidence")
-        if proof.move_evidence:
-            _fail(ProofFailure.RESULT, "move_evidence is only valid for a checkmate")
-        try:
-            verify_clock_evidence(
-                proof.clock_evidence,
-                certificate=cert,
-                san_moves=parsed.san_moves,
-                result=proof.result,
-                winner_seat=proof.winner_seat,
-                public_keys=witness_keys,
-                quorum=params.clock_witness_quorum,
-                max_plies=params.max_plies,
-                lag_grace_ms=params.lag_grace_ms,
-                expected_time_control=time_control_for(variant_params),
-            )
-        except ClockError as exc:
-            _fail(ProofFailure.RESULT, f"invalid clock evidence: {exc}")
+        _verify_time_forfeit_evidence(proof, context, variant_params, parsed, witness_keys)
     else:
-        if proof.clock_evidence is not None:
-            _fail(ProofFailure.RESULT, "clock_evidence is only valid for a time forfeit")
-        if proof.move_evidence:
-            if proof.termination != "checkmate":
-                _fail(ProofFailure.RESULT, "move_evidence is only valid for a checkmate")
-            try:
-                verify_move_evidence(
-                    proof.move_evidence,
-                    certificate=cert,
-                    public_keys=witness_keys,
-                    san_moves=parsed.san_moves,
-                    quorum=params.clock_witness_quorum,
-                )
-            except ClockError as exc:
-                _fail(ProofFailure.RESULT, f"invalid move evidence: {exc}")
-            final_mover = cert.white if proof.winner_seat == "white" else cert.black
-            if proof.move_evidence.moves[-1].seat != final_mover:
-                _fail(ProofFailure.RESULT, "the final move was not made by the winner")
+        _verify_checkmate_evidence(proof, context, parsed, witness_keys)
 
+
+def _verify_time_forfeit_evidence(
+    proof: WinProof,
+    context: ProofContext,
+    variant_params: VariantParams,
+    parsed: ParsedGame,
+    witness_keys: Mapping[str, str],
+) -> None:
+    """Check the clock evidence that covers a time-forfeit result."""
+    clock_evidence = proof.clock_evidence
+    if clock_evidence is None:
+        _fail(ProofFailure.RESULT, "a time forfeit needs clock_evidence")
+    if proof.move_evidence:
+        _fail(ProofFailure.RESULT, "move_evidence is only valid for a checkmate")
+    params = context.params
+    try:
+        verify_clock_evidence(
+            clock_evidence,
+            certificate=proof.certificate,
+            san_moves=parsed.san_moves,
+            result=proof.result,
+            winner_seat=proof.winner_seat,
+            public_keys=witness_keys,
+            quorum=params.clock_witness_quorum,
+            max_plies=params.max_plies,
+            lag_grace_ms=params.lag_grace_ms,
+            expected_time_control=time_control_for(variant_params),
+        )
+    except ClockError as exc:
+        _fail(ProofFailure.RESULT, f"invalid clock evidence: {exc}")
+
+
+def _verify_checkmate_evidence(
+    proof: WinProof,
+    context: ProofContext,
+    parsed: ParsedGame,
+    witness_keys: Mapping[str, str],
+) -> None:
+    """Check that no clock evidence is present and any move evidence matches checkmate."""
+    if proof.clock_evidence is not None:
+        _fail(ProofFailure.RESULT, "clock_evidence is only valid for a time forfeit")
+    move_evidence = proof.move_evidence
+    if not move_evidence:
+        return
+    if proof.termination != "checkmate":
+        _fail(ProofFailure.RESULT, "move_evidence is only valid for a checkmate")
+    cert = proof.certificate
+    try:
+        verify_move_evidence(
+            move_evidence,
+            certificate=cert,
+            public_keys=witness_keys,
+            san_moves=parsed.san_moves,
+            quorum=context.params.clock_witness_quorum,
+        )
+    except ClockError as exc:
+        _fail(ProofFailure.RESULT, f"invalid move evidence: {exc}")
+    final_mover = cert.white if proof.winner_seat == "white" else cert.black
+    if move_evidence.moves[-1].seat != final_mover:
+        _fail(ProofFailure.RESULT, "the final move was not made by the winner")
+
+
+def _verify_proof_id(proof: WinProof) -> None:
+    """Require the proof id to be the hash of its declared fields."""
     expected_proof_id = domain_hex(
         Domain.PROOF,
         {
@@ -482,13 +566,13 @@ def verify_win_proof(proof: WinProof, context: ProofContext) -> VerifiedProof:  
             f"proof id is {proof.proof_id}, but its fields recompute to {expected_proof_id}",
         )
 
-    # 9. Uniqueness is the caller's chain state.
+
+def _verify_uniqueness(proof: WinProof, context: ProofContext) -> None:
+    """Check uniqueness against the caller's chain state."""
     if proof.game_hash in context.seen_game_hashes:
         _fail(ProofFailure.DUPLICATE, f"game {proof.game_hash} has already been claimed")
     if proof.proof_id in context.seen_proof_ids:
         _fail(ProofFailure.DUPLICATE, f"proof {proof.proof_id} has already been submitted")
-
-    return VerifiedProof(proof=proof, parsed=parsed)
 
 
 def _context_error(message: str) -> NoReturn:

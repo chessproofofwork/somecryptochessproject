@@ -5,6 +5,68 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
+## [0.79.4] - 2026-12-16
+
+The testnet still produced almost no new games per epoch even though miners were
+polling and the relay answered `/v1/status`. The relay held thousands of
+finished sessions in its store. Every miner tick called `GET /v1/matches`
+without a status filter, so the relay built a full `MatchView` for every
+historical session and serialized tens of megabytes per poll. The status-filter
+route existed, but it filtered *after* `Matchmaker.matches()` had rendered the
+entire history, and `/v1/status` also rendered every session just to count them.
+With six seats, three witnesses, the relay healthcheck and the traffic
+generator all polling a two-vCPU box, the relay's CPU was saturated; miner polls
+and move posts became slow enough that game clocks expired, and the round's
+matches were flagged before new games could be played through.
+
+Match listing now filters statuses before rendering any session, and `/v1/status`
+counts sessions without building views. `RelayClient.matches()` sends repeated
+`status` parameters, the miner polls only `pending` and `active`, and any match
+the miner already knows is fetched by id once it leaves the open list so results
+are still co-signed, proofs built, and timeout claims assembled. The relay's
+startup banner likewise uses the unrendered count.
+
+### Fixed
+
+- **A relay with a long history serialized every session on every poll
+  (`miner/matchmaker.py`).** `Matchmaker.matches(statuses=...)` filters before
+  `MatchSession.view()`, the HTTP route passes the requested statuses through,
+  and the new `Matchmaker.counts()` backs `/v1/status` and the CLI startup line
+  without rendering views. Pinned by
+  `tests/unit/test_relay_flow.py::test_filtered_listing_does_not_render_excluded_sessions`.
+- **Miners downloaded the whole match history each tick
+  (`miner/engine_miner.py`).** `RelayClient.matches(status=...)` encodes the
+  open-status filter and `EngineMiner` follows up known closed matches by id.
+  Pinned by
+  `tests/unit/test_relay_resilience.py::test_the_relay_client_requests_only_open_matches`
+  and
+  `tests/unit/test_miner_loop.py::test_a_closed_match_is_followed_up_by_id_when_the_relay_lists_only_open`.
+- **`engine_miner.py` crossed its 1,710-line size budget while adding the
+  filtered poll.** The HTTP transport seam (`_HttpClient`, `RelayClient`,
+  `RelayPool`, `NodeClient`) now lives in `miner/clients.py`; `engine_miner`
+  re-exports the public names, so callers and test monkeypatches are unchanged.
+
+### Changed
+
+- **`verify_win_proof` now meets the complexity bar (`protocol/verification.py`).**
+  The 58-branch verifier is an orchestrator over private stage helpers for
+  network/variant binding, beacon, certificate, opening, roster/pairing,
+  signatures, replay, fields, evidence, proof id and uniqueness (audit `P-03`).
+  Check order, failure reasons and messages are unchanged; the `# noqa: C901`
+  waiver is gone and `tests/architecture/test_complexity_ratchet.py` passes.
+
+### Documentation
+
+- **The `A-18` custodian-handoff gate is withdrawn (`MAINNET_BLOCKERS.md`,
+  `META_ANALYSIS_12_9_26.md`, `ONBOARDING.md`, `BOOTSTRAP.md`).** The premine and
+  its template keys were removed on 2026-11-30; the onboarding reserve is
+  protocol-owned with no private key, and `BOOTSTRAP.md` is pre-11/30 history.
+
+### Operational
+
+- Redeploy the testnet relay and the miner seats so polls use the filtered list;
+  no store migration is needed and existing sessions are kept.
+
 ## [0.79.3] - 2026-12-15
 
 The testnet relay stopped producing new games and answered 502 through

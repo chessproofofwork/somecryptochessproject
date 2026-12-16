@@ -12,6 +12,7 @@ reward.
  - [Project overview](https://proofofchess.com/)
  - [Block explorer](https://app.proofofchess.com/)
  - [Web wallet](https://app.proofofchess.com/#/wallet)
+ - [CLI pip package](https://pypi.org/project/sccp/)
  - [Living Whitepaper](https://github.com/chessproofofwork/somecryptochessproject/blob/main/docs/design/WHITEPAPER.md)
  - [All documentation](docs/README.md)
  - [Node API docs (Swagger UI)](http://app.proofofchess.com:8645/docs)
@@ -404,7 +405,7 @@ Anvil (chain id `31337`), testnet to Sepolia (`11155111`) and mainnet to Ethereu
 
 ## 5. Repository layout
 
-Every module below ships in the 0.79.3 tree. Comments name the module's main
+Every module below ships in the 0.79.4 tree. Comments name the module's main
 responsibility rather than a construction phase.
 
 ```text

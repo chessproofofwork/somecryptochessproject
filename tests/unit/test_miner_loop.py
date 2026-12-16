@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal, cast
 
@@ -45,13 +45,18 @@ class _StubRelay:
     calls: list[tuple[str, ...]] = field(default_factory=list)
     fail: str | None = None
     closed: bool = False
+    filter_open: bool = False
+    status_queries: list[tuple[str, ...] | None] = field(default_factory=list)
 
     def _guard(self) -> None:
         if self.fail is not None:
             raise RelayError(self.fail)
 
-    def matches(self) -> list[MatchView]:
+    def matches(self, *, status: Sequence[str] | None = None) -> list[MatchView]:
         self._guard()
+        self.status_queries.append(None if status is None else tuple(status))
+        if self.filter_open and status is not None and self.view.status not in status:
+            return []
         return [self.view]
 
     def match(self, match_id: str) -> MatchView:
@@ -579,6 +584,40 @@ def test_a_proof_the_node_already_holds_is_not_retried(protocol_accounts: Any) -
     assert miner._announce_proof(proof)
     assert miner.pending_proofs == {}
     assert miner._flush_proofs() == []
+
+
+def test_a_closed_match_is_followed_up_by_id_when_the_relay_lists_only_open(
+    protocol_accounts: Any,
+) -> None:
+    """The open-match filter must not hide a game that just finished.
+
+    The relay's filtered list omits finished sessions, so the miner asks for
+    those by id once they disappear; otherwise it would never co-sign the
+    result, build the proof or see the flag of the last game in an epoch.
+    """
+    alice, bob = protocol_accounts["alice"], protocol_accounts["bob"]
+    result = GameResult(
+        network=DEVNET.network_id,
+        match_id=MATCH_ID,
+        move_commitment="00" * 32,
+        game_hash="ef" * 32,
+        result="0-1",
+        termination="time_forfeit",
+        plies=len(OPENING) + 1,
+        result_signatures={},
+    )
+    relay = _StubRelay(_view(alice.address, bob.address), filter_open=True)
+    miner = _miner(protocol_accounts, relay)
+    assert miner.run_once().joined == (MATCH_ID,)
+    relay.view = relay.view.model_copy(
+        update={"status": "finished", "san_moves": (*OPENING, "Nf3"), "result": result}
+    )
+
+    tick = miner.run_once()
+
+    assert relay.status_queries[-1] == ("pending", "active")
+    assert tick.observed == 1
+    assert miner.matches[MATCH_ID].finished
 
 
 def test_a_flagged_loss_is_recorded_without_signing_anything(protocol_accounts: Any) -> None:

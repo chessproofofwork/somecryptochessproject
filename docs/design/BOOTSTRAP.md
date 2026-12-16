@@ -31,10 +31,11 @@ in three equal **2-bps (4,200 ZQWX)** tranches. There is no custom-token
 allocation at genesis; every C960 is mined or, on testnet only, seeded as demo
 liquidity.
 
-The addresses below are **templates** — real keys generated for rehearsal, not
-final mainnet custody. The operator intends to be one of three custodians and
-will replace all three entries with public data supplied by the actual
-custodians. The labels stay; the address and public key change per tranche.
+The addresses below were **templates** — real keys generated for rehearsal, not
+final mainnet custody. The operator intended to be one of three custodians and
+would have replaced all three entries with public data supplied by the actual
+custodians. The labels would have stayed; the address and public key would have
+changed per tranche.
 
 | Tranche | ZQWX | Template address | Template keyfile (gitignored) | Intended custodian |
 | --- | ---: | --- | --- | --- |
@@ -58,12 +59,12 @@ instead. The rest of this section is the record of how a live pin was meant to
 be republished -- replacing the template keys changed both the document and the
 hash, and the new pin went out before any launch announcement -- not a task.
 
-## 2. Template keys and the custody handoff
+## 2. Template keys and the custody handoff (withdrawn)
 
-The current `.secrets` keyfiles are **template keys**, not launch custody. They
-were generated from independent OS-random 32-byte seeds and independent random
-passphrases, with mode `0600`, to rehearse the three-way split, verify the
-manifest schema and pin the total:
+The `.secrets` keyfiles of that period were **template keys**, not launch
+custody. They were generated from independent OS-random 32-byte seeds and
+independent random passphrases, with mode `0600`, to rehearse the three-way
+split, verify the manifest schema and pin the total:
 
 ```text
 .secrets/mainnet-premine-1.key        .secrets/mainnet-premine-1.passphrase
@@ -72,17 +73,18 @@ manifest schema and pin the total:
 ```
 
 `.secrets/` is gitignored. No private key, seed, mnemonic or passphrase is in the
-repository, the genesis document or this page. The manifest publishes only the
+repository, the genesis document or this page. The manifest published only the
 addresses and hybrid public keys.
 
-**Do not treat the template keys as the final allocation.** They are not to be
-distributed as the premine and they should not be used on mainnet after the
-handoff. The intended arrangement is three different people: the operator and
-two prospective custodians. Each custodian will create their own wallet and
-share only public data; nobody sends a private key, keyfile, passphrase, seed or
-mnemonic to the operator.
+The policy at the time was that the template keys were **not** the final
+allocation: they were not to be distributed as the premine or used on mainnet
+after the handoff. The intended arrangement was three different people: the
+operator and two prospective custodians. Each custodian was to create their own
+wallet and share only public data; nobody was to send a private key, keyfile,
+passphrase, seed or mnemonic to the operator. The procedure below was never
+carried out -- the premine was removed before custody was assigned.
 
-### Handoff procedure before genesis freeze
+### Handoff procedure before genesis freeze (never completed)
 
 1. **Name the three custodians.** Record who each tranche belongs to, with an
    independent contact channel for verification.
@@ -127,13 +129,13 @@ mnemonic to the operator.
    used for the live premine. If a template key was ever copied elsewhere,
    record that and treat it as burned, not as custody.
 
-Until every step is complete, the honest description is "three template keys,
+Until every step was complete, the honest description was "three template keys,
 with a planned three-custodian handoff", not "three people already control the
-premine". A template key is not evidence of a custodian.
+premine". A template key was not evidence of a custodian.
 
-If the handoff cannot be completed, do not launch with a one-person allocation.
-Either delay the freeze or treat the grant as one custody domain and disclose
-that explicitly.
+The plan was that if the handoff could not be completed, the operators would not
+launch with a one-person allocation: they would either delay the freeze or treat
+the grant as one custody domain and disclose that explicitly.
 
 ## 3. Disbursement policy
 
@@ -160,16 +162,16 @@ The 500 ZQWX bond and the 50 ZQWX witness bond are provisional. The 30-day
 testnet soak and the external review should decide whether they are frozen as
 written; a change before mainnet changes this plan and the genesis hash.
 
-## 4. Renunciation
+## 4. Renunciation (historical)
 
-A custodian can renounce in two ways:
+A custodian could have renounced in two ways:
 
-- **Before genesis is frozen.** Remove that tranche from
+- **Before genesis was frozen.** Remove that tranche from
   `genesis/mainnet-premine.json`, regenerate `genesis/mainnet.json` with
   `scripts/make_genesis.py`, update the mainnet pin, and publish the new hash.
-  This is the clean path because no coins ever exist. It is also how a template
-  entry is replaced: overwrite the placeholder with the custodian's address and
-  public key, then regenerate.
+  This was the clean path because no coins would ever exist. It was also how a
+  template entry was to be replaced: overwrite the placeholder with the
+  custodian's address and public key, then regenerate.
 - **After genesis.** Transfer the unspent balance to the network's unspendable
   zero address and publish the transaction id. The protocol has no `renounce`
   transaction and no vesting contract; this is an ordinary transfer whose effect
@@ -220,21 +222,23 @@ public default in this plan. See
 operator commands and [`PROTOCOL.md` §13](PROTOCOL.md#13-genesis-documents) for
 the genesis format.
 
-## 7. What this does not solve
+## 7. What this did not solve
 
-- The manifest currently holds template keys. The operator intends to use three
-  people (the operator and two prospective custodians), but until they generate
-  wallets, supply public data and the new genesis hash is published, the
-  three-custodian claim is a plan, not a fact.
-- The disbursement and renunciation rules are policy, not consensus.
-- A 6-bps grant is still a genesis allocation, so "no issuer" needs the caveat.
-- Early issuance still accrues to the first roster; the bond, subsidy and
-  bootstrap budget need the 30-day soak and an external review before launch.
+- At the time the manifest held template keys. The operator intended to use three
+  people (the operator and two prospective custodians), but until they generated
+  wallets, supplied public data and published a new genesis hash, the
+  three-custodian claim was a plan, not a fact. The premine was removed before
+  that handoff ever happened.
+- The disbursement and renunciation rules were policy, not consensus.
+- A 6-bps grant would have been a genesis allocation, so "no issuer" would have
+  needed the caveat.
+- Early issuance would still have accrued to the first roster; the bond, subsidy
+  and bootstrap budget needed the 30-day soak and an external review before launch.
 
-The honest claim is: the supply cap counts the grant, the grant is public and
-will be split across three custodian keys before the genesis freeze, and the
-distribution policy is disclosed. The template keys do not count as custody.
-The claim "no operator holds the coins" is still false at height 0.
+The honest claim at the time was: the supply cap counted the grant, the grant was
+to be split across three custodian keys before the genesis freeze, and the
+distribution policy was disclosed. The template keys did not count as custody.
+The claim "no operator holds the coins" would have been false at height 0.
 
 ## 8. Recovery controls (moved to ONBOARDING.md)
 
