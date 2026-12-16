@@ -46,6 +46,22 @@ startup banner likewise uses the unrendered count.
   `RelayPool`, `NodeClient`) now lives in `miner/clients.py`; `engine_miner`
   re-exports the public names, so callers and test monkeypatches are unchanged.
 
+### Changed
+
+- **`verify_win_proof` now meets the complexity bar (`protocol/verification.py`).**
+  The 58-branch verifier is an orchestrator over private stage helpers for
+  network/variant binding, beacon, certificate, opening, roster/pairing,
+  signatures, replay, fields, evidence, proof id and uniqueness (audit `P-03`).
+  Check order, failure reasons and messages are unchanged; the `# noqa: C901`
+  waiver is gone and `tests/architecture/test_complexity_ratchet.py` passes.
+
+### Documentation
+
+- **The `A-18` custodian-handoff gate is withdrawn (`MAINNET_BLOCKERS.md`,
+  `META_ANALYSIS_12_9_26.md`, `ONBOARDING.md`, `BOOTSTRAP.md`).** The premine and
+  its template keys were removed on 2026-11-30; the onboarding reserve is
+  protocol-owned with no private key, and `BOOTSTRAP.md` is pre-11/30 history.
+
 ### Operational
 
 - Redeploy the testnet relay and the miner seats so polls use the filtered list;

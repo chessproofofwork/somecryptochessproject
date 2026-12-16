@@ -5,9 +5,10 @@
 | **Date** | 2026-12-09 |
 | **Snapshot** | `main` after `sccp 0.76.0` (the `rules_hash` bundle and the `PQ-01` decision) |
 | **Question** | What has to be true before `MAINNET.genesis_hash` is published? |
-| **Shape** | Fourteen gates: the nine the corpus already carries (§2) and the five this page adds (§3–§7). Each names a *done when* a stranger can check without reading this repository's intentions |
+| **Shape** | Thirteen gates: the eight the corpus already carries (§2) and the five this page adds (§3–§7). Each names a *done when* a stranger can check without reading this repository's intentions |
 | **Authority** | `PROTOCOL.md` is normative for anything on the wire. This page changes no rule; it is the executable half of `IMPLEMENTATION_PLAN.md` §2.4 and the P3 rows of `META_ANALYSIS_12_9_26.md` §7 |
 | **Status** | Nothing on this page is done. §9 is the append-only log where that stops being true |
+| **Amended** | 2026-12-16 — withdrew the `A-18` custodian-handoff gate; the premine and its template keys were removed on 2026-11-30 |
 
 ## 0. How to read this
 
@@ -27,7 +28,7 @@
 
 ## 1. What "publishing mainnet" means here
 
-Five acts are irreversible. §2's standing gates and §3–§7's five new ones exist to make each of them
+Four acts are irreversible. §2's standing gates and §3–§7's five new ones exist to make each of them
 defensible, and they land in the order below because of it:
 
 1. The genesis document is committed and `NetworkParams.genesis_hash` is pinned. Mainnet is
@@ -38,9 +39,13 @@ defensible, and they land in the order below because of it:
 3. `EthHtlc` is deployed and `SCCP_ETH_HTLC_CONTRACT` is published through `GET /v1/bridge`
    (`configured: true`). Until then the bridge is visible and inert, which is what a fresh testnet
    stack reports today.
-4. The onboarding reserve's template keys are replaced by real custodians (`A-18`,
-   `docs/design/ONBOARDING.md`).
-5. The go/no-go record (§8) exists, dated and signed, including the option of **not** launching.
+4. The go/no-go record (§8) exists, dated and signed, including the option of **not** launching.
+
+The onboarding reserve is not an act and has no custodian: `onboarding_reserve_address()` is a
+protocol-owned account with no private key, funded by 10% of fees and spent only by
+`_onboarding_sponsored` (`ONBOARDING.md` §5). The 5,050 ZQWX bootstrap window is paid to miners by
+consensus, not held by anyone. `BOOTSTRAP.md` is pre-11/30 history and has no current handoff
+instruction.
 
 Before (1), every one of these is a rehearsal and a reset costs nothing. After (1), a change is a
 migration with a plan as expensive as `PQ_MIGRATION.md`. That asymmetry is the only reason this page
@@ -59,9 +64,12 @@ list rather than beside it.
 | 30-day soak with the measurement harness (RSS, DB growth, a `k_max` block) | `META_ANALYSIS_12_9_26.md` §7 P2/P3; `CAPACITY.md` §4 | **Open, gated on a stable deployment** | the parameter freeze |
 | Operations runbooks rehearsed and timed | §2.4; `docs/operations/` (the pages exist) | **Partial** — written, never timed | act (1) |
 | A published economics model: miner behaviour, attack costs, why these parameters | §2.4; `A-19` | **Open** | the parameter freeze |
-| Custodian handoff: three real keys replace the templates | `A-18`; `BOOTSTRAP.md` §8; `ONBOARDING.md` | **Open** | act (4) |
-| Legal review: entity, terms, jurisdiction, sanctions, geo-restriction | §2.4 ("an explicit go/no-go record covers … legal/licensing review") | **Open — this page is its first written form** (§5, §6) | acts (3) and (5) |
-| The go/no-go record itself | §2.4 | **Open by definition** | act (5) |
+| Legal review: entity, terms, jurisdiction, sanctions, geo-restriction | §2.4 ("an explicit go/no-go record covers … legal/licensing review") | **Open — this page is its first written form** (§5, §6) | acts (3) and (4) |
+| The go/no-go record itself | §2.4 | **Open by definition** | act (4) |
+
+`A-18` is not a gate: the premine and template keys were removed on 2026-11-30, and the onboarding
+reserve is a protocol-owned address with no private key (`ONBOARDING.md` §5). `BOOTSTRAP.md` §2 is
+pre-11/30 history.
 
 ## 3. Gate 1 — test the bridge
 
@@ -405,7 +413,8 @@ the answer is *no*.
 
 1. Genesis regenerated from a clean checkout; `scripts/make_genesis.py --check` green; the hash
    reproduced independently by a second person (mainnet `0c513d62…` when this page was written).
-2. Three custodian keys, handoff recorded, reserve policy published (`ONBOARDING.md`).
+2. Onboarding policy published: the bootstrap window and the protocol-owned reserve, with no private
+   key or custodian handoff (`ONBOARDING.md` §5/§8; `BOOTSTRAP.md` is pre-11/30 history).
 3. §7 answered, with dated evidence.
 4. §3, §4, §5 and §6 closed — or the bridge ships disabled and the record says so.
 5. External review and the `EthHtlc` audit closed, findings published.
@@ -420,7 +429,8 @@ the answer is *no*.
 | Date | Gate | Decision | Evidence |
 | --- | --- | --- | --- |
 | 2026-12-09 | 5 — PQ dependency | Genesis ships on `0x01`; the SLH-DSA leg is a priced migration, re-checked at the freeze | `THREAT_MODEL.md` §6, `PQ_MIGRATION.md`, `META_ANALYSIS_12_9_26.md` §7 P1 |
-| — | 1–5, and the nine in §2 | open | — |
+| 2026-12-16 | standing gate withdrawn — `A-18` custodian handoff | Not a gate: the premine and template keys were removed on 2026-11-30; the onboarding reserve is protocol-owned with no private key | `genesis/mainnet.json`, `ONBOARDING.md` §5/§10, `META_ANALYSIS_12_9_26.md` §4 |
+| — | 1–4, and the eight in §2 | open | — |
 
 Append a row the day a gate closes. Do not rewrite an old row when a decision is reversed; add a new
 one and let the reversal be visible.
