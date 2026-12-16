@@ -41,6 +41,10 @@ startup banner likewise uses the unrendered count.
   `tests/unit/test_relay_resilience.py::test_the_relay_client_requests_only_open_matches`
   and
   `tests/unit/test_miner_loop.py::test_a_closed_match_is_followed_up_by_id_when_the_relay_lists_only_open`.
+- **`engine_miner.py` crossed its 1,710-line size budget while adding the
+  filtered poll.** The HTTP transport seam (`_HttpClient`, `RelayClient`,
+  `RelayPool`, `NodeClient`) now lives in `miner/clients.py`; `engine_miner`
+  re-exports the public names, so callers and test monkeypatches are unchanged.
 
 ### Operational
 
