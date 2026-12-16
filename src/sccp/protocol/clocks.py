@@ -631,7 +631,7 @@ def verify_checkpoint_signatures(
 def build_checkpoint(
     *,
     network: str,
-    kind: Literal["moves", "clock"],
+    kind: Literal["moves", "clock", "receipt"],
     match_id: str,
     ply: int,
     root: str,

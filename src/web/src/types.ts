@@ -766,7 +766,7 @@ export interface CheckpointSignature {
  */
 export interface StreamCheckpoint {
   network: string;
-  kind: "moves" | "clock";
+  kind: "moves" | "clock" | "receipt";
   match_id: string;
   ply: number;
   root: string;
