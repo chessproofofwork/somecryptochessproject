@@ -1,12 +1,14 @@
 # Economics: bonds, rewards and what they are supposed to price
 
-> **Bond-free (current).** The chain no longer requires a capital bond:
-> `min_bond`, `clock_witness_bond` and `min_timeout_bond` are zero on every
-> shipped network (docs/design/NO_BOND.md). Read "bond" below as the *historical*
-> mechanism; the current identity cost is availability plus settled wins, and
-> equivocation burns unvested rewards and resets the weight a seat earned by
-> playing. The analysis of what a bond *would* price is kept because it is the
-> argument for why removing it costs little security.
+> **Bond-free (current).** The chain no longer requires a capital bond for
+> participation: `min_bond`, `clock_witness_bond` and `min_timeout_bond` are zero
+> on every shipped network (docs/design/NO_BOND.md). Read "bond" below as the
+> *historical* mechanism; the current identity cost is availability plus settled
+> wins, and equivocation burns unvested rewards and resets the weight a seat
+> earned by playing. The one optional bond is `timeout_dispute_bond` on a dispute
+> (0.80.0), which miners, witnesses and claims do not need. The analysis of what a
+> bond *would* price is kept because it is the argument for why removing it costs
+> little security.
 
 > Status: **analysis, not a mainnet commitment.** The parameters below are the
 > ones in `src/sccp/config.py` today. The testnet has not yet run continuously
@@ -202,15 +204,17 @@ Bitcoin does not exist here yet.
 | --- | --- | --- | --- |
 | Registration | 500 ZQWX | not slashed; the bond is returned after `unbond_delay` | `chain/tx.py: _validate_register` |
 | Clock witness | 50 ZQWX | a witness that signs contradictory receipts has its whole bond burned and is de-registered, not merely removed from the quorum | `chain/timeout.py: apply_slash`, `state.active_witnesses` |
-| Timeout claim | 10 ZQWX per claim | never forfeited: a disproved claim is void and its bond is returned, so the cost of a false claim is the fee | `chain/timeout.py: apply_dispute` |
+| Timeout claim | none | never forfeited: a claim locks no bond (`min_timeout_bond` is zero on every shipped network); the claim is gated by its fee and witness quorum, and is limited to one attempt per match | `chain/timeout.py: validate_claim` |
+| Timeout dispute | `timeout_dispute_bond` (10 ZQWX on shipped networks) | burned when the claimant answers with flag evidence proving the disputed move was not accepted (`timeout_answer`); returned when the dispute stands | `chain/timeout.py: apply_dispute`, `apply_answer`, `release_dispute_bonds` |
 | Stall (proven time forfeit) | nothing | nothing is charged: the staller loses the game and earns nothing (`miner_stats.games` rises, `wins` does not), so a flag costs it no reward and no finality weight; the block that finalises the claim pays the *witnesses* 10% of its own subsidy (`subsidy * witness_time_forfeit_share_bps / 10000`) | `chain/timeout.py: finalise_claim`, `chain/block.py: _apply_proof` |
 
-The claim bond is what stops a miner from spamming claims against an opponent
-that is merely slow to publish: a false claim costs its fee (`min_timeout_bond`
-is zero on every shipped network), and the claim must carry a witness quorum (3
-witnesses on mainnet) whose receipts the chain verifies. The witness bond is what
-stops a witness from selling contradictory receipts: it is one identity, and a
-contradiction is visible to anyone replaying the receipts.
+The claim is what stops a miner from spamming claims against an opponent that is
+merely slow to publish: it costs its fee, must carry a witness quorum (3
+witnesses on mainnet) whose receipts the chain verifies, and only one claim
+attempt per match is allowed. The optional dispute bond is what makes taking a
+valid win off the board costly when the dispute is baseless; the witness
+registration remains bond-free, and the dispute bond is returned after an
+unanswered answer window.
 
 ## 8. Faucet
 

@@ -50,6 +50,7 @@ from sccp.protocol.commitments import (
     clock_root,
     evidence_root,
     receipt_leaf,
+    receipt_root,
 )
 from sccp.protocol.models import (
     MAX_CLOCK_MS,
@@ -630,7 +631,7 @@ def verify_checkpoint_signatures(
 def build_checkpoint(
     *,
     network: str,
-    kind: Literal["moves", "clock"],
+    kind: Literal["moves", "clock", "receipt"],
     match_id: str,
     ply: int,
     root: str,
@@ -683,6 +684,23 @@ def clock_window(receipts: Sequence[MoveReceipt]) -> tuple[MoveReceipt, ...]:
     can never be assembled with more receipts than the verifier accepts.
     """
     return tuple(receipts[-CLOCK_EVIDENCE_PLIES:])
+
+
+def build_receipt_checkpoint(
+    receipt: MoveReceipt,
+    *,
+    signers: Iterable[tuple[str, HybridKeypair]],
+    network: str,
+) -> StreamCheckpoint:
+    """Hybrid-checkpoint one accepted-move receipt for a timeout dispute."""
+    return build_checkpoint(
+        network=network,
+        kind="receipt",
+        match_id=receipt.match_id,
+        ply=receipt.ply,
+        root=receipt_root(network, receipt),
+        signers=signers,
+    )
 
 
 def build_clock_evidence(
@@ -1143,6 +1161,7 @@ __all__ = [
     "Clock",
     "MatchClock",
     "ReceiptT",
+    "build_receipt_checkpoint",
     "clock_receipt_payload",
     "flag_result",
     "independent_witness_keys",

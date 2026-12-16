@@ -527,8 +527,9 @@ ALLOWED: dict[TxType, frozenset[str]] = {
         {"match_id", "certificate", "last_move", "clock_evidence", "public_key"}
     ),
     TxType.TIMEOUT_DISPUTE: frozenset(
-        {"claim_id", "move", "move_signature", "clock_evidence", "public_key"}
+        {"claim_id", "move", "move_signature", "receipt", "checkpoint", "public_key"}
     ),
+    TxType.TIMEOUT_ANSWER: frozenset({"claim_id", "clock_evidence", "public_key"}),
     TxType.SLASH_EVIDENCE: frozenset({"proof_id", "evidence", "public_key"}),
     TxType.SLASH_EQUIVOCATION: frozenset({"first", "second", "public_key"}),
     TxType.CREATE_POOL: frozenset(
@@ -1319,17 +1320,10 @@ def _apply_reveal(state: State, tx: Transaction, height: int) -> None:
     state.reveals.setdefault(epoch, {})[tx.sender] = _field_digest(tx.payload, "nonce")
 
 
-def _apply_timeout_claim(state: State, tx: Transaction, height: int) -> None:
+def _apply_timeout(state: State, tx: Transaction, height: int) -> None:
     from sccp.chain import timeout
 
-    record = timeout.validate_claim(state, tx, height)
-    state.timeout_claims[record.claim_id] = record
-
-
-def _apply_timeout_dispute(state: State, tx: Transaction, height: int) -> None:
-    from sccp.chain import timeout
-
-    timeout.apply_dispute(state, tx, height)
+    timeout.apply_timeout_transaction(state, tx, height)
 
 
 def _apply_slash_evidence(state: State, tx: Transaction, height: int) -> None:
@@ -1611,8 +1605,9 @@ APPLIERS = {
     TxType.UPDATE_REGISTRATION: _apply_update_registration,
     TxType.AVAILABILITY: _apply_availability,
     TxType.REVEAL: _apply_reveal,
-    TxType.TIMEOUT_CLAIM: _apply_timeout_claim,
-    TxType.TIMEOUT_DISPUTE: _apply_timeout_dispute,
+    TxType.TIMEOUT_CLAIM: _apply_timeout,
+    TxType.TIMEOUT_DISPUTE: _apply_timeout,
+    TxType.TIMEOUT_ANSWER: _apply_timeout,
     TxType.SLASH_EVIDENCE: _apply_slash_evidence,
     TxType.SLASH_EQUIVOCATION: _apply_slash_equivocation,
     TxType.CREATE_POOL: _apply_create_pool,
@@ -1733,14 +1728,10 @@ def validate_transaction(
     handler = VALIDATORS.get(tx.type)
     if handler is not None:
         handler(params, state, tx, height)
-    elif tx.type is TxType.TIMEOUT_CLAIM:
+    elif tx.type in (TxType.TIMEOUT_CLAIM, TxType.TIMEOUT_DISPUTE, TxType.TIMEOUT_ANSWER):
         from sccp.chain import timeout
 
-        timeout.validate_claim(state, tx, height)
-    elif tx.type is TxType.TIMEOUT_DISPUTE:
-        from sccp.chain import timeout
-
-        timeout.validate_dispute(state, tx, height)
+        timeout.validate_timeout_transaction(state, tx, height)
     elif tx.type is TxType.SLASH_EVIDENCE:
         from sccp.chain import timeout
 

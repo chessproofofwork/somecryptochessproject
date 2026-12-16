@@ -3156,7 +3156,8 @@
           "kind": {
             "enum": [
               "moves",
-              "clock"
+              "clock",
+              "receipt"
             ],
             "type": "string"
           },
@@ -3921,6 +3922,7 @@
           "reveal",
           "timeout_claim",
           "timeout_dispute",
+          "timeout_answer",
           "slash_evidence",
           "slash_equivocation",
           "create_pool",

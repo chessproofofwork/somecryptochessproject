@@ -1,10 +1,12 @@
 # Bonds: what is locked, what is returned, what is forfeited
 
-> **Superseded by [`NO_BOND.md`](NO_BOND.md).** The chain is now **bond-free**:
-> `min_bond`, `clock_witness_bond` and `min_timeout_bond` are zero on every shipped
-> network and no capital is ever locked. This page is kept as the record of the
-> *historical* bonded design and its slashes; where it and `NO_BOND.md` disagree,
-> `NO_BOND.md` and the code win.
+> **Superseded by [`NO_BOND.md`](NO_BOND.md).** The chain is now **bond-free for
+> participation**: `min_bond`, `clock_witness_bond` and `min_timeout_bond` are zero
+> on every shipped network. The only optional stake is `timeout_dispute_bond` on a
+> `timeout_dispute` (0.80.0), returned when the dispute stands and burned when the
+> claimant proves it baseless. This page is kept as the record of the *historical*
+> bonded design and its slashes; where it and `NO_BOND.md` disagree, `NO_BOND.md`
+> and the code win.
 >
 > Status (historical): sections 1-3 were normative for the bonded chain and
 > descriptive of the code. Finality checkpoints, the header attestation set,

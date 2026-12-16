@@ -2,7 +2,7 @@
 
 ## Chess as proof of work
 
-**Whitepaper for protocol v1 · reference implementation 0.79.4 · December 2026**
+**Whitepaper for protocol v1 · reference implementation 0.80.0 · December 2026**
 
 > **Scope.** This document explains how the current reference implementation
 > works end to end: identity, chess proofs, matchmaking, the ledger, consensus,
@@ -1140,11 +1140,21 @@ flag. The pieces are:
 2. **Bond-free claim.** The claimant submits a `timeout_claim` with the
    certificate, the last move and the receipt bundle. The claim is gated by its
    fee and its witness quorum, not by capital, and it opens a dispute window.
-3. **Dispute.** The accused may submit `timeout_dispute` with a later valid
-   signed move before the deadline. If it does, the claim is cancelled.
-4. **Finalisation.** If no valid dispute arrives, a proof with
+3. **Dispute.** The accused may submit `timeout_dispute` with its signed move at
+   exactly the next ply, a witness-signed `MoveReceipt` for that move and a
+   hybrid `receipt` checkpoint, before the deadline. It locks
+   `timeout_dispute_bond` (10 ZQWX on the shipped networks) and cancels the
+   claim for its answer window. An offline-forged move has no witness receipt.
+4. **Answer.** The claimant may submit `timeout_answer` carrying flag evidence
+   at the same ply whose witness-signed `received_at_ms` is no later than the
+   disputed move receipt's. That proves the game was already flagged when the
+   move arrived, so the move was never accepted: the dispute is baseless, its
+   bond is burned and the claim is restored. Otherwise the dispute stands, the
+   bond is returned after the answer window, and the claim cannot finalise. A
+   match allows only **one claim attempt**, so the claim cannot be re-opened.
+5. **Finalisation.** If no valid dispute arrives, a proof with
    `time_forfeit` references the claim and finalises it.
-5. **Witness pay.** Finalising pays the witnesses whose flag receipt settled the
+6. **Witness pay.** Finalising pays the witnesses whose flag receipt settled the
    claim a slice of the block's mined subsidy (`witness_time_forfeit_share_bps`,
    10% by default), taken out of the miner's coinbase so total issuance is
    unchanged. Stalling is **self-punishing**: the flagged seat loses the game and
@@ -1241,7 +1251,8 @@ exceptions prevent a loser from vetoing an already-decided game:
   winner's, and the board must actually be checkmate.
 - **Time forfeit with a claim:** the winner's signature plus witness clock
   evidence and a timeout-claim id is enough when the missing signature is the
-  flagged seat's. The claim must be open, undisputed and owned by the winner.
+  flagged seat's. The claim must exist, be owned by the winner and not be
+  disputed without a successful `timeout_answer`.
 
 A resignation or draw has no such exception: if the opponent will not sign, the
 game is not proof-grade. That is intentional. A unilateral claim that the
@@ -1348,7 +1359,8 @@ block chain.
 | `availability` | Commit to play a future epoch |
 | `reveal` | Reveal the availability nonce |
 | `timeout_claim` | Open a claim that an opponent flagged |
-| `timeout_dispute` | Answer a claim with a later signed move |
+| `timeout_dispute` | Answer a claim with the next signed move and witness-accepted receipt, locking a bond |
+| `timeout_answer` | Rebut a baseless dispute with flag evidence that the move was not accepted |
 | `slash_evidence` | Prove clock-witness equivocation |
 | `slash_equivocation` | Prove a finality signer attested two checkpoint hashes at one height |
 | `create_pool` | Create a DEX pair and make its first deposit |

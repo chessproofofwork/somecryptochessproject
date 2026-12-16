@@ -32,7 +32,7 @@ Four acts are irreversible. §2's standing gates and §3–§7's five new ones e
 defensible, and they land in the order below because of it:
 
 1. The genesis document is committed and `NetworkParams.genesis_hash` is pinned. Mainnet is
-   `0c513d62ad86087ed20895d01954c8eaf3d70272760c06ceba00375b51b13ffa` today (`config.py:1032`);
+   `3624d3b8853d4ec9685236f47b938d5d49c9fa38a4cc8b2ae6cf175fdf0101e9` today (`config.py:1032`);
    any change to a field `rules_hash` commits changes it, which is why 0.76.0's consensus bundle
    regenerated all three networks at once.
 2. `data/seeds.json` is published with the first real seed, and the bundled document points at it.

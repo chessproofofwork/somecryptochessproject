@@ -98,6 +98,7 @@ class TxType(StrEnum):
     REVEAL = "reveal"
     TIMEOUT_CLAIM = "timeout_claim"
     TIMEOUT_DISPUTE = "timeout_dispute"
+    TIMEOUT_ANSWER = "timeout_answer"
     SLASH_EVIDENCE = "slash_evidence"
     SLASH_EQUIVOCATION = "slash_equivocation"
     CREATE_POOL = "create_pool"
@@ -336,14 +337,14 @@ class CommittedMove(ProtocolModel):
 class StreamCheckpoint(ProtocolModel):
     """A witness-quorum hybrid signature over a folded stream root.
 
-    ``kind`` names the stream (``"moves"`` or ``"clock"``), ``ply`` is the number
-    of plies the root commits to and ``root`` is the fold produced by
-    :mod:`sccp.protocol.commitments`. Because the signature is hybrid, forging
+    ``kind`` names the stream (``"moves"``, ``"clock"`` or ``"receipt"``), ``ply``
+    is the number of plies the root commits to and ``root`` is the fold produced
+    by :mod:`sccp.protocol.commitments`. Because the signature is hybrid, forging
     the underlying Ed25519 stream is no longer enough to forge evidence.
     """
 
     network: str = Field(min_length=1, max_length=32)
-    kind: Literal["moves", "clock"]
+    kind: Literal["moves", "clock", "receipt"]
     match_id: DigestHex
     ply: int = Field(ge=0)
     root: DigestHex

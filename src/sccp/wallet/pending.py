@@ -49,6 +49,7 @@ _LABELS: dict[str, str] = {
     "reveal": "availability reveal",
     "timeout_claim": "timeout claim",
     "timeout_dispute": "timeout dispute",
+    "timeout_answer": "timeout answer",
     "slash_evidence": "slash evidence",
     "create_pool": "pool creation",
     "add_liquidity": "liquidity added",

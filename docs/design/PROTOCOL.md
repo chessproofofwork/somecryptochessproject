@@ -628,8 +628,8 @@ is optional and opens one round at startup. `round_seconds` (or
 `--round-seconds`) is relay policy, not consensus: while the relay serves, a
 background loop sweeps the clocks and opens the next round once the interval has
 passed, up to `rounds_per_epoch`. The clock limits (`lag_grace_ms`,
-`timeout_dispute_window`, `clock_witness_quorum`) come from the selected network,
-not the relay document.
+`timeout_dispute_window`, `timeout_dispute_bond`, `clock_witness_quorum`) come
+from the selected network, not the relay document.
 `--witness-key` makes the relay sign its receipts. A miner given the matching
 `--relay-witness-key` (the witness's public key in hex) verifies those receipts
 locally before it builds a `timeout_claim`; without it the claim is refused
@@ -953,8 +953,9 @@ transaction -- it would rebuild the same body on every poll and stop the chain.
 The fee is covered, never overdrawn. The balance rule lives in the validator and
 not in each type, because the applier debits the fee for every type it does not
 close a hash lock for: an `availability`, `reveal`,
-`remove_liquidity`, `timeout_dispute`, `slash_evidence` or `slash_equivocation`
-whose sender cannot pay is a `balance` rejection, exactly like a transfer's.
+`remove_liquidity`, `timeout_dispute`, `timeout_answer`, `slash_evidence` or
+`slash_equivocation` whose sender cannot pay is a `balance` rejection, exactly
+like a transfer's. A `timeout_dispute` must also cover `timeout_dispute_bond`.
 `apply_transaction` repeats the check and raises rather than debit, so a caller
 that skipped validation gets an error instead of a debt. An `htlc_claim` or
 `htlc_refund` is the exception: its fee may come out of the native amount the
@@ -1020,8 +1021,9 @@ the one scheme, not a second way to spend.
 | `update_registration` | `engine`, `public_key`\* | changes the declared engine fingerprint |
 | `availability` | `epoch`, `max_games`, `commitment`, `public_key`\* | commits for `epoch = current + availability_lead`; `1 <= max_games <= rounds_per_epoch`; the committer must be a registered identity (no bond, docs/design/NO_BOND.md) and may not change a commitment |
 | `reveal` | `epoch`, `nonce`, `public_key`\* | only valid in epoch `epoch - 1`, must open that epoch's commitment, may not change |
-| `timeout_claim` | `match_id`, `certificate`, `last_move`, `clock_evidence`, `public_key`\* | opens a claim (10.4); a claim locks no bond (docs/design/NO_BOND.md §6) |
-| `timeout_dispute` | `claim_id`, `move`, `move_signature`, `clock_evidence`, `public_key`\* | the accused answers with a later signed move (10.4) |
+| `timeout_claim` | `match_id`, `certificate`, `last_move`, `clock_evidence`, `public_key`\* | opens a claim (10.4); a claim locks no bond (docs/design/NO_BOND.md §6). Only one claim attempt per match is allowed |
+| `timeout_dispute` | `claim_id`, `move`, `move_signature`, `receipt`, `checkpoint`, `public_key`\* | the accused answers with the accused's next signed move, its witness-signed `MoveReceipt` and a hybrid `receipt` checkpoint; locks `timeout_dispute_bond` (10.4) |
+| `timeout_answer` | `claim_id`, `clock_evidence`, `public_key`\* | the claimant answers a pending dispute with flag evidence whose witness-signed `received_at_ms` is no later than the disputed move receipt; burns a baseless dispute's bond and restores the claim (10.4) |
 | `slash_evidence` | `evidence`, `proof_id`, `public_key`\* | forfeits an equivocating clock witness's unvested rewards and resets its finality weight (10.4); `proof_id` is refused here |
 | `slash_equivocation` | `first`, `second`, `public_key`\* | forfeits the unvested coinbase and resets the finality weight of a miner that signed two different checkpoint hashes at one height (12.6); both signatures are checked against the accused's registered key |
 | `create_pool` | `asset_a`?, `amount_a`, `asset_b`?, `amount_b`, `public_key`\*, `max_fee`? | creates the ordered pair's first pool; both sides positive and the omitted asset key means native ZQWX; shares are `isqrt(amount_a * amount_b)`, of which the network's `minimum_liquidity` (1,000) stay locked for the life of the pool and the creator is credited the rest, so a first deposit whose `isqrt` is at or below the floor is refused |
@@ -1125,17 +1127,35 @@ The lifecycle (implemented in `src/sccp/chain/timeout.py`) is:
    match's own two seats**, see 8.4 and 8.5). There is
    **no bond** (docs/design/NO_BOND.md §6): the claim is gated by its fee and its
    witness quorum. The record gets `deadline_height = height +
-   timeout_dispute_window`. Only one claim per match may be open, and the record is
-   pruned `2 x claim_window` blocks after it is finalised or disputed.
+   timeout_dispute_window`. Only **one claim attempt per match** is allowed, ever;
+   a durable `timeout_claim_attempts` record survives pruning of the claim record.
+   The claim record itself is pruned `2 x claim_window` blocks after it is
+   finalised or its dispute resolved.
 2. `timeout_dispute` — from the **accused** seat only, at or before
-   `deadline_height`, carrying a later signed move of its own (`ply >
-   last_move.ply`). It cancels the claim and makes it unfinalisable.
-3. Finalisation is not a transaction: when a `WinProof` with
+   `deadline_height`, carrying its own signed move at exactly the next ply
+   (`move.ply == last_move.ply + 1`, with the correct network, seat, turn parity
+   and signature), a witness-signed `MoveReceipt` for that exact move, and a
+   hybrid `StreamCheckpoint` of kind `receipt` over `receipt_root(network,
+   receipt)`. Both the receipt's Ed25519 signatures and the checkpoint's hybrid
+   signatures need `clock_witness_quorum` witnesses from the match's eligible
+   witness set. The dispute locks `timeout_dispute_bond` for
+   `timeout_dispute_window` blocks from the dispute block and cancels the claim
+   for its answer window. A forged offline move has no witness receipt and is
+   refused.
+3. `timeout_answer` — from the **claimant** seat only, at or before the dispute's
+   answer deadline, carrying flag `clock_evidence` at the disputed move's ply
+   whose witness-signed `received_at_ms` is **no later than** the disputed move
+   receipt's. A flag receipt at or before the move receipt means the game was
+   already flagged when the move arrived, so the move was never accepted: the
+   dispute is baseless, its bond is burned, and the claim is restored and may
+   finalise after its original deadline. Without an answer by the deadline the
+   dispute stands, its bond is returned, and the claim can never finalise.
+4. Finalisation is not a transaction: when a `WinProof` with
    `termination = "time_forfeit"` and `timeout_claim_id` is accepted, the claim
    must exist, match the proof's certificate, be opened by the proof's winner
-   and be undisputed. A claim may only finalise in a block **after** its
-   deadline.
-4. **Witness pay.** Settlement does not punish the staller: the flagged seat
+   and not be disputed without a successful `timeout_answer`. A claim may only
+   finalise in a block **after** its deadline.
+5. **Witness pay.** Settlement does not punish the staller: the flagged seat
    loses the game and earns nothing, which is punishment enough, and there is no
    bond to seize. Instead the block that finalises the claim pays the witnesses
    whose final flag receipt settled it a slice of that block's **mined subsidy**
@@ -1504,7 +1524,7 @@ Snapshots are JSON with the top-level keys `network`, `height`, `tip_hash`,
 `accounts`, `proofs`, `proof_ids`, `matches`, `miner_stats`, `epochs`,
 `availability`, `reveals`, `witnesses`, `timeout_claims`, `difficulty`,
 `last_k_change_height`, `timestamps`, `minted` and, when non-empty, `pools`,
-`htlcs` and `swap_commits`. A
+`htlcs`, `swap_commits` and `timeout_claim_attempts`. A
 snapshot is a *cache*: a node starts its replay at the newest one, and checks it
 against the block that produced it. Two things make that safe. The snapshot block's
 own header commits to the root of the state it produces, so a row whose state

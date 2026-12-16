@@ -683,6 +683,16 @@ class NetworkParams(BaseModel):
     # Clocks and timeout settlement
     lag_grace_ms: int = Field(default=250, ge=0, le=1_000)
     timeout_dispute_window: int = Field(default=2, ge=1)
+    timeout_dispute_bond: int = Field(default=10 * UNITS_PER_COIN, ge=1)
+    """Bond a ``timeout_dispute`` must lock while the claimant can answer it.
+
+    Claims and clock-witness registrations remain bond-free: a claim is gated by
+    its fee and witness quorum, and a witness needs only a standing registration.
+    A dispute is *optional* and it is the one timeout action that can take a valid
+    win off the board, so it carries this bond. The bond is returned if the
+    dispute stands unchallenged and burned if the claimant proves the disputed
+    move was never accepted.
+    """
     witness_time_forfeit_share_bps: int = Field(default=1_000, ge=0, le=10_000)
     """Slice of a block's mined subsidy paid to the witnesses that settle a
     ``time_forfeit`` proof, in basis points (1000 = 10%). The miner's coinbase is
@@ -865,6 +875,7 @@ class NetworkParams(BaseModel):
             for name, amount in (
                 ("subsidy", self.subsidy),
                 ("min_fee", self.min_fee),
+                ("timeout_dispute_bond", self.timeout_dispute_bond),
             ):
                 if amount > max_money:
                     raise ConfigError(f"{name} exceeds MAX_MONEY ({max_money})")
@@ -960,6 +971,7 @@ TESTNET: Final = NetworkParams(
     fee_burn_bps=1_000,
     lag_grace_ms=250,
     timeout_dispute_window=4,
+    timeout_dispute_bond=coins_to_units(10),
     witness_time_forfeit_share_bps=1_000,
     clock_witness_quorum=1,
     # Weight is settled wins and nothing else: a floor of 1 would give every free
@@ -986,7 +998,7 @@ TESTNET: Final = NetworkParams(
     max_block_bytes=1_048_576,
     max_pgn_bytes=262_144,
     max_tx_bytes=131_072,
-    genesis_hash="1c657b8bdd8072693683a7143c6b04e0b969d5ecd6219f27033761973e5977d9",
+    genesis_hash="c9d48160869f8935d955a23667935deabcdf61f448f0915f07928fb3e25e0f0f",
 )
 
 MAINNET: Final = NetworkParams(
@@ -1014,6 +1026,7 @@ MAINNET: Final = NetworkParams(
     fee_burn_bps=1_000,
     lag_grace_ms=250,
     timeout_dispute_window=6,
+    timeout_dispute_bond=coins_to_units(10),
     witness_time_forfeit_share_bps=1_000,
     clock_witness_quorum=3,
     # Wins only, for the reason spelled out on TESTNET (audit H-05); mainnet's
@@ -1029,7 +1042,7 @@ MAINNET: Final = NetworkParams(
     max_block_bytes=1_048_576,
     max_pgn_bytes=262_144,
     max_tx_bytes=131_072,
-    genesis_hash="0c513d62ad86087ed20895d01954c8eaf3d70272760c06ceba00375b51b13ffa",
+    genesis_hash="3624d3b8853d4ec9685236f47b938d5d49c9fa38a4cc8b2ae6cf175fdf0101e9",
 )
 
 DEVNET: Final = NetworkParams.model_validate(
@@ -1077,7 +1090,7 @@ DEVNET: Final = NetworkParams.model_validate(
         "drand_period_seconds": None,
         "drand_genesis_time": None,
         "genesis_timestamp": 1_700_000_000,
-        "genesis_hash": "397ecd0d4aac0fea82956a36a88a4d6554e65cf54f13e5780199b562d32c8c1a",
+        "genesis_hash": "381b6ba34fbb7bdc60ddc273b880077052d224358c608f157c47c85c84edcf93",
     }
 )
 """In-process network for tests and CI: mock engines, zero seal difficulty."""

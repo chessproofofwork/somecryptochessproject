@@ -281,8 +281,11 @@ def test_unknown_network_raises() -> None:
 def test_clock_and_timeout_parameters() -> None:
     assert TESTNET.lag_grace_ms == 250
     assert TESTNET.timeout_dispute_window == 4
-    # Bond-free (docs/design/NO_BOND.md): timeout claims and clock witnesses lock
-    # no bond; the witness slice of a time-forfeit block's subsidy is 10%.
+    # Bond-free setup (docs/design/NO_BOND.md): timeout claims and clock witnesses
+    # lock no bond; an optional dispute carries a slashable bond because only a
+    # dispute can take a valid win off the board.
+    assert TESTNET.timeout_dispute_bond == coins_to_units(10)
+    assert MAINNET.timeout_dispute_bond == coins_to_units(10)
     assert TESTNET.clock_witness_quorum == 1
     assert TESTNET.witness_time_forfeit_share_bps == 1_000
     assert MAINNET.clock_witness_quorum == 3
@@ -437,6 +440,7 @@ INVALID_OVERRIDES: list[dict[str, Any]] = [
     {"min_fee": 0},
     {"lag_grace_ms": 1_001},
     {"timeout_dispute_window": 0},
+    {"timeout_dispute_bond": 0},
     {"clock_witness_quorum": 0},
     {"ban_blocks": -1},
 ]

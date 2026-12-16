@@ -26,6 +26,7 @@ from sccp.protocol.commitments import (
     move_leaf,
     move_root,
     receipt_leaf,
+    receipt_root,
     seat_for_ply,
 )
 from sccp.protocol.models import (
@@ -128,6 +129,7 @@ def test_receipt_leaves_are_the_signed_payload() -> None:
         "seat": BLACK,
         "white_ms": 599_000,
     }
+    assert receipt_root(NETWORK, receipt) == fold([receipt_leaf(NETWORK, receipt)])
     flag = FlagReceipt(
         match_id=MATCH_ID,
         ply=4,

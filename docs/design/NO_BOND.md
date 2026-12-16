@@ -56,7 +56,7 @@ bond does not make self-play unattractive, so little security is lost.
 | --- | --- | --- |
 | `min_bond` (miner) | ① `matchable()` gate `account.bonded >= min_bond` (`state.py:1202`); ② **finality weight = bonded balance** (`finality.py:143`); ③ base of the 10% stall slash (`timeout.py: stall_slash_amount`); ④ equivocation burn | ① roster = availability committers (§3); ② finality weight = **settled wins** (§4); ③ stall slash **removed** (§6); ④ equivocation burns **pending rewards + resets weight** (§5) |
 | `clock_witness_bond` | ① `active_witnesses` gate `bond > 0` (`state.py:1215`); ② 100% burn on `slash_evidence` equivocation (`timeout.py: apply_slash`) | ① active = a **standing, non-expiring** registration with no bond; ② equivocation → **ban + forfeit of pending rewards**; witness paid from the block it settles (§3) |
-| `min_timeout_bond` (claim) | spam hold during the dispute window; **returned** on dispute/finalise | removed; a claim still costs its fee and must carry a valid witness quorum, which is the real gate (`timeout.py: validate_claim`) |
+| `min_timeout_bond` (claim) | spam hold during the dispute window; **returned** on dispute/finalise | removed; a claim still costs its fee and must carry a valid witness quorum, which is the real gate (`timeout.py: validate_claim`). A new **optional** `timeout_dispute_bond` on a dispute is different: setup stays bond-free and only the accused who chooses to dispute locks it |
 | finality attestation | uses the miner bond as weight | uses **settled wins** as weight (§4) |
 
 Two facts make this cheap:
@@ -224,6 +224,26 @@ clock-witness duty into the miner set** — a non-playing miner signs a match's
 clock receipts and is paid from that block's slice, so there is no separate role,
 seat, or bond at all. §10 tracks this as the one open economic decision.
 
+### Optional dispute bond (0.80.0)
+
+Hardening the disputed timeout path changed what a *dispute* must prove without
+reintroducing a bond on participation:
+
+* miners, clock witnesses and timeout **claims** still need no bond to exist,
+  register, commit availability or open a claim;
+* a `timeout_dispute` is optional and must carry the accused's next signed move,
+  a witness-signed `MoveReceipt` and its hybrid checkpoint, plus
+  `timeout_dispute_bond` (10 ZQWX on the shipped networks);
+* the bond is returned when the dispute stands unanswered and is **burned** when
+  the claimant answers with flag evidence showing the flag receipt arrived no
+  later than the disputed move receipt (`timeout_answer`).
+
+This stays inside the no-bond ethos: setup and settlement remain capital-free,
+while the one action that can take a valid win off the board carries a refundable
+stake that is forfeited only when its evidence is disproved. A claim is still
+limited to one attempt per match, so a disputed claim cannot be re-opened by a
+war of attrition.
+
 ## 7. The mempool fairness fix (mandatory)
 
 Removing the lease does not remove the starvation mechanism — it moves it onto
@@ -248,7 +268,7 @@ round-robin within a fee tier. A priority fee on the seat-critical transactions
 | Witness register | `tx.py:830` `_validate_register_witness` / `_apply_register_witness` | no bond required, no `until_epoch` expiry (standing registration) |
 | Bond exits | `tx.py` `unregister`, `unregister_witness`, `withdraw_bond`, `_validate_withdraw_bond` | remove, or keep `unregister*` as "de-register" only |
 | Keeper | `deploy/keep_testnet_seats.py` | drop the bond top-up and lease-renewal paths; keeper becomes health/availability only |
-| Timeout | `timeout.py` | drop `min_timeout_bond`, `stall_slash_amount`, `apply_stall_slash`, `_debit_for_stall`; keep `validate_claim`/`finalise_claim`, drop `record.bond > 0` gate in `validate_slash` |
+| Timeout | `timeout.py` | drop `min_timeout_bond`, `stall_slash_amount`, `apply_stall_slash`, `_debit_for_stall`; keep `validate_claim`/`finalise_claim`, drop `record.bond > 0` gate in `validate_slash`; 0.80.0 adds the optional, slashable `timeout_dispute_bond` and `timeout_answer` rebuttal |
 
 **Add / change**
 
@@ -259,9 +279,10 @@ round-robin within a fee tier. A priority fee on the seat-critical transactions
 | Witness pay | `block.py` `_apply_proof` + `connect_block` coinbase check (`:1147–1157`) | credit the time-forfeit witnesses from the subsidy slice; subtract from `expected_value` |
 
 **New `NetworkParams`**: `witness_time_forfeit_share_bps` (the subsidy slice;
-e.g. 1000 = 10%), plus `finality_min_weight` (shipped at `0` on mainnet and
-testnet; see §4 — there is no `wins_window` field). Every one is part of
-`rules_hash`.
+e.g. 1000 = 10%), `timeout_dispute_bond` (the optional dispute bond, 10 ZQWX on
+the shipped networks; 0.80.0), plus `finality_min_weight` (shipped at `0` on
+mainnet and testnet; see §4 — there is no `wins_window` field). Every one is
+part of `rules_hash`.
 
 **Upgrade / migration** (per `UPGRADE.md`): this changes `rules_hash`, so it is a
 new genesis. Devnet and testnet reset on deploy; the mainnet launch genesis is
