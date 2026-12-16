@@ -12,6 +12,7 @@ reward.
  - [Project overview](https://proofofchess.com/)
  - [Block explorer](https://app.proofofchess.com/)
  - [Web wallet](https://app.proofofchess.com/#/wallet)
+ - [CLI pip package](https://pypi.org/project/sccp/)
  - [Living Whitepaper](https://github.com/chessproofofwork/somecryptochessproject/blob/main/docs/design/WHITEPAPER.md)
  - [All documentation](docs/README.md)
  - [Node API docs (Swagger UI)](http://app.proofofchess.com:8645/docs)
