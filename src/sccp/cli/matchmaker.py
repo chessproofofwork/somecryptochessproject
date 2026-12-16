@@ -207,7 +207,7 @@ def matchmaker_run(
     )
     typer.echo(
         f"matchmaker on {host}:{port} for {params.network_id} epoch {state.beacon.epoch} "
-        f"({len(state.matches())} matches, round {state.current_round}, "
+        f"({state.counts()[0]} matches, round {state.current_round}, "
         f"witness {state.witness or 'none'})"
     )
     stop = Event()

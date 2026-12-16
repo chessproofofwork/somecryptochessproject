@@ -1150,17 +1150,42 @@ class Matchmaker:
         """Alias for :meth:`maybe_open_next_round` used by the relay service."""
         return self.maybe_open_next_round(round_seconds)
 
-    def matches(self) -> list[MatchView]:
-        """Every session, ordered by creation time and match id."""
+    def matches(self, *, statuses: Sequence[str] | None = None) -> list[MatchView]:
+        """Sessions ordered by creation time and match id, optionally filtered.
+
+        Filtering happens before rendering: a relay with thousands of finished
+        games answers an open-match poll without building a single finished
+        view. That matters because miners, witnesses and healthchecks all poll
+        this list continuously while a game is being played.
+        """
         with self._lock:
             now_ms = self._now_ms()
             if self._sweep_locked(now_ms):
                 self._persist_locked()
+            wanted = None if statuses is None else set(statuses)
             ordered = sorted(
-                self._sessions.values(),
+                (
+                    item
+                    for item in self._sessions.values()
+                    if wanted is None or item.status.value in wanted
+                ),
                 key=lambda item: (item.created_at, item.matchup.match_id),
             )
             return [session.view(now_ms) for session in ordered]
+
+    def counts(self) -> tuple[int, int]:
+        """Total sessions and open (pending or active) sessions, unrendered."""
+        with self._lock:
+            now_ms = self._now_ms()
+            if self._sweep_locked(now_ms):
+                self._persist_locked()
+            total = len(self._sessions)
+            open_count = sum(
+                1
+                for session in self._sessions.values()
+                if session.status in (SessionStatus.PENDING, SessionStatus.ACTIVE)
+            )
+            return total, open_count
 
     def get(self, match_id: str) -> MatchView:
         """Return one session's public state."""
@@ -1610,13 +1635,13 @@ def create_app(matchmaker: Matchmaker, *, origins: Sequence[str] = ()) -> FastAP
 
     @app.get("/v1/status")
     def relay_status() -> dict[str, object]:
-        views = matchmaker.matches()
+        matches_count, open_count = matchmaker.counts()
         return {
             "network": matchmaker.params.network_id,
             "epoch": matchmaker.beacon.epoch,
             "beacon": matchmaker.beacon.model_dump(mode="json"),
-            "matches": len(views),
-            "open": sum(view.status in ("pending", "active") for view in views),
+            "matches": matches_count,
+            "open": open_count,
             "reputation": matchmaker.reputation(),
             "timed": TIMED_SESSIONS,
             "time_control": time_control_for(matchmaker.variants[STANDARD_VARIANT]).model_dump(
@@ -1644,11 +1669,9 @@ def create_app(matchmaker: Matchmaker, *, origins: Sequence[str] = ()) -> FastAP
         an observer from downloading every finished session to find the open
         ones. Without the parameter the list is unchanged.
         """
-        views = matchmaker.matches()
-        if status is None:
-            return views
-        wanted = {state.value for state in status}
-        return [view for view in views if view.status in wanted]
+        return matchmaker.matches(
+            statuses=None if status is None else [state.value for state in status]
+        )
 
     @app.get("/v1/matches/{match_id}", response_model=MatchView)
     def get_match(match_id: str) -> MatchView:

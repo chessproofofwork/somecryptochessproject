@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from typing import Any, cast
 
 import httpx
@@ -78,7 +78,7 @@ class _ScriptedRelay:
         self.calls = 0
         self.closed = 0
 
-    def matches(self) -> list[Any]:
+    def matches(self, *, status: Sequence[str] | None = None) -> list[Any]:
         self.calls += 1
         if self.failure is not None:
             raise self.failure
@@ -179,6 +179,25 @@ def _dead_transport(url: str) -> RelayClient:
         retries=1,
         backoff=lambda attempt: None,
     )
+
+
+def test_the_relay_client_requests_only_open_matches() -> None:
+    """The miner's poll must carry the status filter the relay can apply."""
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json=[])
+
+    relay = RelayClient(
+        "http://relay",
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+        retries=1,
+        backoff=lambda attempt: None,
+    )
+    assert relay.matches(status=("pending", "active")) == []
+    assert seen[0].url.path == "/v1/matches"
+    assert seen[0].url.query.decode() == "status=pending&status=active"
 
 
 def test_a_miner_joins_and_plays_through_a_fallback_relay(signed_match: Any) -> None:

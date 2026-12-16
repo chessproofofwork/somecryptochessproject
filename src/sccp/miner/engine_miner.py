@@ -26,6 +26,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import cast
+from urllib.parse import urlencode
 
 import chess
 import httpx
@@ -97,6 +98,9 @@ RETRY_DELAY_SECONDS = 0.5
 
 EMPTY_SIGNATURE = "0" * 128
 """Placeholder for a :class:`SignedMove` before it is signed."""
+
+OPEN_MATCH_STATUSES: tuple[str, ...] = ("pending", "active")
+"""The session states a miner polls for; finished games are fetched by id."""
 
 
 def monotonic_ms() -> int:
@@ -337,9 +341,17 @@ class RelayClient:
             backoff=backoff,
         )
 
-    def matches(self) -> list[MatchView]:
-        """Every session the relay knows about."""
-        document = self._http.get("/v1/matches")
+    def matches(self, *, status: Sequence[str] | None = None) -> list[MatchView]:
+        """Every session, or only those in ``status`` when the relay filters.
+
+        The relay accepts repeated ``status`` parameters and filters before it
+        renders a session. Asking for the open matches alone keeps a poll from
+        serializing every finished game on the relay.
+        """
+        path = "/v1/matches"
+        if status:
+            path = f"{path}?{urlencode([('status', value) for value in status])}"
+        document = self._http.get(path)
         if not isinstance(document, list):
             raise RelayError("relay /v1/matches did not return a list")
         return [MatchView.model_validate(item) for item in document]
@@ -485,9 +497,11 @@ class RelayPool:
             return result
         raise RelayUnavailable("no relay endpoint answered: " + "; ".join(failures))
 
-    def matches(self) -> list[MatchView]:
-        """Every session the active relay knows about."""
-        return cast("list[MatchView]", self._call("matches"))
+    def matches(self, *, status: Sequence[str] | None = None) -> list[MatchView]:
+        """Every session the active relay knows about, optionally filtered."""
+        if status is None:
+            return cast("list[MatchView]", self._call("matches"))
+        return cast("list[MatchView]", self._call("matches", status=status))
 
     def match(self, match_id: str) -> MatchView:
         """One session by match id."""
@@ -909,6 +923,39 @@ class EngineMiner:
 
     # -- the polling loop ---------------------------------------------------
 
+    def _poll_matches(self) -> list[MatchView]:
+        """The relay's open matches, plus known matches that have just closed.
+
+        Polling only ``pending`` and ``active`` keeps a relay with thousands of
+        finished games from serializing all of them on every miner tick. A match
+        this miner already knows is followed up by id once it leaves that list,
+        so its result is still co-signed and its timeout claim still built.
+        """
+        try:
+            listed = self.relay.matches(status=OPEN_MATCH_STATUSES)
+        except TypeError as exc:
+            # A third-party relay client predating the status filter.
+            if "status" not in str(exc):
+                raise
+            listed = self.relay.matches()
+        views = list(listed)
+        seen = {view.matchup.match_id for view in views}
+        for match_id, state in self.matches.items():
+            if match_id in seen or state.finished or state.refused:
+                continue
+            try:
+                follow_up = self.relay.match(match_id)
+            except RelayError as exc:
+                if "404" in str(exc):
+                    self._refuse(f"{match_id}: {exc}")
+                    state.refused = True
+                continue
+            if follow_up.status == "abandoned":
+                state.refused = True
+                continue
+            views.append(follow_up)
+        return views
+
     def run_once(self) -> MinerTick:
         """Poll the relay once and act on every match this miner owns."""
         before = len(self.refusals)
@@ -920,7 +967,7 @@ class EngineMiner:
             except (EpochPipelineError, RelayError) as exc:
                 self._refuse(f"epoch pipeline: {exc}")
         try:
-            views = self.relay.matches()
+            views = self._poll_matches()
         except RelayError as exc:
             self._refuse(f"relay unavailable: {exc}")
             return MinerTick(
@@ -994,6 +1041,9 @@ class EngineMiner:
             view = self.relay.match(state.match_id)
             moves += self._sync_moves(state, view)
         if state.finished or state.refused:
+            return joined, moves, [], [], [], [], []
+        if view.status == "abandoned":
+            state.refused = True
             return joined, moves, [], [], [], [], []
         results: list[str] = []
         proofs: list[str] = []
