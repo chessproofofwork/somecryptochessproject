@@ -157,6 +157,7 @@ from sccp.node.p2p import (
     validate_peer_url,
     verify_envelope,
 )
+from sccp.node.txindex import TransactionIndex
 from sccp.node.views import (
     _before_game_cursor,
     _block_summary,
@@ -309,6 +310,8 @@ class NodeService:
     """Cached derived ratings, keyed by the tip hash they were replayed at."""
     _minted_subsidy_cache: tuple[str, int] | None = field(default=None, repr=False, compare=False)
     """Cached fee-excluded native issuance, keyed by the tip hash it was summed at."""
+    tx_index: TransactionIndex = field(default_factory=TransactionIndex, repr=False, compare=False)
+    """Confirmed-transaction lookup over the adopted branch (see :mod:`sccp.node.txindex`)."""
     checkpoints: CheckpointWalker = field(init=False, repr=False, compare=False)
     """The walk behind :meth:`latest_finality_checkpoint`, and its memo.
 
@@ -337,6 +340,7 @@ class NodeService:
         if self.storage is not None:
             self.storage.bind_network(self.params)
         self.checkpoints = CheckpointWalker(chain=self.chain, params=self.params)
+        self.tx_index.sync(self.chain)
         if self.bridge is None:
             self.bridge = bridge_environment(self.params)
         if self.faucet is None and self.params.network_id in ("testnet", "devnet"):
@@ -1589,9 +1593,9 @@ class NodeService:
         -- because a wallet reconciling its history would otherwise need the block
         or the pool entry for a second request. A transaction the pool still holds
         is answered from the pool (``in_mempool`` true, no height); one that is
-        only in a block is answered with its height and block hash. Ids are
-        compared one transaction at a time, so a miss costs a hash per item rather
-        than a record per block.
+        only in a block is answered with its height and block hash, from the
+        per-node :class:`~sccp.node.txindex.TransactionIndex` rather than by
+        hashing a whole chain per request.
         """
         entry = self.mempool.transactions.get(digest)
         if entry is not None:
@@ -1602,28 +1606,18 @@ class NodeService:
                 in_mempool=True,
                 body=dict(entry.tx.payload),
             )
-        for stored in self.chain.main_chain():
-            block = stored.block
-            coinbase = block.coinbase
-            item = next(
-                (
-                    candidate
-                    for candidate in (coinbase, *block.transactions)
-                    if candidate is not None and txid(candidate) == digest
-                ),
-                None,
-            )
-            if item is None:
-                continue
-            return TransactionRecord(
-                txid=digest,
-                network=self.params.network_id,
-                type=item.type,
-                height=stored.height,
-                block_hash=stored.block_hash,
-                body=dict(item.payload),
-            )
-        raise NotFoundError(f"unknown transaction {digest!r}")
+        location = self.tx_index.locate(self.chain, digest)
+        if location is None:
+            raise NotFoundError(f"unknown transaction {digest!r}")
+        item = location.transaction
+        return TransactionRecord(
+            txid=digest,
+            network=self.params.network_id,
+            type=item.type,
+            height=location.height,
+            block_hash=location.block_hash,
+            body=dict(item.payload),
+        )
 
     # -- light client -------------------------------------------------------
 
@@ -1914,6 +1908,7 @@ class NodeService:
         # in between must not leave the disk behind the ledger (audit D-10,
         # which is also the disk-side half of D-02).
         self._persist(stored)
+        self.tx_index.sync(self.chain)
         if reorg is not None:
             self.mempool.rebroadcast(
                 reorg.orphaned_transactions,
