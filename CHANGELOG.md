@@ -5,6 +5,29 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
+## [0.80.1] - 2026-12-17
+
+The testnet node stopped answering while its miners, relay and traffic
+generator kept polling. Every `GET /v1/transactions/{txid}` walked
+`Chain.main_chain()` from genesis and recomputed `txid()` for each body item
+until it found the id -- seconds of pure-Python SHA-256 hashing per request on a
+chain of a few thousand blocks. In two `py-spy` dumps of the wedged process all
+40 AnyIO worker threads (the pool every sync endpoint shares) were inside
+`NodeService.transaction`'s `txid` generator, so `/v1/status`, block and
+finality requests queued behind transaction lookups and never ran.
+
+### Fixed
+
+- **Confirmed-transaction lookups hash the chain once instead of per request
+  (`node/txindex.py`, `node/service.py`).** `NodeService` now keeps a
+  `TransactionIndex` mapping `txid` to `(height, block_hash, transaction)` on
+  the adopted branch. It is filled when the node opens, extended as blocks are
+  ingested or adopted, and rebuilt from the current adopted branch after a
+  reorg; a lookup, hit or miss, is a dictionary read. Pinned by
+  `tests/unit/test_api.py::test_a_confirmed_transaction_lookup_is_an_index_read_not_a_chain_scan`
+  and
+  `tests/unit/test_api.py::test_the_transaction_index_follows_a_block_adopted_later`.
+
 ## [0.80.0] - 2026-12-16
 
 The timeout-dispute path could be abused with a move signed offline: `validate_dispute` checked only a seat signature and a ply greater than the claimed last move, while the claim's later `WinProof` could be denied by an unauthenticated transaction at the cost of one fee. Witness receipts were not required, a disputed claim could be re-opened for a fresh deadline, and there was no way for the claimant to prove that the disputed move was never accepted. This release hardens all four gaps as a consensus change.

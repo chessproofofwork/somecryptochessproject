@@ -37,6 +37,7 @@ from sccp.crypto.address import encode_address
 from sccp.crypto.pq import hybrid_keypair_from_seed
 from sccp.errors import MempoolError, NotFoundError, ProtocolError
 from sccp.node import service as node_service
+from sccp.node import txindex as node_txindex
 from sccp.node import views
 from sccp.node.app import OPENAPI_TAGS, create_app, openapi_contract
 from sccp.node.models import DrandRound
@@ -504,6 +505,72 @@ def test_a_confirmed_transaction_records_its_block_and_body(
     assert record.body is not None
     assert record.body["amount"] == 4_000
     assert record.body["to"] == MINER_ADDRESS
+
+
+def test_a_confirmed_transaction_lookup_is_an_index_read_not_a_chain_scan(
+    devnet_chain: Any, mine_block: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Repeated lookups are dictionary reads, not a hash of every body item.
+
+    The node's worker pool wedged on the testnet because every
+    ``GET /v1/transactions/{txid}`` walked the whole chain and hashed every
+    transaction until it found the id. One cold lookup may fill the index; no
+    later hit or miss may hash the chain again.
+    """
+    pool = Mempool(params=DEVNET, tip_state=devnet_chain.state, book=devnet_chain.book)
+    wallet = WalletService(DEVNET, pool.projection)
+    transfer = wallet.build_transfer(FAUCET, MINER_ADDRESS, 4_000)
+    pool.add_transaction(transfer)
+    block = mine_block(devnet_chain, MINER, mempool=pool)
+    service = NodeService(
+        params=devnet_chain.params,
+        chain=devnet_chain,
+        mempool=Mempool(
+            params=devnet_chain.params, tip_state=devnet_chain.state, book=devnet_chain.book
+        ),
+    )
+    hashed: list[str] = []
+    original = node_txindex.txid
+
+    def counting(transaction: Any) -> str:
+        digest = original(transaction)
+        hashed.append(digest)
+        return digest
+
+    try:
+        service.transaction(txid(transfer))
+        monkeypatch.setattr(node_txindex, "txid", counting)
+        record = service.transaction(txid(transfer))
+        with pytest.raises(NotFoundError):
+            service.transaction("00" * 32)
+    finally:
+        service.close()
+
+    assert hashed == []
+    assert record.height == block.header.height
+
+
+def test_the_transaction_index_follows_a_block_adopted_later(
+    devnet_chain: Any, mine_block: Any
+) -> None:
+    """A transaction mined after the node opened is found without a restart."""
+    service = NodeService(
+        params=devnet_chain.params,
+        chain=devnet_chain,
+        mempool=Mempool(
+            params=devnet_chain.params, tip_state=devnet_chain.state, book=devnet_chain.book
+        ),
+    )
+    try:
+        transfer = WalletService(DEVNET, service.chain.state).build_transfer(
+            FAUCET, MINER_ADDRESS, 4_000
+        )
+        block = mine_block(devnet_chain, MINER, txs=(transfer,))
+        record = service.transaction(txid(transfer))
+    finally:
+        service.close()
+
+    assert record.height == block.header.height
 
 
 def test_a_body_proof_hashes_one_body_per_request(
