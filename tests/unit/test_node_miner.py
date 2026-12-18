@@ -15,6 +15,9 @@ from sccp.miner.block_builder import BlockBuilder
 from sccp.node.finality import CheckpointWalker
 from sccp.node.miner import NodeMiner
 from sccp.node.service import NodeService
+from sccp.wallet.service import WalletService
+
+COINS = 100_000_000
 
 
 def test_node_miner_mines_the_bootstrap_window_then_waits_for_proofs() -> None:
@@ -51,6 +54,50 @@ def test_node_miner_settles_a_pending_proof(live_chain: Any, chain_match: Any) -
     assert service.height == 4
     assert not service.mempool.proofs
     assert miner.mine_once() is None
+    service.close()
+
+
+def test_the_miner_tries_another_candidate_when_ingest_refuses_one(
+    live_chain: Any, chain_match: Any, protocol_accounts: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An ingest failure for one candidate must not end the poll.
+
+    The node's settlement miner tries every proof winner and then its own
+    address for a heartbeat block. Its ingest used to sit outside the candidate
+    ``try``, so a block the chain refused (for example, one over the size cap)
+    escaped ``mine_once``, was swallowed by ``run`` and retried forever; the
+    heartbeat candidate behind it was never reached and the chain froze.
+    """
+    chain = live_chain.chain
+    pool = Mempool(params=chain.params, tip_state=chain.state, book=chain.book)
+    match = chain_match(chain, epoch=3)
+    service = NodeService(params=chain.params, chain=chain, mempool=pool)
+    service.announce_proof(match.proof)
+    pool.add_transaction(
+        WalletService(chain.params, chain.state).build_transfer(
+            live_chain.faucet, protocol_accounts["alice"].address, COINS
+        )
+    )
+
+    real_ingest = NodeService.ingest_block
+    attempted: list[Any] = []
+
+    def refuse_first(self: NodeService, block: Any, *, now: int | None = None) -> Any:
+        attempted.append(block)
+        if len(attempted) == 1:
+            raise ChainError(f"block is over the cap: {block.header.miner}")
+        return real_ingest(self, block, now=now)
+
+    monkeypatch.setattr(NodeService, "ingest_block", refuse_first)
+    miner = NodeMiner(service, _address())
+    block = miner.mine_once()
+    assert block is not None
+    assert len(attempted) == 2
+    assert block.header.height == 4
+    assert block.proofs == ()
+    assert service.height == 4
+    assert service.mempool.has_proof(match.proof.proof_id)
+    assert miner.last_error is None
     service.close()
 
 

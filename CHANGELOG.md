@@ -5,6 +5,37 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
+## [0.80.2] - 2026-12-18
+
+The testnet chain stopped at height 573 for 15 hours while the node answered
+requests and its CPU stayed pegged. The node's in-process settlement miner had
+been retrying the same proof-carrying block every poll: the mempool held more
+than the 1 MiB block cap, `Mempool.select_transactions` spent the whole
+`max_block_bytes` allowance on transaction bytes alone, and `BlockBuilder` then
+added the header, coinbase and proof on top. `connect_block` refused every
+attempt as oversized. The ingest call sat outside the candidate `try` in
+`NodeMiner.mine_once`, and `NodeMiner.run` swallowed its exception without
+logging, so the heartbeat candidate behind it was never tried and no line
+explained the stall.
+
+### Fixed
+
+- **Block selection leaves room for the rest of the block
+  (`miner/block_builder.py`, `chain/mempool.py`).** The builder now sizes a
+  skeleton from the provisional header, coinbase and selected proofs, passes
+  the remaining bytes to `Mempool.select_transactions`, and verifies the
+  finished block against `max_block_bytes` (shrinking the budget once if an
+  estimate was exceeded). Selection also counts the JSON commas between
+  transactions. A full mempool now produces a block that fits the cap and
+  settles instead of failing validation forever. Pinned by
+  `tests/unit/test_block_builder.py::test_a_proof_block_stays_under_the_block_cap_when_the_pool_is_full`.
+- **One refused candidate no longer aborts the settlement miner
+  (`node/miner.py`).** Build and ingest failures are caught per candidate, so
+  the miner moves on to other proof winners and finally to its own heartbeat
+  candidate. `NodeMiner.run` records an unexpected failure through `_note`
+  instead of silently swallowing it. Pinned by
+  `tests/unit/test_node_miner.py::test_the_miner_tries_another_candidate_when_ingest_refuses_one`.
+
 ## [0.80.1] - 2026-12-17
 
 The testnet node stopped answering while its miners, relay and traffic

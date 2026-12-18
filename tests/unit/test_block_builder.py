@@ -421,3 +421,41 @@ def test_a_body_the_chain_refuses_is_priced_before_it_is_sealed(
     chain.add_block(block)
     assert chain.height == 1
     assert chain.tip_hash == block_hash(block.header)
+
+
+def test_a_proof_block_stays_under_the_block_cap_when_the_pool_is_full(
+    live_chain: Any, chain_match: Any, miner_keys: dict[str, Any], protocol_accounts: Any
+) -> None:
+    """The body budget reserves the header, coinbase and proof bytes.
+
+    On 2026-12-18 the testnet node stopped at height 573 while its mempool held
+    more than the 1 MiB block cap. ``select_transactions`` filled that cap with
+    the transactions' own bytes and the builder then added the header, coinbase
+    and proof on top, so every proof-carrying block it built was refused as
+    oversized. The builder retried the same candidate forever instead of moving
+    the chain.
+    """
+    chain = live_chain.chain
+    params = chain.params
+    match = chain_match(chain, epoch=3)
+    pool = Mempool(params=params, tip_state=chain.state, book=chain.book)
+    pool.add_proof(match.proof)
+    for name in ("alice", "bob"):
+        account = protocol_accounts[name]
+        for _ in range(90):
+            pool.add_transaction(
+                WalletService(params, pool.projection).build_transfer(
+                    account.keypair, live_chain.faucet_address, 1
+                )
+            )
+    assert pool.transaction_bytes > params.max_block_bytes
+
+    block = _builder(chain, miner_keys[match.proof.winner], pool).build(
+        timestamp=chain.state.timestamps[-1] + 1
+    )
+    assert block is not None
+    assert [proof.proof_id for proof in block.proofs] == [match.proof.proof_id]
+    assert block.transactions
+    assert block_size(block) <= params.max_block_bytes
+    assert chain.add_block(block) is not None
+    assert chain.height == 4

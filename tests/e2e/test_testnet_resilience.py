@@ -725,10 +725,12 @@ def test_bounded_pools_evict_stale_work_and_cap_selection(devnet_chain: Any) -> 
         )
 
     entries = list(pool.transactions.values())
-    budget = entries[0].size + entries[1].size
+    # Two JSON array entries need their payloads plus one comma between them.
+    budget = entries[0].size + entries[1].size + 1
     selected = pool.select_transactions(height=3, max_bytes=budget)
     assert len(selected) == 2
-    assert sum(tx_size(tx) for tx in selected) <= budget
+    assert sum(tx_size(tx) for tx in selected) + len(selected) - 1 <= budget
+    assert len(pool.select_transactions(height=3, max_bytes=budget - 1)) == 1
     assert pool.select_transactions(height=3, max_bytes=entries[0].size - 1) == []
 
     expired = pool.prune(pool.next_height + chain.params.mempool_ttl_blocks + 1)

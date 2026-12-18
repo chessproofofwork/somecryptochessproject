@@ -21,6 +21,7 @@ from sccp.chain.block import (
     apply_block_body,
     apply_block_rewards,
     block_hash,
+    block_size,
     epoch_beacon,
     expected_drand_round,
     merkle_root_of,
@@ -52,6 +53,19 @@ from sccp.protocol.models import Block, BlockHeader, FinalitySet, Transaction, W
 
 MAX_SEAL_ATTEMPTS: int = 1 << 24
 """Upper bound on seal nonces before giving up; ``seal_bits = 0`` needs one."""
+
+_BODY_SIZE_MARGIN: int = 1024
+"""Bytes kept back for the real roots, seal nonce and reward fields of a block.
+
+The selection budget sizes a skeleton with a placeholder coinbase, so the final
+block can differ by a few digits in the coinbase amount and token rewards, the
+header roots and the seal nonce. The builder still checks the finished block
+against ``max_block_bytes`` and retries with a smaller budget if that estimate
+was somehow exceeded.
+"""
+
+_BODY_SIZE_ATTEMPTS: int = 8
+"""How many times a builder may shrink the selection budget to fit the cap."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -244,14 +258,6 @@ class BlockBuilder:
             budget = None if needed == 0 else self._transaction_budget(height=height)
             limit = 0 if budget == 0 else budget
 
-        def select() -> tuple[Transaction, ...]:
-            """The body the pool offers right now, under this block's budget."""
-            if limit == 0:
-                return ()
-            if limit is None:
-                return tuple(self.mempool.select_transactions(height=height))
-            return tuple(self.mempool.select_transactions(height=height, limit=limit))
-
         epoch = height // params.epoch_length
         prev_hash = self.chain.tip_hash
         beacon_hash, roster_root = self._epoch_view(epoch, height, prev_hash, drand)
@@ -275,54 +281,98 @@ class BlockBuilder:
             proofs_settled=len(proofs),
             miner=miner,
         )
+        transaction_budget = self._selection_budget(provisional, proofs)
 
-        body = self._priced_body(provisional, select, proofs, heartbeat=heartbeat)
-        if body is None:
-            return None
-        transactions, work, fees = body
-        # One call, shared with the validator: the coinbase value and the variant
-        # rewards are the same arithmetic ``connect_block`` checks the coinbase
-        # against, and ``apply_block_rewards`` makes the same credits in the same
-        # order (audit C-01).
-        rewards = settle_block_rewards(
-            work, params, provisional, proofs, fees=fees, minted=self.chain.state.minted
-        )
-        coinbase = make_coinbase(
-            miner,
-            rewards.coinbase_value,
-            params.network_id,
-            variant_rewards=rewards.variant_rewards,
-        )
-        apply_block_rewards(work, params, provisional, rewards)
-
-        if self.finality is not None:
-            checkpoint = self.chain.finality_checkpoint_at(
-                self.finality.height, self.finality.block_hash
-            )
-            if checkpoint is None:
-                raise ChainError("the finality set names a checkpoint that is not on this chain")
-            apply_finality_set(
-                work,
-                self.finality,
-                checkpoint,
-                block_height=height,
+        def select() -> tuple[Transaction, ...]:
+            """The body the pool offers right now, under this block's budget."""
+            if limit == 0 or transaction_budget <= 0:
+                return ()
+            if limit is None:
+                return tuple(
+                    self.mempool.select_transactions(height=height, max_bytes=transaction_budget)
+                )
+            return tuple(
+                self.mempool.select_transactions(
+                    height=height, max_bytes=transaction_budget, limit=limit
+                )
             )
 
-        draft = Block(
-            header=provisional,
-            coinbase=coinbase,
-            transactions=transactions,
-            proofs=proofs,
+        for _ in range(_BODY_SIZE_ATTEMPTS):
+            body = self._priced_body(provisional, select, proofs, heartbeat=heartbeat)
+            if body is None:
+                return None
+            transactions, work, fees = body
+            # One call, shared with the validator: the coinbase value and the
+            # variant rewards are the same arithmetic ``connect_block`` checks the
+            # coinbase against, and ``apply_block_rewards`` makes the same credits
+            # in the same order (audit C-01).
+            rewards = settle_block_rewards(
+                work, params, provisional, proofs, fees=fees, minted=self.chain.state.minted
+            )
+            coinbase = make_coinbase(
+                miner,
+                rewards.coinbase_value,
+                params.network_id,
+                variant_rewards=rewards.variant_rewards,
+            )
+            apply_block_rewards(work, params, provisional, rewards)
+
+            if self.finality is not None:
+                checkpoint = self.chain.finality_checkpoint_at(
+                    self.finality.height, self.finality.block_hash
+                )
+                if checkpoint is None:
+                    raise ChainError(
+                        "the finality set names a checkpoint that is not on this chain"
+                    )
+                apply_finality_set(
+                    work,
+                    self.finality,
+                    checkpoint,
+                    block_height=height,
+                )
+
+            draft = Block(
+                header=provisional,
+                coinbase=coinbase,
+                transactions=transactions,
+                proofs=proofs,
+            )
+            header = provisional.model_copy(
+                update={"merkle_root": merkle_root_of(draft), "state_root": work.state_root()}
+            )
+            sealed = Block(
+                header=self._seal(header),
+                coinbase=coinbase,
+                transactions=transactions,
+                proofs=proofs,
+            )
+            over = block_size(sealed) - params.max_block_bytes
+            if over <= 0:
+                return sealed
+            if not transactions:
+                break
+            transaction_budget = max(0, transaction_budget - over - 1)
+        raise ChainError(
+            f"block {height}: no body fits the {params.max_block_bytes}-byte cap "
+            f"after {_BODY_SIZE_ATTEMPTS} attempt(s)"
         )
-        header = provisional.model_copy(
-            update={"merkle_root": merkle_root_of(draft), "state_root": work.state_root()}
-        )
-        return Block(
-            header=self._seal(header),
-            coinbase=coinbase,
-            transactions=transactions,
-            proofs=proofs,
-        )
+
+    def _selection_budget(self, header: BlockHeader, proofs: tuple[WinProof, ...]) -> int:
+        """Bytes left for selected transactions once the rest of the block fits.
+
+        ``max_block_bytes`` bounds the whole canonical block, not only its
+        transaction list. Selecting transactions against the full cap left no
+        room for the header, coinbase and proofs, so a full mempool produced a
+        block that :func:`connect_block` refused as oversized -- and the node's
+        settlement miner retried the same body forever. The skeleton uses the
+        real provisional header, proofs and a placeholder coinbase; the small
+        margin covers the roots, seal nonce and the real coinbase's reward
+        fields.
+        """
+        coinbase = make_coinbase(header.miner, 0, self.params.network_id)
+        skeleton = Block(header=header, coinbase=coinbase, transactions=(), proofs=proofs)
+        return max(0, self.params.max_block_bytes - block_size(skeleton) - _BODY_SIZE_MARGIN)
 
     def _priced_body(
         self,
