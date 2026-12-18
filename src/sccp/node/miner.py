@@ -167,16 +167,27 @@ class NodeMiner:
                     miner_address=winner,
                     finality=self.service.finality_set_for_next_block(height),
                 ).build(timestamp=self._timestamp(), drand=drand)
+                if block is None:
+                    continue
+                ingested = self.service.ingest_block(block)
             except (ChainError, SccpError, ValueError) as exc:
+                # A candidate this node cannot build OR cannot ingest must not
+                # end the poll: the next candidate may be a heartbeat block that
+                # carries one transaction and keeps the chain moving. Before this
+                # guard an oversized proof block raised out of ``mine_once`` and
+                # was swallowed by ``run``, so the same failing candidate was
+                # retried forever (testnet stalled at height 573 on 2026-12-18).
                 self._note(str(exc))
                 raised = True
                 continue
-            if block is None:
-                continue
-            ingested = self.service.ingest_block(block)
             if ingested.accepted:
                 self.last_error = None
                 return block
+            self._note(
+                f"block {ingested.height}: the node did not adopt the block built "
+                f"for {winner} ({ingested.hash})"
+            )
+            raised = True
         if not raised:
             # Every candidate declined without an error, which means the pool had
             # nothing to put in a block. A raised failure is already the better
@@ -238,9 +249,12 @@ class NodeMiner:
                 block = self.mine_once()
                 if block is not None and on_block is not None:
                     on_block(block)
-            except Exception:  # pragma: no cover - a background thread must survive
+            except Exception as exc:  # pragma: no cover - a background thread must survive
                 # A transient validation failure (for example a peer tip change)
                 # must not kill the loop; the next poll starts from the new tip.
+                # Record it too: a silently swallowed failure is a stalled chain
+                # with no line in the log to explain it.
+                self._note(str(exc) or type(exc).__name__)
                 continue
 
 

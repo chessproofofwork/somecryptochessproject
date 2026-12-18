@@ -725,7 +725,12 @@ class Mempool:
             )
             entries = ready[0][3]
             entry = entries[0]
-            if used + entry.size > cap:
+            # The comma between JSON array entries is part of the block's
+            # canonical bytes as well, so count one byte per transaction after
+            # the first. Selecting only the transactions' own sizes left a full
+            # pool at ``max_bytes`` and pushed the finished block over the cap.
+            separator = 1 if chosen else 0
+            if used + entry.size + separator > cap:
                 queues.pop(entry.tx.sender, None)
                 continue
             if _current_txid(entry.tx) != entry.txid:
@@ -751,7 +756,7 @@ class Mempool:
                 continue
             apply_transaction(work, entry.tx, height=height)
             chosen.append(entry.tx)
-            used += entry.size
+            used += entry.size + separator
             entries.pop(0)
             progressed = True
         return chosen
