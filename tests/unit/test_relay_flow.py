@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import stat
 from pathlib import Path
@@ -304,6 +305,74 @@ def test_relay_restart_preserves_pending_matches_and_transcripts(
     again = Transcript.model_validate(third.get(f"/v1/matches/{match_id}/transcript").json())
     assert again == transcript
     assert third.get("/v1/status").json()["open"] == 0
+
+
+def test_relay_store_keeps_only_a_bounded_closed_history(
+    signed_match, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The store is rewritten per mutation, so finished history must be bounded.
+
+    Keeping every finished session made each join, move and result rewrite the
+    whole JSON store under the relay lock. On testnet thousands of games grew
+    that dump to tens of megabytes, and by the time a move landed the clock had
+    run out. The newest closed sessions stay reachable; older ones are dropped
+    even from an oversized store loaded at startup.
+    """
+    import sccp.miner.relay_store as relay_store_module
+
+    monkeypatch.setattr(relay_store_module, "CLOSED_SESSION_HISTORY", 2)
+    store = tmp_path / "relay.json"
+    state = _relay(signed_match, store=store)
+    client = TestClient(create_app(state))
+    finished: list[str] = []
+    for round_number in range(3):
+        views = state.open_round(round_number)
+        assert len(views) == 1
+        match_id = views[0].matchup.match_id
+        finished.append(match_id)
+        view = client.get(f"/v1/matches/{match_id}").json()
+        view = _join(client, signed_match, view)
+        view = _play(client, signed_match, view)
+        view = _sign_result(client, signed_match, view)
+    document = json.loads(store.read_text(encoding="utf-8"))
+    kept = {item["matchup"]["match_id"] for item in document["sessions"]}
+    assert kept == set(finished[-2:])
+    assert client.get(f"/v1/matches/{finished[-1]}/transcript").status_code == 200
+    assert client.get(f"/v1/matches/{finished[0]}").status_code == 404
+
+    # A restart over a store that now exceeds the window compacts it at load.
+    monkeypatch.setattr(relay_store_module, "CLOSED_SESSION_HISTORY", 1)
+    reloaded = _relay(signed_match, store=store)
+    document = json.loads(store.read_text(encoding="utf-8"))
+    assert [item["matchup"]["match_id"] for item in document["sessions"]] == [finished[-1]]
+    assert [view.matchup.match_id for view in reloaded.matches()] == [finished[-1]]
+
+
+def test_closed_history_pruning_never_drops_an_open_session(
+    signed_match, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only finished or abandoned sessions count against the history window."""
+    import sccp.miner.relay_store as relay_store_module
+
+    monkeypatch.setattr(relay_store_module, "CLOSED_SESSION_HISTORY", 1)
+    state = _relay(signed_match, store=tmp_path / "relay.json")
+    client = TestClient(create_app(state))
+
+    first = state.open_round(0)[0].model_dump(mode="json")
+    first = _join(client, signed_match, first)
+    first = _play(client, signed_match, first)
+    _sign_result(client, signed_match, first)
+    pending_id = state.open_round(1)[0].matchup.match_id
+    last = state.open_round(2)[0].model_dump(mode="json")
+    last = _join(client, signed_match, last)
+    last = _play(client, signed_match, last)
+    _sign_result(client, signed_match, last)
+
+    statuses = {view.matchup.match_id: view.status for view in state.matches()}
+    assert statuses == {
+        pending_id: SessionStatus.PENDING.value,
+        last["matchup"]["match_id"]: SessionStatus.FINISHED.value,
+    }
 
 
 def test_relay_expires_silent_matches_and_records_no_shows(signed_match, tmp_path: Path) -> None:

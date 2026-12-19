@@ -183,7 +183,8 @@ sccp matchmaker run \
 matchmaker on 127.0.0.1:8646 for testnet epoch 3 (2 matches, round 0, witness sccpt1qxhs30d...)
 ```
 
-- `--store` persists sessions and reputation across a relay restart.
+- `--store` persists open sessions, the most recent finished sessions and
+  reputation across a relay restart.
 - `--node URL` makes the relay follow the chain. `relay.json` pins epoch 3, and
   once the chain opens epoch 4 the relay swaps in that epoch's beacon and roster
   (`relay moved to epoch 4 with 4 matchable miner(s)`), so matches keep
