@@ -79,6 +79,7 @@ import { STARTING_FEN } from "../lib/protocol";
 import { buildWinProof } from "../lib/proof";
 import {
   relayJoin,
+  relayMatch,
   relayMatches,
   relayMove,
   relayPublicUrl,
@@ -235,12 +236,29 @@ function Table({
   const epochView = useResource((signal) => fetchEpoch(tipEpoch, signal), [tipEpoch], {
     pollMs: 3000,
   });
+  const lastMatchId = useRef<string | null>(null);
   const relay = useResource(
     async (signal) => {
-      const [head, matches] = await Promise.all([
+      // Polling every finished session forced the relay to render its whole
+      // history every two seconds. Ask only for the open table, then follow
+      // the seat's last match by id so a finished game stays visible long
+      // enough to co-sign and announce its proof.
+      const [head, open] = await Promise.all([
         relayStatus(signal),
-        relayMatches({ signal }),
+        relayMatches({ statuses: ["pending", "active"], signal }),
       ]);
+      const matches = [...open];
+      const current = pickMatch(open, address);
+      if (current !== null) {
+        lastMatchId.current = current.matchup.match_id;
+      } else if (lastMatchId.current !== null) {
+        try {
+          matches.push(await relayMatch(lastMatchId.current, signal));
+        } catch (failure) {
+          if (signal.aborted) throw failure;
+          lastMatchId.current = null;
+        }
+      }
       return { head, matches };
     },
     [address],

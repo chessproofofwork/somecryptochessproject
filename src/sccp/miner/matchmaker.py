@@ -27,12 +27,10 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Any, TypeVar, cast
 
@@ -55,7 +53,15 @@ from sccp.crypto.pq import (
     require_pq,
 )
 from sccp.errors import ClockError, KeyEncodingError, RelayError
-from sccp.miner.relay_store import clock_from_document, clock_to_document
+from sccp.miner.relay_store import (
+    SessionStatus,
+    clock_from_document,
+    clock_to_document,
+    close_session,
+    compact_loaded_store,
+    prune_closed_sessions,
+    write_store,
+)
 from sccp.protocol.clocks import (
     DEFAULT_LAG_GRACE_MS,
     MatchClock,
@@ -135,15 +141,6 @@ def relay_monotonic_ms() -> int:
 
 T = TypeVar("T")
 """Return type of the HTTP error-translation helper."""
-
-
-class SessionStatus(StrEnum):
-    """Lifecycle of one relay session."""
-
-    PENDING = "pending"
-    ACTIVE = "active"
-    FINISHED = "finished"
-    ABANDONED = "abandoned"
 
 
 class JoinRequest(ProtocolModel):
@@ -692,6 +689,7 @@ class Matchmaker:
             if not isinstance(key, str) or not isinstance(opened_at, int) or opened_at < 0:
                 raise RelayError(f"relay store {self._store} has malformed round history")
             self._rounds_opened[int(key)] = opened_at
+        compact_loaded_store(self._sessions, self._persist_locked)
         # A live clock's turn boundary comes from the previous process's
         # monotonic clock, which means nothing here: give the side to move its
         # current turn again rather than flagging it on restart.
@@ -720,19 +718,7 @@ class Matchmaker:
                 str(number): opened_at for number, opened_at in sorted(self._rounds_opened.items())
             },
         }
-        try:
-            # The store holds live match sessions and their receipts; keep it
-            # private to the service account. The temporary file is created with
-            # the final mode so the rename never widens it.
-            self._store.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            temporary = self._store.with_name(self._store.name + ".tmp")
-            descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-                handle.write(json.dumps(document, sort_keys=True, indent=2) + "\n")
-            os.chmod(temporary, 0o600)
-            temporary.replace(self._store)
-        except OSError as exc:
-            raise RelayError(f"cannot write relay store {self._store}: {exc}") from None
+        write_store(self._store, document)
 
     # -- helpers -------------------------------------------------------------
 
@@ -763,7 +749,7 @@ class Matchmaker:
             if now - session.last_seen_at <= self.timeout_seconds:
                 continue
             previous = session.status
-            session.status = SessionStatus.ABANDONED
+            close_session(self._sessions, session, SessionStatus.ABANDONED, now=now)
             expired.append(session.matchup.match_id)
             if previous is SessionStatus.PENDING:
                 joined = set(session.certificate.start_signatures)
@@ -779,6 +765,8 @@ class Matchmaker:
                 missing = [session.certificate.white, session.certificate.black]
             for seat in missing:
                 self._no_shows[seat] = self._no_shows.get(seat, 0) + 1
+        if expired:
+            prune_closed_sessions(self._sessions)
         return expired
 
     def _start_clock_locked(self, session: MatchSession, now_ms: int) -> MatchClock:
@@ -840,8 +828,9 @@ class Matchmaker:
             # time_forfeit PGN without moves is not a game. Abandoning here is
             # also what keeps the flag path from poisoning every later read.
             clock.stop(now_ms)
-            session.status = SessionStatus.ABANDONED
+            close_session(self._sessions, session, SessionStatus.ABANDONED, now=self._now())
             self._no_shows[seat] = self._no_shows.get(seat, 0) + 1
+            prune_closed_sessions(self._sessions)
             logger.warning(
                 "match %s: %s flagged before any move; abandoning as a no-show",
                 session.matchup.match_id,
@@ -913,7 +902,8 @@ class Matchmaker:
             plies=len(session.san_moves),
             move_commitment=certificate_move_root(session.certificate, session.san_moves),
         )
-        session.status = SessionStatus.FINISHED
+        close_session(self._sessions, session, SessionStatus.FINISHED, now=self._now())
+        prune_closed_sessions(self._sessions)
 
     # -- rounds and matches --------------------------------------------------
 
@@ -1408,7 +1398,7 @@ class Matchmaker:
                 raise RelayError(f"only the side to move ({turn}) may resign")
             result = PgnResult.BLACK if session.board.turn == chess.WHITE else PgnResult.WHITE
             self._finish_locked(session, result, Termination.RESIGNATION, now_ms=now_ms)
-            session.last_seen_at = self._now()
+            session.last_seen_at = max(session.last_seen_at, self._now())
             self._persist_locked()
             return session.view(now_ms)
 
@@ -1439,7 +1429,7 @@ class Matchmaker:
             signatures = dict(session.result.result_signatures)
             signatures[seat] = request.signature
             session.result = session.result.model_copy(update={"result_signatures": signatures})
-            session.last_seen_at = self._now()
+            session.last_seen_at = max(session.last_seen_at, self._now())
             self._persist_locked()
             return session.view(self._now_ms())
 

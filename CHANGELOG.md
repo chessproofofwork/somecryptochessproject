@@ -5,6 +5,41 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
+## [0.80.3] - 2026-12-19
+
+Testnet games all ended after a handful of plies. Of 3,490 finished relay
+sessions, 3,100 ended in `time_forfeit`, with the mode between 5 and 20 plies,
+and witness receipts showed miners taking 60–140 seconds per move on a ten-minute
+clock. The relay rewrote its entire JSON store on every join, move, result and
+flag: with thousands of finished sessions the document was tens of megabytes,
+each dump held the relay lock for seconds and the miners' requests queued until
+their clocks ran out. Keeping the last finished games gives the same co-signing
+and transcript behaviour with a store whose write cost no longer grows with the
+chain's history.
+
+### Fixed
+
+- **The relay's store keeps a bounded history of closed sessions
+  (`miner/relay_store.py`, `miner/matchmaker.py`).** Finished and abandoned sessions are retained up to
+  `CLOSED_SESSION_HISTORY` (64); pending and active sessions are never pruned. A
+  store loaded from an older relay is compacted once at startup, and a closed
+  session is stamped after every session already closed so games finishing in
+  the same second prune in finish order. Pinned by
+  `tests/unit/test_relay_flow.py::test_relay_store_keeps_only_a_bounded_closed_history`
+  and `tests/unit/test_relay_flow.py::test_closed_history_pruning_never_drops_an_open_session`.
+- **The Play page polls only open matches (`web/src/views/Play.tsx`).** It asked
+  for every session every two seconds, which made the relay render and send its
+  whole finished history to each browser; it now asks for `pending` and
+  `active` and follows the seat's last match by id so a finished game remains
+  visible for co-signing and proof announcement.
+
+### Operational
+
+- Restart the testnet relay on this release. Its existing `/stack/relay-state.json`
+  is compacted on load, so no volume reset is needed; existing active sessions
+  resume and drain once moves are no longer serialised behind the full-store
+  dumps.
+
 ## [0.80.2] - 2026-12-18
 
 The testnet chain stopped at height 573 for 15 hours while the node answered

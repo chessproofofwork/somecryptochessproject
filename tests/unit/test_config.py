@@ -293,6 +293,13 @@ def test_clock_and_timeout_parameters() -> None:
     assert MAINNET.ban_blocks == 1_000
 
 
+def test_testnet_requires_twenty_ply_games() -> None:
+    """Every testnet variant's proof threshold is 20 plies."""
+    assert TESTNET.min_plies == 20
+    assert TESTNET.variant("standard").min_plies == 20
+    assert c960_token().min_plies == 20
+
+
 def test_each_variant_declares_its_own_time_control() -> None:
     """A token controls its clock independently of the network default."""
     assert TESTNET.variant("standard").time_control == (600_000, 0, 0)
