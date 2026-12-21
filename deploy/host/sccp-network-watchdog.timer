@@ -2,10 +2,15 @@
 Description=Check the guest NIC every minute and repair it if it is dead
 
 [Timer]
-# Late enough that boot-time DHCP has had its own chance to finish, so a normal
-# boot never counts as a failure.
-OnBootSec=90s
-OnUnitActiveSec=60s
+# The wall clock. Not OnUnitActiveSec=: a relative elapse is state systemd
+# re-derives from the triggered unit's completion (timer_trigger_notify() ->
+# timer_enter_waiting()), so the next tick exists only as long as that bookkeeping
+# is kept. That is the 2026-12-21 outage: 8,239 ticks at a 65 s cadence, the last
+# one clean at 00:45:35, and then no tick in the 2,310 s of guest monotonic time
+# that followed while journald was still writing -- and nothing logged to say the
+# watchdog had stopped. A calendar elapse is computed from the clock and exists
+# whatever the last run's unit did.
+OnCalendar=*-*-* *:*:00
 AccuracySec=5s
 Unit=sccp-network-watchdog.service
 

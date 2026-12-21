@@ -66,7 +66,12 @@ install -m 0644 "$SOURCE_DIR/sccp-network-watchdog.service" "$SERVICE"
 install -m 0644 "$SOURCE_DIR/sccp-network-watchdog.timer" "$TIMER"
 
 systemctl daemon-reload
-systemctl enable --now sccp-network-watchdog.timer
+systemctl enable sccp-network-watchdog.timer
+# Restart rather than `enable --now`: on a host where the timer is already
+# running, enable is a no-op and the unit keeps the elapse it was armed with, so
+# a changed schedule would not take effect until the next reboot. Restarting also
+# makes the NextElapseUSecRealtime printed below the one just installed.
+systemctl restart sccp-network-watchdog.timer
 
 # Run once now: an install that leaves a broken probe in place should say so at
 # deploy time, not on the next outage. A failure here is reported but does not

@@ -5,6 +5,78 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
+## [0.80.4] - 2026-12-20
+
+Both TLS origins went dark with the instance `RUNNING` and unreachable — SSH, 80,
+443 and 8645 timed out while the serial console showed systemd, Docker and every
+container healthy — and stayed that way until the instance was reset. The guest's
+network had failed exactly as on 2026-11-24: `ens4: Could not set DHCPv4 address:
+Connection timed out` at 01:08:34 UTC on 2026-12-21 and `ens4: Failed` at 01:47:40,
+and nothing after that.
+
+The watchdog written for the first outage was installed and ticking, and its own
+journal is the record of this one: 8,239 runs of the service, one every 65 seconds,
+not one gap over 65 seconds in six days, every one of them exiting 0 — and then
+none. The last tick started at `00:45:35.36` and finished at `00:45:35.61`; the
+guest went on running for another 2,310 s of monotonic time and journald went on
+writing, logging `systemd-networkd`'s two `ens4` lines at `+1,180 s` and
+`+2,310 s`, and in all of that no further tick was logged, nor any line saying the
+watchdog had stopped. The timer was scheduled with `OnUnitActiveSec=60s`: a
+relative elapse is state systemd re-derives from the triggered unit's completion,
+so the next tick existed only as long as that bookkeeping was kept. Its three
+rungs also ran one per tick, which made the only repair that clears a `Failed`
+link the third minute of three ticks that never came: on systemd 252
+`link_reconfigure_impl()` and `link_carrier_lost_impl()` return early on
+`LINK_STATE_FAILED`, so neither `networkctl reconfigure` nor a link flap touches
+such a link and only a `systemd-networkd` restart rebuilds it. A watchdog cannot
+be allowed to depend on a tick it has not been promised, and a tick has to be able
+to finish the job on its own.
+
+### Fixed
+
+- **The minute tick comes from the wall clock, not from the last run
+  (`deploy/host/sccp-network-watchdog.timer`).** `OnCalendar=*-*-* *:*:00`
+  replaces `OnUnitActiveSec=60s`, so the next elapse exists whatever the previous
+  run's unit did. Pinned by
+  `tests/unit/test_deploy_network_watchdog.py::test_the_tick_is_kept_by_the_clock_not_by_the_last_run`.
+- **One tick walks the whole repair ladder (`deploy/host/network-watchdog.sh`).**
+  `networkctl reconfigure`, link down/up and `systemctl restart systemd-networkd`
+  all run in the same minute, each followed by the probe, and the tick stops at the
+  first rung that works — so the restart is reachable in the minute the link dies
+  instead of the third. Pinned by
+  `tests/unit/test_deploy_network_watchdog.py::test_a_dead_link_walks_every_rung_in_one_tick`
+  and `tests/unit/test_deploy_network_watchdog.py::test_a_link_that_only_comes_back_after_the_restart_recovers_in_that_tick`.
+- **The tick no longer queues behind systemd-networkd
+  (`deploy/host/sccp-network-watchdog.service`).** `Wants=systemd-networkd.service`
+  pulled networkd into the tick's transaction, where `After=` held the tick behind
+  networkd's own start job; the ladder restarts networkd itself. `TimeoutStartSec`
+  goes to 180s for the longer run and stays below the interval, so a wedged repair
+  still cannot hold the next tick. Pinned by
+  `tests/unit/test_deploy_network_watchdog.py::test_the_tick_does_not_wait_for_networkd_to_start`.
+- **A machine seconds past boot is not an outage (`deploy/host/network-watchdog.sh`).**
+  The 90s boot grace used to be the timer's `OnBootSec=90s`, which a calendar tick
+  cannot express; the script now ignores an unhealthy link inside the first
+  `SCCP_WATCHDOG_BOOT_GRACE` (default 90) seconds of uptime rather than restart a
+  DHCP client that is mid-request. Pinned by
+  `tests/unit/test_deploy_network_watchdog.py::test_a_machine_seconds_past_boot_is_not_treated_as_an_outage`.
+- **The installer restarts the timer (`deploy/host/install-network-watchdog.sh`).**
+  `systemctl enable --now` on a running timer is a no-op and it keeps the elapse it
+  was armed with, so a changed schedule would have waited for the next reboot.
+  Pinned by
+  `tests/unit/test_deploy_network_watchdog.py::test_the_installer_restarts_the_timer_so_a_new_schedule_takes`.
+
+### Operational
+
+- The deploy workflow already re-runs `deploy/host/install-network-watchdog.sh` on
+  every merge, which now reloads the timer as well as the script; after this
+  release confirm `systemctl list-timers sccp-network-watchdog.timer` shows a
+  `NEXT` inside the coming minute rather than a countdown of `OnUnitActiveSec`
+  origin.
+- After the next incident of this shape, `journalctl -b -1 -u
+  sccp-network-watchdog.service` is the first thing to read: if it is empty the
+  fault was the schedule, if it is full of rungs the fault was upstream of the
+  guest.
+
 ## [0.80.3] - 2026-12-19
 
 Testnet games all ended after a handful of plies. Of 3,490 finished relay
