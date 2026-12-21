@@ -182,12 +182,35 @@ fix: read `docker compose logs node` and follow
 ## The watchdog on the host
 
 `sccp-network-watchdog.timer` runs `deploy/host/network-watchdog.sh` once a
-minute. It probes the metadata server — no DNS, off the instance's failure
-domain, and the same host that answers DHCP — and does nothing while that
-answers. When it does not, it escalates one rung per tick: `networkctl
-reconfigure`, then a link down/up, then a `systemd-networkd` restart, each of
-which is what an operator would type by hand. It never reboots the host and never
-edits the network configuration.
+minute, on the wall clock. It probes the metadata server — no DNS, off the
+instance's failure domain, and the same host that answers DHCP — and does nothing
+while that answers. When it does not, one tick walks the whole ladder and stops at
+the first rung the probe confirms: `networkctl reconfigure`, then a link down/up,
+then a `systemd-networkd` restart, each of which is what an operator would type by
+hand. It never reboots the host and never edits the network configuration.
+
+Three things about that are deliberate; the first two are what the 2026-12-21
+outage was: the watchdog was installed and ticking — 8,239 runs at a 65 s cadence,
+not one gap over 65 s in six days, every one of them exiting 0 — and then it never
+ticked again while the NIC died.
+
+- The schedule is `OnCalendar=*-*-* *:*:00`, not `OnUnitActiveSec=60s`. A relative
+  elapse is state systemd re-derives from the triggered unit's completion, so the
+  next tick exists only as long as that bookkeeping is kept. On 2026-12-21 it
+  stopped: the last run began at `00:45:35.36` and finished at `00:45:35.61`, and
+  in the 2,310 s of guest monotonic time that followed — journald still writing,
+  networkd's two `ens4` lines landing at `+1,180 s` and `+2,310 s` — no tick ran
+  and nothing was logged to say the watchdog had stopped. Those two lines are the
+  whole of what the journal recorded after it.
+- All three rungs run inside one tick. `Failed` is terminal for networkd, and on
+  systemd 252 `networkctl reconfigure` and a link flap both return early on a link
+  in that state (`link_reconfigure_impl()` accepts only initialized, configuring,
+  configured or unmanaged), so the restart is the only rung that clears it — three
+  minutes away, and dependent on three ticks existing, when they were one per tick.
+- No `Wants=systemd-networkd.service` in the service unit: it would order the tick
+  behind networkd's own start job. The first tick after boot also lands wherever
+  the minute boundary falls, so the script leaves an unhealthy link alone for its
+  first 90 seconds of uptime rather than restart a DHCP client that is mid-request.
 
 ```bash
 ssh sccp@proofofchess.com 'systemctl list-timers sccp-network-watchdog.timer'

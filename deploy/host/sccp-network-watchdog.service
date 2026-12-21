@@ -1,17 +1,23 @@
 # One repair attempt per timer tick; see network-watchdog.sh for the ladder.
 #
-# There is no [Install] section on purpose: the timer owns the schedule (it also
-# runs once 90s after boot), so enabling the service as well would run two
-# attempts at boot.
+# There is no [Install] section on purpose: the timer owns the schedule, so
+# enabling the service as well would run two attempts at boot.
+#
+# No Wants=systemd-networkd.service either: pulling networkd in would order this
+# unit behind networkd's own start job, so a tick that lands while networkd is
+# (re)starting would wait for it instead of running. The ladder restarts networkd
+# itself when that is what the link needs.
 [Unit]
 Description=SCCP guest network watchdog (recover a DHCP client that gave up)
 Documentation=https://github.com/chessproofofwork/somecryptochessproject/blob/main/docs/operations/PRIMARY_DOWN.md
 After=systemd-networkd.service
-Wants=systemd-networkd.service
 
 [Service]
 Type=oneshot
 ExecStart=/usr/local/sbin/sccp-network-watchdog
 Nice=10
-# A wedged repair must not overlap the next tick.
-TimeoutStartSec=90
+# One tick walks all three rungs and waits for the probe after each, so a run that
+# gets as far as restarting networkd takes about a minute. The cap keeps a wedged
+# repair from holding the next tick: a run that hits it is killed and the
+# following minute starts clean.
+TimeoutStartSec=180

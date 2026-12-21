@@ -3,24 +3,43 @@
 #
 # The primary VM is a Debian 12 GCE image: netplan renders
 # /run/systemd/network/10-netplan-all-en.network for `en*` with DHCP=yes and
-# systemd-networkd is the DHCP client. On 2026-11-24 it logged
+# systemd-networkd is the DHCP client. On 2026-11-24 and again on 2026-12-21 it
+# logged
 #
 #   ens4: Could not set DHCPv4 address: Connection timed out
 #   ens4: Failed
 #
-# and then stopped retrying. `Failed` is terminal for networkd: only a
-# reconfiguration, a link flap or a daemon restart clears it, and nothing on the
-# host does any of those on its own. The stale address survived for a while and
-# then went away, and the instance sat RUNNING with a dead NIC for four days --
-# SSH, 80, 443 and 8645 all timed out while systemd, Docker and every container
-# were healthy. A reset was the only way back in.
+# and then stopped retrying. `Failed` is terminal for networkd: nothing on the
+# host clears it on its own, and only one of the repairs below actually can --
+# `link_reconfigure_impl()` returns early unless the link is initialized,
+# configuring, configured or unmanaged, `link_carrier_lost_impl()` and
+# `link_getlink_handler_internal()` return early on `LINK_STATE_FAILED`, so
+# neither `networkctl reconfigure` nor a link flap does anything to a link that
+# has logged `Failed`. A daemon restart rebuilds the link from scratch. The stale
+# address survived for a while and then went away, and the instance sat RUNNING
+# with a dead NIC -- SSH, 80, 443 and 8645 all timed out while systemd, Docker and
+# every container were healthy. A reset was the only way back in.
 #
 # This runs from a timer, once a minute, and does nothing while the metadata
-# server answers. When it does not, it escalates one rung per run:
+# server answers. When it does not, it walks the whole ladder and stops at the
+# first rung the probe confirms:
 #
 #   1. `networkctl reconfigure`      re-read the .network file, restart the client
 #   2. link down/up                  what a physical re-plug would do
 #   3. `systemctl restart systemd-networkd`
+#
+# All three in one run, because a single tick has to be able to finish the job on
+# its own: escalating one rung per tick made recovery depend on the timer firing
+# again, and on 2026-12-21 it did not. The service had run 8,239 times at a 65 s
+# cadence, the last one starting at 00:45:35.36 and finishing at 00:45:35.61, and
+# then no tick came in the 2,310 s of monotonic time the guest lived through
+# afterwards -- journald was still writing networkd's two `ens4` lines in that
+# window. A relative elapse is state systemd re-derives from the triggered unit's
+# completion, so the next tick existed only as long as that bookkeeping was kept,
+# and when it stopped nothing was left to fire and nothing was logged. The timer
+# now keeps time from the calendar (see sccp-network-watchdog.timer). A run that
+# walks every rung takes about a minute: the rungs are cheap, the waiting for
+# DHCP is not.
 #
 # Every action is logged to the journal under the `sccp-network-watchdog` tag, so
 # `journalctl -t sccp-network-watchdog` is the record of what happened and when.
@@ -35,7 +54,10 @@
 #   SCCP_WATCHDOG_PROBE_URL  URL that must answer; default: GCE metadata
 #   SCCP_WATCHDOG_STATE_DIR  failure counter; default: /run/sccp-network-watchdog
 #   SCCP_WATCHDOG_TIMEOUT    per-probe timeout in seconds; default: 5
-#   SCCP_WATCHDOG_SETTLE     seconds to wait for the repair to take; default: 20
+#   SCCP_WATCHDOG_SETTLE     seconds to wait for a rung to take; default: 20
+#   SCCP_WATCHDOG_BOOT_GRACE seconds of uptime before a dead link counts as an
+#                           outage; default: 90
+#   SCCP_WATCHDOG_UPTIME     file holding the uptime; default: /proc/uptime
 #   SCCP_WATCHDOG_SYSFS      netdevice directory; default: /sys/class/net
 #
 # Exit status: 0 when the link answers (before or after a repair), 1 when it is
@@ -48,6 +70,8 @@ readonly STATE_DIR="${SCCP_WATCHDOG_STATE_DIR:-/run/sccp-network-watchdog}"
 readonly STATE_FILE="$STATE_DIR/failures"
 readonly PROBE_TIMEOUT="${SCCP_WATCHDOG_TIMEOUT:-5}"
 readonly SETTLE_SECONDS="${SCCP_WATCHDOG_SETTLE:-20}"
+readonly BOOT_GRACE="${SCCP_WATCHDOG_BOOT_GRACE:-90}"
+readonly UPTIME_FILE="${SCCP_WATCHDOG_UPTIME:-/proc/uptime}"
 readonly SYSFS="${SCCP_WATCHDOG_SYSFS:-/sys/class/net}"
 
 log() {
@@ -97,6 +121,36 @@ wait_healthy() {
     healthy "$dev"
 }
 
+# Seconds since boot, or 0 when it cannot be read: an unknown uptime must never
+# hold a repair back.
+uptime_seconds() {
+    local up=""
+    if [[ -r "$UPTIME_FILE" ]]; then
+        IFS=' ' read -r up _ <"$UPTIME_FILE" || true
+    fi
+    up=${up%%.*}
+    [[ "$up" =~ ^[0-9]+$ ]] || up=0
+    printf '%s\n' "$up"
+}
+
+rung_1() {
+    log "rung 1: networkctl reconfigure $1"
+    networkctl reconfigure "$1" || log "networkctl reconfigure failed"
+}
+
+rung_2() {
+    log "rung 2: link down/up on $1"
+    ip link set dev "$1" down || log "could not bring $1 down"
+    sleep 2
+    ip link set dev "$1" up || log "could not bring $1 up"
+}
+
+rung_3() {
+    log "rung 3: restarting systemd-networkd"
+    systemctl restart systemd-networkd.service ||
+        log "could not restart systemd-networkd"
+}
+
 main() {
     local dev
     dev=$(iface)
@@ -111,6 +165,13 @@ main() {
         return 0
     fi
 
+    # Seconds past boot is not an outage: networkd has not finished its first
+    # DHCP exchange yet, and a calendar tick lands wherever the minute boundary
+    # falls. Repairing here would restart a client that is mid-request.
+    if (( $(uptime_seconds) < BOOT_GRACE )); then
+        return 0
+    fi
+
     mkdir -p "$STATE_DIR"
     local failures=0
     if [[ -r "$STATE_FILE" ]]; then
@@ -120,39 +181,21 @@ main() {
     printf '%s\n' "$failures" >"$STATE_FILE"
     log "$dev is unreachable (consecutive failure $failures); repairing"
 
-    case "$failures" in
-        1)
-            log "rung 1: networkctl reconfigure $dev"
-            networkctl reconfigure "$dev" || log "networkctl reconfigure failed"
-            ;;
-        2)
-            log "rung 2: link down/up on $dev"
-            ip link set dev "$dev" down || log "could not bring $dev down"
-            sleep 2
-            ip link set dev "$dev" up || log "could not bring $dev up"
-            ;;
-        *)
-            # Alternate rungs so a host that is genuinely cut off (a GCP
-            # networking incident, a bad firewall rule) is not restarting
-            # networkd every sixty seconds forever.
-            if ((failures % 3 == 0)); then
-                log "rung 3: restarting systemd-networkd"
-                systemctl restart systemd-networkd.service ||
-                    log "could not restart systemd-networkd"
-            else
-                log "rung 1 (retry): networkctl reconfigure $dev"
-                networkctl reconfigure "$dev" || log "networkctl reconfigure failed"
-            fi
-            ;;
-    esac
+    # Every rung in this one run, in order of how much they disturb, stopping at
+    # the first one the probe confirms. Rung 3 is the one that actually clears a
+    # link that has logged `Failed`, so the ladder cannot stop short of it.
+    local rung
+    for rung in 1 2 3; do
+        "rung_$rung" "$dev"
+        if wait_healthy "$dev" "$SETTLE_SECONDS"; then
+            log "$dev recovered on rung $rung (consecutive failure $failures)"
+            rm -f "$STATE_FILE"
+            return 0
+        fi
+        log "rung $rung did not bring $dev back"
+    done
 
-    if wait_healthy "$dev" "$SETTLE_SECONDS"; then
-        log "$dev recovered after rung for failure $failures"
-        rm -f "$STATE_FILE"
-        return 0
-    fi
-
-    log "$dev is still unreachable after the repair; the timer will try again"
+    log "$dev is still unreachable after every rung; the timer will try again"
     return 1
 }
 
