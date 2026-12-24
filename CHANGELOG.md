@@ -13,7 +13,7 @@ before the floor and the flag still settled, so a stalled clock became the
 cheapest win on the chain. The live chain said so — of the two hundred most
 recent proofs (epochs 1216–1330) 170 were `time_forfeit`, 137 of them below the
 floor, the most common length three plies, against one checkmate. The exemption
-is gone, testnet plays a full twenty moves a side (40 plies), and the relay no
+is gone, testnet plays a full fifteen moves a side (30 plies), and the relay no
 longer awards a flag below the floor. The mempool's roster selection was broken
 in the same window: an epoch's five slots went to five seats' availabilities and
 completed no seat, or completed a standard seat and a Chess960 seat that the
@@ -23,7 +23,7 @@ following seat finish.
 
 The floor alone would have settled nothing, because the clocks were running out
 on latency rather than on chess. Fifty-eight finished sessions were replayed
-from the relay's own receipts: not one could have reached forty plies (shortest
+from the relay's own receipts: not one could have reached the floor (shortest
 game 2 plies, median 10, longest 25) and the slower seat was spending 84, 70,
 140 and 189 seconds on its own moves. The miner was making the node's costliest
 read on every relay poll — `GET /v1/finality` measured at 1.9 s a call, 8.7 s at
@@ -34,12 +34,43 @@ dict entry and a block ingest holds that lock for seconds. Six miners at two
 polls each queued behind every block, and the queue that built up was charged to
 a sudden-death clock by seats that had only been waiting for their turn. The
 miner's node bookkeeping now runs on its own cadence, the read answers without
-the lock, and testnet's standard event and its Chess960 token
-play twenty minutes a side: at ten, the deliberate 36 s-a-move seat flagged near
-ply 34, below the floor it would now be abandoned for.
+the lock, and the floor is fifteen moves a side rather than twenty, so the
+sudden-death ten minutes the rest of the fleet expects clears it: the deliberate
+36 s-a-move seat (`deploy/synthetic_miner_creation.py`) flags after sixteen of
+its own moves, at ply 32. Twenty minutes a side was tried first and is not what
+this ships — see below for what a block's ingest turned out to be spending the
+lock on, which is the bigger half of the same problem.
 
 ### Fixed
 
+- **A block's ingest spends its write lock on less (`chain/block.py`,
+  `chain/state.py`, `chain/timeout_record.py`, `chain/storage.py`,
+  `node/service.py`).** The deployed chain was replayed block by block on
+  2026-12-24 to find what a block costs, and the answer was not validation: at
+  height 1,600 `State.copy()` was 132 ms of a 139 ms copy — `deepcopy` of
+  1,411 timeout claims at 118 ms and 257 epoch records at 14 ms — and the pool's
+  projection pays that copy a second time per block; every block also re-verified
+  its epoch's drand beacon with a BLS12-381 pairing in pure Python, 235 ms on a
+  fast laptop, once per proof on top of the boundary block's own attestation.
+  Both are gone: a claim record is cloned shallowly (the lifecycle fields a
+  dispute writes are the record's own, the frozen protocol models are shared,
+  and `State.copy` already shared those for matches and proofs) and so is an
+  epoch record (only `ended_at_height` is ever written), and the proof checklist
+  is handed the memoised verifier `_quicknet_signature` that the header path
+  already used, so a round is paired once however many proofs and blocks cite
+  it. A block this node already holds and already wrote is now answered without
+  being persisted, re-based or indexed again: six miners on one height is six
+  deliveries of the same block, and `add_block` was already a no-op for a hash
+  it knew — the duplicate was the most expensive way to learn nothing changed.
+  The guard asks the store (`Storage.has_block`) and not just the chain, because
+  a block connected from the orphan pool was never persisted itself and still
+  has that write owing. Pinned by
+  `tests/unit/test_api.py::test_a_duplicate_block_is_answered_without_writing_or_re_basing_again`,
+  `tests/unit/test_api.py::test_a_block_that_was_connected_but_never_written_is_still_written`,
+  `tests/unit/test_chain_block.py::test_a_proof_reuses_the_drand_verification_its_epoch_already_paid_for`,
+  `tests/unit/test_chain_state.py::test_a_copied_epoch_owns_its_end_height_and_shares_its_sealed_tables`
+  and
+  `tests/unit/test_chain_timeout.py::test_a_copied_claim_owns_its_lifecycle_and_shares_its_signed_payload`.
 - **A flag below the proof floor is a no-show, not a win (`chess/pgn.py`,
   `miner/matchmaker.py`).** `validate_pgn(require_win=True)` refuses a decisive
   game below the variant's `min_plies` whatever ended it, `time_forfeit`
@@ -112,46 +143,38 @@ ply 34, below the floor it would now be abandoned for.
 
 ### Changed
 
-- **Testnet's proof floor is 40 plies (`config.py`, `scripts/make_genesis.py`,
-  `genesis/testnet.json`).** Testnet's standard variant and the Chess960 token
-  its genesis registers both run the twenty-move floor, and `c960_token()`
-  defaults to 40 to match: a flagship token with a weaker floor than the chain it
-  settles on was the one place a two-move "win" still paid. Devnet keeps the 20
-  plies its fixtures were pinned on and mainnet keeps 30, with the 20 its
-  Chess960 token was generated with, so neither rules hash moves. Testnet's
-  genesis hash becomes
-  `d6fa242eeabdc80cd98f6d6f6270e6235bff9b5f7465bfef437a956e9ad73a4c`. Pinned by
-  `tests/unit/test_config.py::test_testnet_requires_twenty_move_games`.
-- **Testnet plays twenty minutes a side (`config.py`, `scripts/make_genesis.py`,
-  `genesis/testnet.json`).** Testnet's standard event is 20+0 and its
-  genesis-registered Chess960 token carries the same clock, so a Chess960 seat is
-  not flagged on a deadline its standard counterpart would have survived. The
-  floor is why the clock had to move with it: the deliberate slow seat
-  (`deploy/synthetic_miner_creation.py`) waits 36 s a move, so 10+0 ran out on its
-  seventeenth move — ply 34, which the new floor abandons as a no-show, settling
-  nothing. Twenty minutes carries it to its thirty-third move, about ply 66.
-  `c960_token()` takes the clock as a parameter that defaults to testnet's, as
-  `min_plies` does; devnet pins the ten minutes its fixtures were generated with
-  (it plays against a fixed fake clock) and mainnet keeps the ten its pinned
-  document was built with, so neither rules hash moves. `C960` is now a 20+0
-  token, and the test fixtures that build a PGN for the shipped networks read the
-  tag from the network instead of a hand-copied `600+0`. Pinned by
-  `tests/unit/test_config.py::test_testnet_plays_twenty_minutes_a_side`.
+- **Testnet's proof floor is 30 plies and its clock is 10+0 (`config.py`,
+  `scripts/make_genesis.py`, `genesis/testnet.json`).** Testnet's standard
+  variant and the Chess960 token its genesis registers both run the fifteen-move
+  floor, and `c960_token()` defaults to 30 to match: a flagship token with a
+  weaker floor than the chain it settles on was the one place a two-move "win"
+  still paid. The clock goes back to the sudden-death ten minutes the network
+  default and every other network already play — twenty was tried to carry the
+  deliberate slow seat over a forty-ply floor, and fifteen moves does not need
+  it: `deploy/synthetic_miner_creation.py` spends 36 s a move, so its clock runs
+  out after sixteen of its own moves, at ply 32, two plies above the floor.
+  `TESTNET_TIME_CONTROL_INITIAL_MS` and the `c960_token()` clock parameter go
+  with it, and devnet keeps the 20 plies its fixtures were pinned on and mainnet
+  keeps 30 with the 20 its Chess960 token was generated with, so neither rules
+  hash moves. Testnet's genesis hash becomes
+  `90603ee11e63f7c6105022063ef7b41343f4184720b6f879f4b0e98c8633cd02`. Pinned by
+  `tests/unit/test_config.py::test_testnet_requires_fifteen_move_games` and
+  `tests/unit/test_config.py::test_testnet_plays_ten_minutes_a_side`.
 - **The docs say the floor has no exemption.** `WHITEPAPER.md` 8.4 and 11.6,
-  `PROTOCOL.md` 3.2, 8.4 and 10.4, `README.md` and
-  `docs/guides/PLAY_AND_EXPORT.md` (with `scripts/play_miner.py`) now state that
-  a flag below `min_plies` is a no-show rather than a win, and that testnet's
-  floor is forty plies.
+  `PROTOCOL.md` 3.2, 8.4 and 10.4, `README.md`, `RUNBOOK.md`,
+  `CHAIN_STALLED.md` and `docs/guides/PLAY_AND_EXPORT.md` (with
+  `scripts/play_miner.py`) now state that a flag below `min_plies` is a no-show
+  rather than a win, that testnet's floor is thirty plies, and that every
+  network plays sudden-death ten minutes a side.
 
 ### Operational
 
 - The testnet chain restarts from the new genesis document: `token-0960` is
-  registered at `min_plies` 40 instead of 20 and with a `time_control_initial_ms`
-  of 1,200,000 instead of 600,000, and the standard event's clock is twenty
-  minutes too, so the height-0 state, the rules hash and every hash derived from
-  them differ from the chain that is running. Deploy the node, the relay and the
-  web bundle together: all three now hold a sub-floor flag to the same rule, and
-  the relay reads the new clock from the variant the certificate names.
+  registered at `min_plies` 30 instead of the 20 the running chain was pinned
+  with, so the height-0 state, the rules hash and every hash derived from them
+  differ from the chain that is running. Deploy the node, the relay and the web
+  bundle together: all three now hold a sub-floor flag to the same rule, and the
+  relay reads the clock from the variant the certificate names.
 - The miners need no flag to pick up the cadence: `--finality-interval-seconds`
   and `--chain-interval-seconds` default to 15 and 5 in `sccp miner run`, so the
   containers in `docker-compose.yml` behave as before except that they no longer

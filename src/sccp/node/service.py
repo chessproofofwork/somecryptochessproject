@@ -1886,12 +1886,36 @@ class NodeService:
             target.add(record.hashlock)
         self.orders.retire_swaps(claimed=claimed, refunded=refunded)
 
+    def _already_ingested(self, digest: str) -> bool:
+        """Whether this node holds ``digest`` *and* has persisted it.
+
+        Every peer that has a block sends it, so six miners on one height are six
+        copies of the same block. ``chain.has`` alone is not the answer: a block
+        reached through the orphan pool is connected by its parent's ingest and
+        never persisted itself, and that write is still owing when its duplicate
+        arrives.
+        """
+        if not self.chain.has(digest):
+            return False
+        storage = self.storage
+        return storage is None or storage.has_block(digest)
+
     def _ingest_block(self, block: Block, *, now: int | None = None) -> BlockIngest:
         if block.header.network != self.params.network_id:
             raise ProtocolError(
                 f"block is for {block.header.network!r}, this node is {self.params.network_id!r}"
             )
         digest = block_hash(block.header)
+        if self._already_ingested(digest):
+            # Everything below is what a *new* block needs -- the write, the pool
+            # re-base and its projection copy, the index sync, the side tables --
+            # and seconds of ``write_lock`` that every reader queues behind.
+            return BlockIngest(
+                hash=digest,
+                height=block.header.height,
+                accepted=True,
+                duplicate=True,
+            )
         duplicate = self.chain.has(digest)
         reorg = self.chain.add_block(block, now=now)
         stored = self.chain.get(digest)

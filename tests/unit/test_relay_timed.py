@@ -920,11 +920,13 @@ def test_a_chess960_flag_before_the_first_move_is_a_no_show(tmp_path: Path) -> N
     assert "before any move" in resigned.json()["detail"]
     assert client.get(f"/v1/matches/{match_id}").json()["status"] == "active"
 
-    # The shipped C960 token carries testnet's twenty minutes a side, so the
-    # clock has to run out on its own deadline, not on the ten-minute default.
+    # The certificate carries the shipped C960 token's own clock -- ten minutes
+    # sudden death, the same control every network's standard event plays now
+    # that testnet's one-release twenty minutes is gone -- so the flag lands on
+    # the deadline the token declared.
     initial_ms = view["certificate"]["time_control"]["initial_ms"]
     assert initial_ms == time_control_for(C960).initial_ms
-    assert initial_ms > FIXED_TIME_CONTROL.initial_ms
+    assert initial_ms == FIXED_TIME_CONTROL.initial_ms
     time.advance(initial_ms + 1_000)
     assert relay.sweep() == []
 

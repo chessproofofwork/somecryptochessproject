@@ -141,19 +141,20 @@ RESIGN_AFTER_PLIES: Final = 60
 SLOW_INDEX: Final = 0
 """The pool member that deliberately loses on time.
 
-Every honest miner finishes a 20+0 game long before a clock runs out, so the
+Every honest miner finishes a 10+0 game long before a clock runs out, so the
 flag receipt, the ``timeout_claim`` and the witness checkpoint they
 depend on are never produced by normal play. This seat waits
 :data:`SLOW_MOVE_DELAY_SECONDS` before searching on every one of its turns: the
-relay charges that wait to its own clock, and after about thirty-three of its
-moves the clock is gone -- near ply 66, above the forty-ply floor a proof has to
-clear, where at 10+0 it flagged near ply 34 and the chain abandoned it as a
-no-show. It resigns nothing -- resigning would end the game before the flag --
-so the opponent gets exactly the timeout the protocol has to settle.
+relay charges that wait to its own clock, and after sixteen of its moves the
+clock is gone -- at ply 32, two plies above the fifteen-move floor a proof has
+to clear. (At the twenty minutes a side testnet ran for one release it flagged
+near ply 66 instead; the floor was forty plies then, which is why the clock was
+lengthened.) It resigns nothing -- resigning would end the game before the flag
+-- so the opponent gets exactly the timeout the protocol has to settle.
 """
 
 SLOW_MOVE_DELAY_SECONDS: Final = 36.0
-"""Long enough to spend 20 minutes of clock in about thirty-three own moves."""
+"""Long enough to spend ten minutes of clock in sixteen own moves."""
 
 ALTERNATE_INDEX: Final = 1
 """The pool member that runs a different engine from the rest of the roster.

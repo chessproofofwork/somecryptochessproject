@@ -86,11 +86,11 @@ Useful commands at the prompt:
 
 - the result is decisive (`1-0` or `0-1`);
 - both seats co-sign it;
-- it lasts at least 40 plies (20 moves a side); and
+- it lasts at least 30 plies (15 moves a side); and
 - it does not end by time forfeit (this demo has no claim transaction for one).
 
 A loss is fine: the winner's proof is mined, even when the winner is the engine.
-A draw, a flag, `quit`, or a game shorter than 40 plies produces no block. The
+A draw, a flag, `quit`, or a game shorter than 30 plies produces no block. The
 floor is not a guideline: the chain refuses a decisive proof below it whatever
 the termination, and the relay abandons a flag that arrives before the floor as
 a no-show rather than awarding a win nobody can claim.
@@ -297,7 +297,7 @@ curl -s http://127.0.0.1:8645/v1/blocks/5 \
 | --- | --- |
 | `block 0` / `0 games` | The node is serving a different chain, usually testnet in `./data`. Stop it and start `sccp --data-dir data-play node run --network devnet`, or point `--node` at the correct port. |
 | Cannot connect | The node is not running. Start it first. |
-| Game produced no block | Check the `chain    not mined:` line. Draws, time forfeits, games under 40 plies (20 moves a side), `quit`, and missing co-signatures produce no block. |
+| Game produced no block | Check the `chain    not mined:` line. Draws, time forfeits, games under 30 plies (15 moves a side), `quit`, and missing co-signatures produce no block. |
 | Wrong colour after resuming | Use `python scripts/play_miner.py --on-chain --color auto`. |
 | `--pgn-out` rejected with `--games` | `--pgn-out` names one file. Omit it for multi-game runs; the exporter writes the proof PGNs. |
 

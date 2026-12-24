@@ -586,7 +586,14 @@ def expected_drand_round(params: NetworkParams, parent_state: State) -> int | No
 
 @lru_cache(maxsize=64)
 def _quicknet_signature(round_number: int, signature: str) -> bool:
-    """The pinned verifier, memoised: replays and reorgs re-check the same rounds."""
+    """The pinned verifier, memoised: replays, reorgs and proofs re-ask the same round.
+
+    A verdict is a pure function of the pinned key, the round and the signature,
+    and the pairing behind it is pure Python -- ~240 ms, asked once per block for
+    the epoch's own beacon besides the boundary block's attestation. The cache
+    holds sixty-four pairs and is keyed on the signature too, so a forged one
+    misses its way to the verifier instead of riding a neighbour's verdict.
+    """
     return QUICKNET_VERIFIER(round_number, signature)
 
 
@@ -778,7 +785,13 @@ def _proof_context(
         # ``expected_drand_round``: ``_check_drand`` derived and checked it
         # against the parent's median time past when the boundary block was
         # accepted, and this record is that accepted state.
-        drand_verifier=QUICKNET_VERIFIER,
+        #
+        # The memoised verifier, not the bare singleton: every proof of an epoch
+        # re-checks *that epoch's* beacon, the same round and signature the
+        # header path already verified through this cache, and the live testnet
+        # chain paid a pairing per block for it -- 250-500 ms a block on a fast
+        # laptop, seconds on the node's two vCPUs, all inside ``write_lock``.
+        drand_verifier=_quicknet_signature,
     )
 
 

@@ -169,10 +169,11 @@ A `time_forfeit` PGN is accepted only when its `TimeControl` matches the
 certificate and the accompanying clock evidence verifies. The control is fixed
 by the variant token, not negotiated per match: standard chess uses the network
 default (sudden-death 10+0 unless the network overrides its standard entry —
-testnet's standard event is 20+0, twenty minutes a side, because its blocks are
-thirty seconds and its seats share a small host), and every custom token
-declares its own initial time, increment or delay, and optional FIDE-style later
-periods at registration.
+testnet overrode it to twenty minutes a side for one release, 0.80.5, because a
+forty-ply proof floor could not be reached on ten; with the floor back at
+fifteen moves every network plays 10+0), and every custom token declares its own
+initial time, increment or delay, and optional FIDE-style later periods at
+registration.
 See section 8.2 below and the clock implementation in
 `src/sccp/protocol/clocks.py`.
 
@@ -468,11 +469,12 @@ The certificate commits to the complete `time_control` object — `initial_ms`,
 and `periods` — and the signed payload covers it. The control is chosen by the
 variant token: standard chess defaults to sudden-death **10+0**, and every custom
 token fixes its own initial time, either an increment or a delay, and optional
-later periods at registration. Testnet's standard entry is the exception that
-proves the rule — twenty minutes a side (20+0) — and its genesis-registered
-C960 token carries the same clock so a Chess960 seat is not flagged on a
-deadline its standard counterpart would have survived. Matchmaking never accepts
-a different per-match choice. See section 8.4 for the timed-session API.
+later periods at registration. A network may override its standard entry —
+testnet ran twenty minutes a side for one release on a forty-ply proof floor —
+and its genesis-registered C960 token always carries the same clock, so a
+Chess960 seat is not flagged on a deadline its standard counterpart would have
+survived. Matchmaking never accepts a different per-match choice. See section
+8.4 for the timed-session API.
 
 ### 8.2 Result attestation
 

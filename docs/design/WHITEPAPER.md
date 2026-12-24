@@ -666,8 +666,9 @@ Shredder-FEN `FEN` and `Variant "Chess960"`. A token with a pinned start carries
 a delay clock, or `<initial>+0` for sudden death. A token that omits a clock
 defaults to `10+0`, and every registration fixes its own clock at registration.
 The shipped C960 token carries the clock of the standard event it plays beside —
-twenty minutes a side on testnet — so neither variant's seats flag below the
-proof floor the other is held to. `MatchID`,
+the sudden-death ten minutes every network plays, testnet's included — so
+neither variant's seats flag below the proof floor the other is held to.
+`MatchID`,
 epoch, round, seats, engines, opening id, opening hash and time control are
 checked against the match certificate, so a proof cannot silently describe a
 different game. Variations are rejected when a certificate is supplied.
@@ -700,9 +701,9 @@ uses.
 ### 8.4 Minimum length
 
 A proof must have at least the settled variant's `min_plies` half-moves. The
-floor is a network parameter per variant: testnet plays a twenty-move floor (40
-plies) for both its standard variant and its Chess960 token, mainnet's ZQWX
-runs 30, and mainnet's pinned Chess960 token keeps the 20 plies it was
+floor is a network parameter per variant: testnet plays a fifteen-move floor (30
+plies) for both its standard variant and its Chess960 token, mainnet's ZQWX runs
+the same 30, and mainnet's pinned Chess960 token keeps the 20 plies it was
 generated with. A game that ends earlier gets `low_ply = True`, and
 `validate_pgn` with `require_win=True` rejects it.
 
@@ -1055,9 +1056,9 @@ until both signatures verify. The signatures are over the certificate, not over
 a relay-generated session token, so the same certificate can be checked offline.
 The built-in v1 control is 10 minutes per seat with no bonus, but a registered
 token fixes its own clock and a network may override its standard entry —
-testnet gives each seat twenty minutes, because a sudden-death clock on a
-thirty-second block and a shared host was the latency, not the chess. The three
-protocol forms are:
+testnet gave each seat twenty minutes for one release (0.80.5), while its proof
+floor sat at forty plies, and went back to ten when the floor returned to
+fifteen. The three protocol forms are:
 
 ```text
 TimeControl(initial_ms = 600_000, increment_ms = 0)              # sudden death

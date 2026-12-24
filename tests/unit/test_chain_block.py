@@ -364,6 +364,46 @@ def test_a_proof_settles_against_a_drand_mixed_beacon(
     assert [proof.proof_id for proof in block.proofs] == [match.proof.proof_id]
 
 
+def test_a_proof_reuses_the_drand_verification_its_epoch_already_paid_for(
+    live_chain: Any,
+    signed_match_builder: Any,
+    miner_keys: dict[str, Any],
+    protocol_accounts: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An epoch's beacon is paired once, not once per proof and per block.
+
+    One BLS12-381 pairing is ~240 ms of pure Python, and the live testnet chain
+    showed it inside the node's write lock on every block: each proof re-derives
+    its epoch's beacon, which is the same round and signature the boundary block
+    attested to. The verifier handed to the proof checklist is the memoised one,
+    so the second and every later check of a round is a dict lookup. Without the
+    memo this test sees two pairings, one for the announcement and one for the
+    block that carries the proof.
+    """
+    from sccp.chain import block as block_module
+    from sccp.protocol import drand
+
+    pairings: list[int] = []
+    real_verify = drand._verify
+
+    def counting(message: bytes, signature: bytes) -> bool:
+        pairings.append(1)
+        return real_verify(message, signature)
+
+    monkeypatch.setattr(drand, "_verify", counting)
+    block_module._quicknet_signature.cache_clear()
+    try:
+        chain = live_chain.chain
+        match = _drand_mixed_match(chain, protocol_accounts, signed_match_builder)
+        block = _propose(chain, miner_keys[match.proof.winner], proofs=(match.proof,))
+        assert len(pairings) == 1, "proposing the proof pairs its epoch's beacon once"
+        chain.add_block(block)
+        assert len(pairings) == 1, "the block that settles it must reuse that verdict"
+    finally:
+        block_module._quicknet_signature.cache_clear()
+
+
 def test_a_foreign_drand_signature_on_the_beacon_is_refused(
     live_chain: Any,
     signed_match_builder: Any,

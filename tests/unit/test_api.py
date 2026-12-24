@@ -23,6 +23,7 @@ from sccp.chain.dex import pool_id as derive_pool_id
 from sccp.chain.genesis import faucet_keypair
 from sccp.chain.mempool import Mempool
 from sccp.chain.state import Pool, ProofRecord, TokenRecord, WitnessRecord
+from sccp.chain.storage import Storage
 from sccp.chain.tx import onboarding_reserve_address, txid
 from sccp.config import (
     CHESS960_ASSET_ID,
@@ -655,6 +656,79 @@ def test_ingesting_a_block_twice_is_idempotent(devnet_chain: Any, mine_block: An
     assert first.accepted and not first.duplicate
     assert second.accepted and second.duplicate
     assert service.height == 1
+
+
+def test_a_duplicate_block_is_answered_without_writing_or_re_basing_again(
+    tmp_path: Path,
+    devnet_chain: Any,
+    mine_block: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A block this node already wrote is not ingested a second time.
+
+    Every peer that has a block gossips it, so one height on the six-miner stack
+    is several copies of the same block, each asking for a full ingest. What a
+    fresh block needs -- the write, the pool re-base and its projection copy, the
+    index sync -- is seconds of ``write_lock`` on the live testnet chain, and a
+    duplicate needs none of it: ``add_block`` returns immediately for a hash it
+    knows. Time was the only thing that work bought.
+    """
+    service = _node()
+    service.storage = Storage(tmp_path / "chain.sqlite")
+    try:
+        block = mine_block(devnet_chain, MINER)
+        first = service.ingest_block(block)
+        assert first.accepted and not first.duplicate
+        assert service.storage.has_block(block_hash(block.header))
+
+        rebased: list[int] = []
+        written: list[int] = []
+        monkeypatch.setattr(Mempool, "reset", lambda self, *a, **k: rebased.append(1))
+        monkeypatch.setattr(service.storage, "save_block", lambda *a, **k: written.append(1))
+        again = service.ingest_block(block)
+
+        assert again.accepted and again.duplicate
+        assert again.height == first.height == 1
+        assert rebased == [], "the duplicate re-based the pool"
+        assert written == [], "the duplicate rewrote a block that was already on disk"
+        assert service.height == 1
+    finally:
+        service.close()
+
+
+def test_a_block_that_was_connected_but_never_written_is_still_written(
+    tmp_path: Path, devnet_chain: Any, mine_block: Any
+) -> None:
+    """The duplicate guard asks the store, not just the chain.
+
+    A block that arrives before its parent is replayed into the chain by
+    ``add_block`` while its parent is being ingested, and ingest writes the block
+    it was handed, not the children it replayed. That block is in the chain and
+    not on disk, so its next arrival still has a write owing and must not be
+    answered as the no-op a written duplicate is.
+    """
+    storage = Storage(tmp_path / "chain.sqlite")
+    storage.bind_network(devnet_chain.params)
+    service = NodeService(
+        params=devnet_chain.params,
+        chain=devnet_chain,
+        mempool=Mempool(
+            params=devnet_chain.params, tip_state=devnet_chain.state, book=devnet_chain.book
+        ),
+        storage=storage,
+    )
+    try:
+        block = mine_block(devnet_chain, MINER)  # connected on the chain, never ingested
+        digest = block_hash(block.header)
+        assert service.chain.has(digest)
+        assert not storage.has_block(digest)
+
+        ingested = service.ingest_block(block)
+
+        assert ingested.accepted and ingested.duplicate
+        assert storage.has_block(digest), "the write this block still owed was skipped"
+    finally:
+        service.close()
 
 
 def test_unknown_parents_wait_in_the_orphan_pool(devnet_chain: Any, mine_block: Any) -> None:

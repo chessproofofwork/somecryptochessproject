@@ -40,9 +40,11 @@ reward.
 > This endpoint is plain HTTP and carries worthless test coins only.
 
 > **The relay runs timed sessions.** Every session is a real clock game, on the
-> variant's own control — **20+0** on testnet (twenty minutes a side; ten was the
-> same clock the chain was flagging three-ply "wins" on) and **10+0** on devnet:
-> the second start signature starts both clocks, the relay's monotonic clock is
+> variant's own control — **10+0** on every network, testnet included: the
+> testnet chain ran twenty minutes a side for one release (0.80.5) to carry its
+> deliberate slow seat over a forty-ply proof floor, and with that floor back at
+> fifteen moves the clock is sudden-death ten minutes again. The second start
+> signature starts both clocks, the relay's monotonic clock is
 > authoritative (a move's `clock_ms` is display data, never trusted), each
 > accepted move is charged to the mover and answered with a signed receipt, and a
 > clock that reaches zero auto-flags the match even if the losing seat never
@@ -756,7 +758,7 @@ builder; the final report prints the block height, proof id and the `node run`
 command that serves the chain. The mined block also carries the availability
 and reveal transactions that make the *next* game's epoch matchable. A draw, a
 time forfeit (the claim-transaction path is not wired into this demo), a game
-under the network's proof minimum (40 plies — twenty moves a side — on testnet),
+under the network's proof minimum (30 plies — fifteen moves a side — on testnet),
 or a result the engine will not co-sign produces no block, and the report says
 why. Opponent strength is irrelevant to that rule: a loss to a strong engine
 still mines the winner's proof, while a draw or a flag has no ordinary co-signed

@@ -35,7 +35,7 @@ There are three ways to see a miner run:
    (`miner availability`), then **reveals** the nonce one epoch later
    (`miner reveal`) so the epoch beacon can be derived.
 3. **Polls the relay** for its assigned matches, joins its seat, plays with the
-   engine under a real **20+0** clock, and signs its moves.
+   engine under a real **10+0** clock, and signs its moves.
 4. **Co-signs the result** and turns the relay transcript into a `WinProof`.
 5. **Announces the proof** to a node (`--node`), plus a `timeout_claim`
    when it won on the clock and the relay's receipts are signed by a witness it

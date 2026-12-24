@@ -160,7 +160,7 @@ The `traffic` container also seats the two extra role miners
 (`deploy/synthetic_miner_creation.py`), and that is not optional in the Compose
 deployment: the fast four all resign on polite drawn games, so nothing else
 produces a *timeout*. `synthetic-miner-1` is deliberately slow (36 s a move, no
-resignation), so a 20+0 game really runs out of clock and the signed flag becomes
+resignation), so a 10+0 game really runs out of clock and the signed flag becomes
 a bonded `timeout_claim`; `synthetic-miner-2` plays GNU Chess (`--depth 5`, its
 own fingerprint), so the roster is not six copies of one binary. Both are fixed
 roles rather than a churn (`--no-extra-miner-churn`): their identities are

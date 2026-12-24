@@ -125,8 +125,8 @@ def match_tags(chess_vectors: dict[str, Any]) -> dict[str, str]:
 
     ``TimeControl`` is read from the network the suite validates against rather
     than written out: these documents are checked with ``params=TESTNET``, whose
-    standard event is 20+0, and a hand-copied tag is exactly how the fixture
-    would drift the next time a network's clock moves.
+    standard event is sudden-death ten minutes, and a hand-copied tag is exactly
+    how the fixture would drift the next time a network's clock moves.
     """
     return {
         "Event": "sccp match",

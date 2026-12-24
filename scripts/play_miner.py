@@ -40,7 +40,7 @@ Three modes:
     ``sccp --data-dir ./data-play node run --network devnet`` (or ``testnet``)
     can serve it and ``scripts/export_block_games.py`` can export the game. A
     draw, a time forfeit (there is no claim-transaction path in this demo yet)
-    or a game shorter than the network's proof minimum (40 plies, twenty moves a
+    or a game shorter than the network's proof minimum (30 plies, fifteen moves a
     side, on testnet) produces no block. A loss is still decisive: the winner's
     proof is mined, whichever seat won.
 
