@@ -319,10 +319,12 @@ class NodeService:
     the walk and the caches that keep it off the hot path live in
     :class:`sccp.node.finality.CheckpointWalker` instead of in this class.
     """
-    _finality_attestations: dict[tuple[int, str], dict[str, FinalityAttestation]] = field(
+    _finality_attestations: dict[tuple[int, str], tuple[FinalityAttestation, ...]] = field(
         default_factory=dict, repr=False, compare=False
     )
-    """Off-chain collection of checkpoint signatures, keyed by ``(height, hash)``."""
+    """Checkpoint signatures by ``(height, hash)``: one signer-sorted tuple per
+    checkpoint, replaced rather than mutated so a lock-free reader holds a
+    snapshot."""
 
     def __post_init__(self) -> None:
         if self.chain.params.network_id != self.params.network_id:
@@ -547,15 +549,13 @@ class NodeService:
     ) -> tuple[FinalityAttestation, ...]:
         """The collected signatures for ``checkpoint``, in signer order.
 
-        Read under the write lock: the dict is filled by ``POST /v1/finality``
-        and cleared by a reorg, both from request threads (audit D-10). The lock
-        is re-entrant, so the callers that already hold it are unaffected.
+        Answered without ``write_lock``: ``ingest_block`` holds that lock for a
+        whole block (2-10 s measured on the 2026-12-24 testnet host) and a read
+        that queued behind it charged those seconds to a miner's move clock. The
+        set is published as one immutable tuple, replaced never mutated, so a
+        reader takes a snapshot either side of a write (audit D-10).
         """
-        with self.write_lock:
-            entries = self._finality_attestations.get(
-                (checkpoint.height, checkpoint.block_hash), {}
-            )
-            return tuple(entries[signer] for signer in sorted(entries))
+        return self._finality_attestations.get((checkpoint.height, checkpoint.block_hash), ())
 
     def _finality_set(self, checkpoint: FinalityCheckpoint) -> FinalitySet | None:
         """A valid set for ``checkpoint``, or ``None`` when nothing is collected."""
@@ -658,22 +658,25 @@ class NodeService:
                 block_height=checkpoint.height + 1,
             )
             key = (checkpoint.height, checkpoint.block_hash)
-            entries = self._finality_attestations.setdefault(key, {})
-            existing = entries.get(attestation.signer)
+            held = self._finality_attestations.get(key, ())
+            existing = next((entry for entry in held if entry.signer == attestation.signer), None)
             duplicate = existing is not None
             if existing is not None and existing != attestation:
                 raise ProtocolError(
                     f"{attestation.signer} already submitted a different signature "
                     f"for checkpoint {checkpoint.height}"
                 )
-            entries[attestation.signer] = attestation
-            collected = tuple(entries[signer] for signer in sorted(entries))
+            # Publish a new tuple: readers take this without the lock, so the set
+            # can grow only by replacement, never in place.
+            if not duplicate:
+                held = tuple(sorted((*held, attestation), key=lambda entry: entry.signer))
+            self._finality_attestations[key] = held
             combined = verify_attestations(
                 checkpoint,
                 FinalitySet(
                     height=checkpoint.height,
                     block_hash=checkpoint.block_hash,
-                    attestations=collected,
+                    attestations=held,
                 ),
                 network=self.params.network_id,
                 block_height=checkpoint.height + 1,

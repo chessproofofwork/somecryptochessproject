@@ -27,11 +27,14 @@ from the relay's own receipts: not one could have reached forty plies (shortest
 game 2 plies, median 10, longest 25) and the slower seat was spending 84, 70,
 140 and 189 seconds on its own moves. The miner was making the node's costliest
 read on every relay poll — `GET /v1/finality` measured at 1.9 s a call, 8.7 s at
-its worst, against 0.11–0.23 s for every other read a tick makes — so six miners
-at two polls each walked the epoch boundaries twelve times a second, the node
-saturated, and the queue that built up was charged to a sudden-death clock by
-seats that had only been waiting for their turn. The miner's node bookkeeping now
-runs on its own cadence, and testnet's standard event and its Chess960 token
+its worst, against 0.11–0.23 s for every other read a tick makes. The walk
+itself was already memoised and re-verifying a six-signer set costs 1.2 ms; what
+the read cost was a wait, because it took the node's write lock to fetch one
+dict entry and a block ingest holds that lock for seconds. Six miners at two
+polls each queued behind every block, and the queue that built up was charged to
+a sudden-death clock by seats that had only been waiting for their turn. The
+miner's node bookkeeping now runs on its own cadence, the read answers without
+the lock, and testnet's standard event and its Chess960 token
 play twenty minutes a side: at ten, the deliberate 36 s-a-move seat flagged near
 ply 34, below the floor it would now be abandoned for.
 
@@ -88,6 +91,24 @@ ply 34, below the floor it would now be abandoned for.
   `tests/unit/test_miner_loop.py::test_the_finality_checkpoint_is_read_once_an_interval`,
   `tests/unit/test_miner_loop.py::test_the_chain_step_runs_on_its_own_cadence` and
   `tests/unit/cli/test_miner.py::test_miner_run_passes_the_node_cadence_through`.
+- **The finality read no longer queues behind a block (`node/service.py`).**
+  `GET /v1/finality` took the node's write lock to fetch the collected
+  attestation set — one dict lookup — and `ingest_block` holds that lock for a
+  whole block's validation, persistence and side-table reconciliation. Sampled
+  against the deployed testnet node on 2026-12-24, the read and
+  `GET /v1/matches/{id}`, the other lock-taking read, return within ten
+  milliseconds of each other at 2–10 s while the lock-free reads
+  (`/v1/games/{hash}/pgn`, `/v1/mempool`, the async `/v1/status`) answer in
+  0.2 s: the cost was the wait, not the walk, which `CheckpointWalker` already
+  memoises (its `_cached_tip`, `_rosterless` and `_settled` caches are filled by
+  a background refresh, and re-verifying a six-signer set costs 1.2 ms measured).
+  `_finality_attestations` now holds one signer-sorted tuple per checkpoint,
+  published by replacement under the lock, so
+  `NodeService._finality_attestations_for` reads a snapshot without it. Pinned
+  by
+  `tests/unit/test_node_concurrency.py::test_a_finality_read_answers_while_a_block_is_ingesting`
+  and
+  `tests/unit/test_chain_finality.py::test_a_collected_attestation_set_is_published_not_mutated`.
 
 ### Changed
 
