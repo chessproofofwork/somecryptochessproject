@@ -619,7 +619,7 @@ def test_a_zero_interval_reads_the_checkpoint_on_every_poll(protocol_accounts: A
         ),
         engine=ScriptedEngine([]),
         relay=relay,  # type: ignore[arg-type]
-        node=node,
+        node=node,  # type: ignore[arg-type]
         clock_ms=lambda: 0,
     )
 
