@@ -9,7 +9,9 @@
  * Two rules are worth restating, because they bite a hand-played game:
  *
  * - `low_ply` is derived, not chosen: a game shorter than `params.min_plies`
- *   is a low-ply win, which a deployment may treat as a weaker claim.
+ *   is a low-ply win, and no termination is exempt. A flag below that floor is
+ *   a no-show, so the chain refuses the proof and the relay abandons the game;
+ *   this builder refuses to wrap it in the first place (PROTOCOL.md 3.2).
  *
  * A proof says nothing about how well either side played. That is deliberate:
  * the record is enough to replay the game, and no engine verdict enters the
@@ -96,6 +98,14 @@ export function buildWinProof(fields: BuildProofFields): WinProof {
   if (result.plies !== fields.sanMoves.length) {
     throw new ProofBuildError(
       `the result claims ${result.plies} plies, the move list has ${fields.sanMoves.length}`,
+    );
+  }
+  // No termination is exempt: `validate_pgn(require_win=True)` refuses a game
+  // below the variant's floor whatever ended it, so a sub-floor proof would be
+  // turned away by the node. Say so here, where the player can see it.
+  if (result.plies < params.min_plies) {
+    throw new ProofBuildError(
+      `the game has ${result.plies} plies; a proof needs at least ${params.min_plies}`,
     );
   }
   const gameHash = canonicalGameHash(

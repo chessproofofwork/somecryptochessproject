@@ -405,7 +405,7 @@ Anvil (chain id `31337`), testnet to Sepolia (`11155111`) and mainnet to Ethereu
 
 ## 5. Repository layout
 
-Every module below ships in the 0.80.4 tree. Comments name the module's main
+Every module below ships in the 0.80.5 tree. Comments name the module's main
 responsibility rather than a construction phase.
 
 ```text
@@ -754,10 +754,11 @@ builder; the final report prints the block height, proof id and the `node run`
 command that serves the chain. The mined block also carries the availability
 and reveal transactions that make the *next* game's epoch matchable. A draw, a
 time forfeit (the claim-transaction path is not wired into this demo), a game
-under the network's 20-ply minimum, or a result the engine will not co-sign
-produces no block, and the report says why. Opponent strength is irrelevant to
-that rule: a loss to a strong engine still mines the winner's proof, while a
-draw or a flag has no ordinary co-signed winner.
+under the network's proof minimum (40 plies — twenty moves a side — on testnet),
+or a result the engine will not co-sign produces no block, and the report says
+why. Opponent strength is irrelevant to that rule: a loss to a strong engine
+still mines the winner's proof, while a draw or a flag has no ordinary co-signed
+winner.
 
 `--json` works on every command (`sccp --json chain info`, `sccp --json devnet
 up`, ...) and prints one machine-readable document; `miner run --iterations N`

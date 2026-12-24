@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from typing import Any, cast
 
 import chess
@@ -256,6 +257,9 @@ SEATS = 6
 SEAT_EPOCH = 3
 """TESTNET epoch 3 (heights 15-19): the first epoch every window is open."""
 
+ROSTER_EPOCHS = 8
+"""Epochs a running stack is replayed for: enough for the rotation to be seen."""
+
 
 def _seat(index: int) -> tuple[HybridKeypair, str, str]:
     """One deterministic seat: keypair, address, and its availability secret."""
@@ -371,6 +375,102 @@ def test_an_epoch_of_heartbeats_still_completes_a_matchable_pair() -> None:
     assert len(committed - revealed) == 1
 
 
+def _replay_running_stack(variants: dict[str, str] | None = None) -> dict[int, set[str]]:
+    """Replay ``ROSTER_EPOCHS`` epochs of the live stack and return its rosters.
+
+    Seats post availability for the epoch two out at the top of every epoch and
+    sign a reveal once the availability it opens is committed -- the shape the
+    live testnet had after epoch 1810, where each seat's queue head is always its
+    *newest* availability and the epoch's five slots decide which seats finish.
+    Returns, per epoch played, the seats holding both halves of a pair
+    (``revealed & committed``).
+    """
+    state = State(params=TESTNET, height=(SEAT_EPOCH * TESTNET.epoch_length) - 1)
+    seats = [_seat(index) for index in range(SEATS)]
+    for keypair, address, _secret in seats:
+        account = state.ensure(address)
+        account.public_key = keypair.public_key_hex
+        account.balance = 100 * COINS
+        if variants is not None:
+            account.variant = variants[address]
+    pool = Mempool(params=TESTNET, tip_state=state)
+    work = state.copy()
+    rosters: dict[int, set[str]] = {}
+    for epoch in range(SEAT_EPOCH, SEAT_EPOCH + ROSTER_EPOCHS):
+        for keypair, address, secret in seats:
+            pool.add_transaction(
+                WalletService(TESTNET, pool.projection).build_availability(
+                    keypair, nonce_secret=secret, max_games=TESTNET.rounds_per_epoch
+                )
+            )
+            if address in work.availability.get(epoch + 1, {}):
+                pool.add_transaction(
+                    WalletService(TESTNET, pool.projection).build_reveal(keypair, secret)
+                )
+        for offset in range(TESTNET.epoch_length):
+            height = epoch * TESTNET.epoch_length + offset
+            chosen = pool.select_transactions(height=height, limit=1)
+            assert len(chosen) == 1, f"height {height} had nothing to build"
+            apply_transaction(work, chosen[0], height=height)
+            work.height = height
+            pool.reset(work)
+        revealed = set(work.reveals.get(epoch + 1, {}))
+        committed = set(work.availability.get(epoch + 1, {}))
+        rosters[epoch + 1] = revealed & committed
+    return rosters
+
+
+def test_every_epoch_of_a_running_stack_completes_a_pair() -> None:
+    """A seat that re-commits every epoch must still reach its own reveal.
+
+    An order that leaves the choice to the height-rotated turn completes two
+    seats in some epochs and one in others (a seat's availability landing ahead
+    of its reveal); a roster holding a single seat can be paired with nothing, no
+    game opens, no proof is won, and the next epoch starts from the same empty
+    roster. Every epoch must complete a whole pair.
+    """
+    rosters = _replay_running_stack()
+
+    # The first epoch can only seed: nothing was committed for it beforehand.
+    assert rosters[SEAT_EPOCH + 1] == set()
+    short = {epoch: len(roster) for epoch, roster in rosters.items() if len(roster) != 2}
+    assert short == {SEAT_EPOCH + 1: 0}, f"epochs that did not complete a pair: {short}"
+
+
+def test_every_epoch_of_a_running_stack_completes_one_variant() -> None:
+    """The pair an epoch completes has to be a pair the relay can match.
+
+    Two seats of different variants are two half-games (PROTOCOL.md 8), so the
+    replay with the live roster's variant split must leave a matchable pair every
+    epoch -- two seats of one variant -- rather than one seat of each.
+    """
+    seats = [_seat(index) for index in range(SEATS)]
+    variants = _variant_split(seats)
+    rosters = _replay_running_stack(variants)
+
+    for epoch, roster in rosters.items():
+        if epoch == SEAT_EPOCH + 1:
+            continue
+        by_variant = Counter(variants[address] for address in roster)
+        assert by_variant and max(by_variant.values()) == 2, (
+            f"epoch {epoch} left no matchable pair: {by_variant}"
+        )
+
+
+def _variant_split(seats: list[tuple[HybridKeypair, str, str]]) -> dict[str, str]:
+    """The live roster's variant split, assigned in address order.
+
+    Positions 0, 1 and 3 are standard seats, so a selection that ignores the
+    pairing rule completes a standard seat and a Chess960 seat -- the roster the
+    live chain held at epoch 553 while it opened no games.
+    """
+    order = sorted(address for _keypair, address, _secret in seats)
+    return {
+        address: "standard" if position in (0, 1, 3) else C960_VARIANT
+        for position, address in enumerate(order)
+    }
+
+
 def _variant_seat_pool() -> tuple[Mempool, State, dict[str, tuple[HybridKeypair, str, str]]]:
     """The six-seat testnet stack split across the two variants the live one uses.
 
@@ -381,10 +481,7 @@ def _variant_seat_pool() -> tuple[Mempool, State, dict[str, tuple[HybridKeypair,
     state = State(params=TESTNET, height=(SEAT_EPOCH * TESTNET.epoch_length) - 1)
     seats = [_seat(index) for index in range(SEATS)]
     by_address = {address: (keypair, address, secret) for keypair, address, secret in seats}
-    order = sorted(by_address)
-    variants: dict[str, str] = {}
-    for position, address in enumerate(order):
-        variants[address] = "standard" if position in (0, 1, 3) else C960_VARIANT
+    variants = _variant_split(seats)
     state.availability[SEAT_EPOCH + 1] = {}
     for keypair, address, secret in seats:
         account = state.ensure(address)

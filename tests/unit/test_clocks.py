@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
-
 import chess
 import pytest
 from pydantic import ValidationError
@@ -1049,23 +1047,29 @@ def test_time_forfeit_proof_round_trips(signed_match) -> None:
     assert verified.parsed.termination.value == "time_forfeit"
 
 
-def test_low_ply_forfeits_are_marked_and_verified(signed_match) -> None:
+def test_low_ply_forfeits_are_no_longer_provable(signed_match) -> None:
+    """A flag below the proof floor proves nothing, whatever the clock says.
+
+    A time forfeit used to be exempt from ``min_plies``: a clock can genuinely
+    run out on move two, so a five-ply flag carried a proof with ``low_ply`` set
+    (WHITEPAPER 8.4). On testnet that made a stalled clock the cheapest win on
+    the chain, so the exemption is gone and a short forfeit is refused like any
+    other short game.
+    """
     pgn, evidence = _flag_game(signed_match)
     _, result = _signed_result(signed_match, pgn)
     document = signed_match.params.model_dump()
     document["min_plies"] = 10
     document["variants"] = [{**variant, "min_plies": 10} for variant in document["variants"]]
     params = NetworkParams.model_validate(document)
-    proof = build_win_proof(
-        signed_match.certificate,
-        pgn,
-        result.result_signatures,
-        params=params,
-        clock_evidence=evidence,
-    )
-    assert proof.low_ply is True
-    context = replace(signed_match.context, params=params)
-    assert verify_win_proof(proof, context).proof.low_ply is True
+    with pytest.raises(PgnValidationError, match="needs at least 10"):
+        build_win_proof(
+            signed_match.certificate,
+            pgn,
+            result.result_signatures,
+            params=params,
+            clock_evidence=evidence,
+        )
 
 
 def test_refused_time_forfeit_needs_the_claim_id(signed_match) -> None:

@@ -429,7 +429,7 @@ class VariantParams(BaseModel):
         return self
 
 
-def c960_token(*, min_plies: int = 20) -> VariantParams:
+def c960_token(*, min_plies: int = 40) -> VariantParams:
     """The shipped Chess960 token definition, as an ordinary custom token.
 
     Unlike the former built-in variant this has a ticket and its internal name is
@@ -437,6 +437,12 @@ def c960_token(*, min_plies: int = 20) -> VariantParams:
     ``State.tokens``; no consensus path treats it as part of ``NetworkParams``.
     The devnet genesis lowers ``min_plies`` to the one-ply schedule the test
     fixture applies to the rest of that chain.
+
+    ``min_plies`` defaults to the twenty-move floor (``40`` plies) testnet
+    standard play now runs on: a Chess960 game has to be a game too, and a
+    flagship token with a weaker proof floor than the chain it settles on would
+    be the one place a two-move "win" still paid. Mainnet's genesis document
+    keeps the twenty plies it was pinned with (``scripts/make_genesis.py``).
     """
     return VariantParams(
         name=C960_VARIANT,
@@ -977,7 +983,13 @@ TESTNET: Final = NetworkParams(
     # Weight is settled wins and nothing else: a floor of 1 would give every free
     # identity one vote and hand a 2/3 quorum to 60 zero-win seats (audit H-05).
     finality_min_weight=0,
-    min_plies=20,
+    # Twenty moves a side. Every decisive proof is now held to the floor, time
+    # forfeits included: the exemption that let a flag settle a two-move game
+    # (WHITEPAPER 8.4) is what turned a flapping relay clock into a stream of
+    # 3- and 4-ply "wins" on this chain, and it had to go. The relay stops
+    # awarding a flag below the floor at the same time (matchmaker._flag_locked),
+    # so a game too short to prove is abandoned as a no-show rather than won.
+    min_plies=40,
     max_plies=300,
     nodes_per_move=50_000,
     book_version="dev-1",
@@ -998,7 +1010,7 @@ TESTNET: Final = NetworkParams(
     max_block_bytes=1_048_576,
     max_pgn_bytes=262_144,
     max_tx_bytes=131_072,
-    genesis_hash="c9d48160869f8935d955a23667935deabcdf61f448f0915f07928fb3e25e0f0f",
+    genesis_hash="c980c370b4349e809fb35ebbd85f84807deadbe838a8b197d46b6a5c3bd6f98f",
 )
 
 MAINNET: Final = NetworkParams(
@@ -1073,6 +1085,12 @@ DEVNET: Final = NetworkParams.model_validate(
         "mempool_ttl_blocks": 64,
         "snapshot_interval": 100,
         "coinbase_maturity": 20,
+        # Devnet keeps the twenty-ply schedule it was pinned on. It inherits
+        # testnet's fields wholesale, and testnet's floor is now forty plies
+        # (twenty moves a side); without this the devnet rules hash -- and every
+        # block hash and genesis fixture built on it -- would move with a change
+        # that is about testnet's flag pathology, not about devnet.
+        "min_plies": 20,
         # Devnet keeps the epoch-schedule-only bootstrap window. Its scripted
         # stack (deploy/bootstrap_devnet_stack.py) ends the window exactly at the
         # first matchable epoch, which is what its relay config assumes, and the

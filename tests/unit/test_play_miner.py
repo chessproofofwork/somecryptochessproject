@@ -321,15 +321,29 @@ def test_a_flagged_human_is_settled_by_the_engine(play: ModuleType) -> None:
         table.step()
         assert seat.view().status == "active"
 
-        # A timeout claim attaches the claimant's last signed move, and the
-        # chain refuses a claim from a seat that never moved, so the engine
-        # has to answer our move before our clock can run out. Whichever seat
-        # the beacon deals us, the board says whether it is our turn.
+        # A timeout claim attaches the claimant's last signed move, the chain
+        # refuses a claim from a seat that never moved, and the relay only
+        # awards a flag once the game is long enough to prove (the variant's
+        # ``min_plies``). So the engine answers our moves up to
+        # devnet's floor first; the clock is untouched while the test's fixed
+        # source stands still, and the human lets it run out only afterwards.
         view = seat.view()
-        board = play._board_from(view)
-        if (board.turn == chess.WHITE) == (seat.color == "white"):
-            seat.play(board, next(iter(board.legal_moves)), clock_ms=FIXED_TIME_CONTROL.initial_ms)
+        for _ in range(200):
+            if view.status != "active":
+                break
+            if view.turn == seat.color:
+                if view.last_ply >= DEVNET.min_plies:
+                    break
+                board = play._board_from(view)
+                view = seat.play(
+                    board,
+                    next(iter(board.legal_moves)),
+                    clock_ms=FIXED_TIME_CONTROL.initial_ms,
+                )
             table.step()
+            view = seat.view()
+        assert view.last_ply >= DEVNET.min_plies, "the game never reached the flag floor"
+        assert view.turn == seat.color, "the human's clock only runs on the human's turn"
         assert table.miner.matches[seat.match_id].signed_moves
 
         now[0] += FIXED_TIME_CONTROL.initial_ms + 5_000
@@ -383,7 +397,8 @@ def _chain_table(play: ModuleType, chain_dir: Path) -> Any:
 
 
 def _play_to_minimum(play: ModuleType, table: Any) -> Any:
-    """Play deterministic legal moves until devnet's proof minimum, then resign."""
+    """Play deterministic legal moves until the chain's proof minimum, then resign."""
+    params = DEVNET if table.chain is None else table.chain.params
     view = table.seat.join()
     for _ in range(400):
         table.step()
@@ -392,7 +407,7 @@ def _play_to_minimum(play: ModuleType, table: Any) -> Any:
             return view
         if view.status != "active" or view.turn != table.seat.color:
             continue
-        if view.last_ply >= DEVNET.min_plies:
+        if view.last_ply >= params.min_plies:
             return table.seat.resign()
         board = play._board_from(view)
         view = table.seat.play(
@@ -400,7 +415,7 @@ def _play_to_minimum(play: ModuleType, table: Any) -> Any:
             next(iter(board.legal_moves)),
             clock_ms=FIXED_TIME_CONTROL.initial_ms,
         )
-    raise AssertionError("the game never reached devnet's proof minimum")
+    raise AssertionError(f"the game never reached {params.network_id}'s proof minimum")
 
 
 def test_the_on_chain_table_bootstraps_a_devnet_chain(play: ModuleType, tmp_path: Path) -> None:

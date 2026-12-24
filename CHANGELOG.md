@@ -5,6 +5,83 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
+## [0.80.5] - 2026-12-24
+
+Testnet was settling games nobody had played. Every decisive proof is held to
+its variant's `min_plies`, but a `time_forfeit` was exempt: a clock could run out
+before the floor and the flag still settled, so a stalled clock became the
+cheapest win on the chain. The live chain said so — of the two hundred most
+recent proofs (epochs 1216–1330) 170 were `time_forfeit`, 137 of them below the
+floor, the most common length three plies, against one checkmate. The exemption
+is gone, testnet plays a full twenty moves a side (40 plies), and the relay no
+longer awards a flag below the floor. The mempool's roster selection was broken
+in the same window: an epoch's five slots went to five seats' availabilities and
+completed no seat, or completed a standard seat and a Chess960 seat that the
+pairing rule cannot match, so the next roster came back empty or unpairable, no
+game opened, and no proof was won to return the capacity that would have let the
+following seat finish.
+
+### Fixed
+
+- **A flag below the proof floor is a no-show, not a win (`chess/pgn.py`,
+  `miner/matchmaker.py`).** `validate_pgn(require_win=True)` refuses a decisive
+  game below the variant's `min_plies` whatever ended it, `time_forfeit`
+  included, and `Matchmaker._flag_locked` abandons a session whose clock runs out
+  before the variant's `min_plies` instead of signing a flag receipt for it, so
+  the stalling seat is charged a no-show and no chain is asked to settle a proof
+  it would refuse. Pinned by
+  `tests/unit/test_pgn_valid.py::test_time_forfeit_is_negotiated_by_clock_evidence`,
+  `tests/unit/test_clocks.py::test_low_ply_forfeits_are_no_longer_provable` and
+  `tests/unit/test_relay_timed.py::test_a_flag_below_the_proof_floor_is_abandoned_not_won`.
+- **An epoch's slots are spent on one pairable pair (`chain/mempool.py`).**
+  `_epoch_focus` chooses the two seats of one variant that can reach the next
+  roster most cheaply — finishable seats first, then seedable ones, then the
+  cheaper pair, then an epoch-rotated turn — preferring a variant that can
+  complete a pair this epoch and otherwise the one it can seed for the next.
+  Everything outside that focus waits, so the epoch cannot spend its slots on
+  halves the pairing rule then refuses, and two nodes with the same pool still
+  build the same body. Over thirty simulated epochs of the live stack the
+  concentrated layouts — every seat standard, or three seats of each variant —
+  go from 17 and 18 of 30 pairable epochs (longest drought 3 and 2) to 29 of 30
+  in every layout, the one miss being the epoch that can only seed. Pinned by
+  `tests/unit/test_chain_mempool.py::test_every_epoch_of_a_running_stack_completes_a_pair`
+  and `tests/unit/test_chain_mempool.py::test_every_epoch_of_a_running_stack_completes_one_variant`.
+- **The browser refuses a sub-floor game (`web/src/lib/proof.ts`,
+  `web/src/lib/verify.ts`).** `buildWinProof` now raises `ProofBuildError` when
+  `result.plies < params.min_plies`, as `validate_pgn` would, instead of wrapping
+  a proof the node is certain to turn away, and `verifyProof`'s low-ply rule
+  fails a proof below the floor even when `low_ply` is declared truthfully — a
+  truthful low ply is no longer a passing row. Pinned by
+  `src/web/src/lib/proof.test.ts` (`refuses a game shorter than the network's
+  proof floor` and `refuses a proof below the network's floor even with a
+  truthful low_ply`).
+
+### Changed
+
+- **Testnet's proof floor is 40 plies (`config.py`, `scripts/make_genesis.py`,
+  `genesis/testnet.json`).** Testnet's standard variant and the Chess960 token
+  its genesis registers both run the twenty-move floor, and `c960_token()`
+  defaults to 40 to match: a flagship token with a weaker floor than the chain it
+  settles on was the one place a two-move "win" still paid. Devnet keeps the 20
+  plies its fixtures were pinned on and mainnet keeps 30, with the 20 its
+  Chess960 token was generated with, so neither rules hash moves. Testnet's
+  genesis hash becomes
+  `c980c370b4349e809fb35ebbd85f84807deadbe838a8b197d46b6a5c3bd6f98f`. Pinned by
+  `tests/unit/test_config.py::test_testnet_requires_twenty_move_games`.
+- **The docs say the floor has no exemption.** `WHITEPAPER.md` 8.4 and 11.6,
+  `PROTOCOL.md` 3.2, 8.4 and 10.4, `README.md` and
+  `docs/guides/PLAY_AND_EXPORT.md` (with `scripts/play_miner.py`) now state that
+  a flag below `min_plies` is a no-show rather than a win, and that testnet's
+  floor is forty plies.
+
+### Operational
+
+- The testnet chain restarts from the new genesis document: `token-0960` is
+  registered at `min_plies` 40 instead of 20, so the height-0 state and every
+  hash derived from it differ from the chain that is running. Deploy the node,
+  the relay and the web bundle together: all three now hold a sub-floor flag to
+  the same rule.
+
 ## [0.80.4] - 2026-12-20
 
 Both TLS origins went dark with the instance `RUNNING` and unreachable — SSH, 80,

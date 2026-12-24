@@ -20,14 +20,17 @@ so a seat's reveal can never be picked ahead of the availability it needs.
 
 Two completed seats are only a game if they play the *same variant*, and an
 epoch has fewer slots than a six-seat, two-variant roster needs. Selection
-therefore also groups the seats it can still finish for the next epoch by
-variant and spends the epoch's slots on one pairable variant (rotating between
-pairable variants by epoch) before it spends any on a seat that would leave the
-roster with no legal match. Matching is within a variant
+therefore also picks the two seats it will pay for before it looks at anything
+else: the two seats of one variant that can reach the next roster most cheaply,
+preferring a variant that can complete a pair this epoch and otherwise the one it
+can seed for the epoch after (rotating between equals by epoch). Everything
+outside that focus waits, so the epoch cannot spend all five slots on halves the
+pairing rule then refuses. Matching is within a variant
 (:func:`sccp.protocol.pairing.pair`), so two seats of different variants are two
 half-games, not one -- the live testnet sat at epoch 553 with a roster that held
-one standard and one Chess960 seat and had not opened a game since epoch 81.
-Two nodes with the same pool therefore build the same block body.
+one standard and one Chess960 seat and had not opened a game since epoch 81, and
+again at epoch 1810 with an empty roster and five availabilities two epochs out
+per epoch. Two nodes with the same pool therefore build the same block body.
 """
 
 from __future__ import annotations
@@ -180,76 +183,105 @@ def _variant_of(state: State, sender: str) -> str | None:
     return account.variant or "standard"
 
 
-def _preferred_variant(
+def _pending_index(entries: list[MempoolEntry], kind: TxType, epoch: int) -> int | None:
+    """Index of the first pending ``kind`` transaction naming ``epoch``, or ``None``."""
+    for index, entry in enumerate(entries):
+        if entry.tx.type is kind and entry.tx.payload.get("epoch") == epoch:
+            return index
+    return None
+
+
+def _epoch_focus(
     queues: dict[str, list[MempoolEntry]],
     work: State,
     *,
     current: int,
-) -> str | None:
-    """The variant whose seats this epoch should finish first.
+) -> frozenset[str]:
+    """The seats this epoch's slots belong to: at most two of one variant.
 
-    ``epoch_length`` slots are too few for a six-seat, two-variant roster: every
-    seat needs an availability and a reveal, and a reveal still pending when the
-    epoch ends is dropped at the boundary and never retried. Completing two seats
-    of *different* variants leaves the next roster with no legal match (pairing is
-    within a variant), so no proof is won and the chain stays proofless forever.
-    This chooses one pairable variant and spends the epoch's slots on it; the next
-    epoch re-evaluates from the state the first one left.
+    ``epoch_length`` slots cannot carry a six-seat, two-variant roster: every seat
+    needs an availability and a reveal, a reveal still pending when the epoch ends
+    is dropped at the boundary and never retried, and a seat whose availability was
+    never mined has nothing to reveal at all. Five slots spread over five seats'
+    availabilities complete no seat, so the next roster is empty; an empty roster
+    matches no game, a game is the only thing that wins a proof, and a proof is the
+    only thing that returns capacity to the pool. The live testnet sat there at
+    epoch 1810: every block after it carried one availability for an epoch two out,
+    the rosters of epochs 1810, 1811 and 1812 were empty, and the last match opened
+    before epoch 1809. Selection must therefore *choose* a pair and pay for it
+    rather than let the fee market choose five halves.
 
-    A seat is finishable this epoch when its availability for ``current+1`` is
-    already on chain and a reveal for that epoch is still pending. Seats already
-    revealed for the epoch anchor the choice, so a pair completed across
-    consecutive blocks is not abandoned halfway. Ties rotate by epoch, which
-    keeps two nodes deterministic and lets each variant have its turn. ``None``
-    means no variant can complete a pair, so the normal rank/fee/rotation order
-    applies.
+    A seat of a variant is in one of four states for this epoch:
+
+    * already revealed for ``current+1`` -- on the next roster, costs no slot;
+    * finishable: its availability for ``current+1`` is on chain and a reveal for
+      that epoch is pending behind whatever precedes it in its queue -- costs the
+      position of that reveal plus one slot;
+    * seedable: an availability for ``current+availability_lead`` is pending --
+      costs the position of that availability plus one slot, and makes the seat
+      finishable next epoch;
+    * none of those, so it cannot help this epoch or the next one.
+
+    The variant that can field the most seats on the *next* roster wins, then the
+    one that can seed the most, then the cheaper pair, then the epoch-rotated turn
+    -- so two nodes with the same pool pick the same variant, each variant has its
+    turn, and a variant seeded in one epoch is finished in the next. Its two best
+    seats are the focus: their transactions outrank everything but window-closing
+    work, which is what lets two of them complete inside one epoch of
+    single-transaction blocks.
     """
     reveal_epoch = current + 1
+    availability_epoch = current + work.params.availability_lead
     revealed = work.reveals.get(reveal_epoch, {})
-    anchored: dict[str, int] = {}
-    for sender in revealed:
+    committed = work.availability.get(reveal_epoch, {})
+    stages: dict[str, list[tuple[int, int, str]]] = {}
+    for sender in sorted(set(queues) | set(revealed)):
         variant = _variant_of(work, sender)
-        if variant is not None:
-            anchored[variant] = anchored.get(variant, 0) + 1
-    if anchored:
-        return min(anchored, key=lambda variant: (-anchored[variant], variant))
-    eligible: dict[str, set[str]] = {}
-    for sender, entries in queues.items():
+        if variant is None:
+            continue
+        entries = queues.get(sender, [])
         if sender in revealed:
+            stages.setdefault(variant, []).append((0, 0, sender))
             continue
-        if sender not in work.availability.get(reveal_epoch, {}):
+        reveal_at = _pending_index(entries, TxType.REVEAL, reveal_epoch)
+        if sender in committed and reveal_at is not None:
+            stages.setdefault(variant, []).append((1, reveal_at + 1, sender))
             continue
-        if not any(
-            entry.tx.type is TxType.REVEAL and entry.tx.payload.get("epoch") == reveal_epoch
-            for entry in entries
-        ):
-            continue
-        variant = _variant_of(work, sender)
-        if variant is not None:
-            eligible.setdefault(variant, set()).add(sender)
-    pairable = sorted(variant for variant, senders in eligible.items() if len(senders) > 1)
-    if not pairable:
-        return None
-    return pairable[current % len(pairable)]
+        availability_at = _pending_index(entries, TxType.AVAILABILITY, availability_epoch)
+        if availability_at is not None:
+            stages.setdefault(variant, []).append((2, availability_at + 1, sender))
+    if not stages:
+        return frozenset()
+    scored: list[tuple[tuple[int, int, int], str, list[tuple[int, int, str]]]] = []
+    for variant, seats in stages.items():
+        seats.sort()
+        pair = seats[:2]
+        ready = sum(1 for stage, _cost, _sender in pair if stage < 2)
+        seeding = sum(1 for stage, _cost, _sender in pair if stage == 2)
+        cost = sum(seat_cost for _stage, seat_cost, _sender in pair)
+        scored.append(((-min(ready, 2), -seeding, cost), variant, pair))
+    best = min(score for score, _variant, _pair in scored)
+    finalists = sorted(
+        ((variant, pair) for score, variant, pair in scored if score == best),
+        key=lambda item: item[0],
+    )
+    variant, pair = finalists[current % len(finalists)]
+    return frozenset(sender for _stage, _cost, sender in pair)
 
 
-def _variant_priority(
-    tx: Transaction,
-    variant: str | None,
-    preferred: str | None,
-) -> int:
-    """Where ``tx`` sits in the preferred-variant ordering: 0 first, 2 last.
+def _variant_priority(tx: Transaction, focus: frozenset[str]) -> int:
+    """Where ``tx`` sits in the focus ordering: 0 first, 2 last.
 
     Window-closing work (a reveal, a timeout claim or dispute) keeps its own
     priority: losing one is permanent and is never a pairing decision. Availability
-    and reveal belong to the roster, so the preferred variant goes first; ordinary
-    traffic goes last as before.
+    and reveal of a focused seat go first, because those two transactions *are* the
+    next game; every other seat's roster work comes next and keeps its rank, so a
+    reveal whose window is closing still outranks an availability that can be
+    re-signed; ordinary traffic goes last as before.
     """
     if tx.type not in (TxType.AVAILABILITY, TxType.REVEAL):
         return 0 if tx.type in ONE_SHOT_TYPES else 2
-    if preferred is None:
-        return 0
-    return 0 if variant == preferred else 1
+    return 0 if tx.sender in focus else 1
 
 
 @dataclass(slots=True)
@@ -653,10 +685,10 @@ class Mempool:
 
         ``limit`` caps how many transactions the body may carry; a proofless
         heartbeat block asks for one at a time. Transactions are ranked by
-        :func:`selection_rank` before fee, and roster transactions of the
-        epoch's preferred variant come before any seat that could not pair, so
-        a single-transaction block spends the epoch's slot on what gets a game
-        opened.
+        :func:`selection_rank` before fee, and the availability+reveal work of
+        the epoch's focus (:func:`_epoch_focus`) comes before any other seat's,
+        so a single-transaction block spends the epoch's slot on the pair that
+        gets a game opened.
         """
         if limit is not None and limit < 1:
             raise MempoolError(f"limit must be positive, not {limit}")
@@ -668,8 +700,7 @@ class Mempool:
             entries.sort(key=lambda entry: entry.tx.nonce)
         work = self.tip_state.copy()
         current = height // self.params.epoch_length
-        preferred = _preferred_variant(queues, work, current=current)
-        variants = {sender: _variant_of(work, sender) for sender in queues}
+        focus = _epoch_focus(queues, work, current=current)
         chosen: list[Transaction] = []
         used = 0
         deferred: set[str] = set()
@@ -698,9 +729,10 @@ class Mempool:
             # transaction, so this order *is* an epoch's ability to finish a seat
             # and open a game: five slots spread over five seats' availabilities
             # complete no seat at all and leave the roster empty, which is the
-            # deadlock this ranking exists to break. Within that order the seats
-            # of one pairable variant go first: two completed seats of different
-            # variants are still no game, and the epoch cannot afford both pairs.
+            # deadlock this ranking exists to break. Within that order the two
+            # seats of the epoch's focus go first: two completed seats of different
+            # variants are still no game, and the epoch cannot afford both pairs,
+            # so the pool pays for one pair and lets the rest wait a block.
             #
             # Inside a rank, the highest fee goes first and a height-rotated turn
             # decides among equal fees. Flat fees are the norm (every ordinary
@@ -717,7 +749,7 @@ class Mempool:
             }
             ready.sort(
                 key=lambda item: (
-                    _variant_priority(item[3][0].tx, variants.get(item[2]), preferred),
+                    _variant_priority(item[3][0].tx, focus),
                     item[0],
                     -item[1],
                     rank[item[2]],

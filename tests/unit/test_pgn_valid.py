@@ -116,22 +116,32 @@ def test_time_forfeit_is_negotiated_by_clock_evidence(
     with pytest.raises(PgnValidationError, match="clock_evidence"):
         validate_pgn(pgn, params=_params(min_plies=20), require_win=True)
 
+    # Evidence makes a flag admissible; it does not buy an exemption from the
+    # floor. A two-ply forfeit is refused like any other short game.
+    with pytest.raises(PgnValidationError, match="needs at least 20"):
+        validate_pgn(
+            pgn,
+            params=_params(min_plies=20),
+            require_win=True,
+            clock_evidence=object(),
+        )
+
     parsed = validate_pgn(
         pgn,
-        params=_params(min_plies=20),
+        params=_params(min_plies=1),
         require_win=True,
         clock_evidence=object(),
     )
     assert parsed.termination is Termination.TIME_FORFEIT
     assert parsed.result is GameResult.WHITE
     assert parsed.time_control == "600+0"
-    assert parsed.low_ply is True
+    assert parsed.low_ply is False
 
     untimed = {tag: value for tag, value in tags.items() if tag != "TimeControl"}
     with pytest.raises(PgnValidationError, match="TimeControl"):
         validate_pgn(
             make_pgn("1. e4 e5 1-0", untimed),
-            params=_params(min_plies=20),
+            params=_params(min_plies=1),
             require_win=True,
             clock_evidence=object(),
         )

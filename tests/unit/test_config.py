@@ -293,11 +293,14 @@ def test_clock_and_timeout_parameters() -> None:
     assert MAINNET.ban_blocks == 1_000
 
 
-def test_testnet_requires_twenty_ply_games() -> None:
-    """Every testnet variant's proof threshold is 20 plies."""
-    assert TESTNET.min_plies == 20
-    assert TESTNET.variant("standard").min_plies == 20
-    assert c960_token().min_plies == 20
+def test_testnet_requires_twenty_move_games() -> None:
+    """Every testnet variant's proof threshold is 40 plies: twenty moves a side."""
+    assert TESTNET.min_plies == 40
+    assert TESTNET.variant("standard").min_plies == 40
+    # The shipped token is no cheaper a win than standard play: one chain, one
+    # floor. Devnet keeps the twenty-ply schedule its pinned fixtures use.
+    assert c960_token().min_plies == TESTNET.min_plies
+    assert DEVNET.min_plies == 20
 
 
 def test_each_variant_declares_its_own_time_control() -> None:

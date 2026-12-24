@@ -145,7 +145,8 @@ single-period tag may not carry a move count.
   satisfy `Board.is_legal(move)` **before** it is pushed; `Board.push()` does not
   validate and must never be trusted as a gate.
 - The game may not exceed `max_plies`; a proof also requires at least the
-  settled variant's `min_plies` half-moves.
+  settled variant's `min_plies` half-moves. No termination is exempt: a flag
+  below that floor is a no-show, not a win (8.4).
 - Variations are ignored for hashing. When a certificate is supplied (the proof
   path) a PGN containing any variation is rejected; the offline verifier
   (`sccp verify pgn`) accepts them.
@@ -543,7 +544,11 @@ Timed sessions work like this:
   later period's increment or delay then applies from the next turn.
 - A move arriving after the mover's clock reached zero is refused and the
   session is flagged instead. The flag ends the game whether or not the losing
-  seat ever answers, so a stall cannot deny the win.
+  seat ever answers, so a stall cannot deny the win. A clock that runs out
+  before the game reaches the variant's `min_plies` is **not** a flag: the
+  session is abandoned as a no-show, the stalling seat is charged for it, and
+  no flag receipt is issued, because no proof below that floor can settle
+  (3.2).
 - Every accepted post-opening ply gets a **move receipt** (`kind: "move"`, `ply`,
   `seat`, `san`, `received_at_ms`, both clocks); a flag adds a **flag receipt**
   (`kind: "flag"`, `ply` = total plies, the flagged `seat`, both clocks, the
@@ -1154,7 +1159,9 @@ The lifecycle (implemented in `src/sccp/chain/timeout.py`) is:
    `termination = "time_forfeit"` and `timeout_claim_id` is accepted, the claim
    must exist, match the proof's certificate, be opened by the proof's winner
    and not be disputed without a successful `timeout_answer`. A claim may only
-   finalise in a block **after** its deadline.
+   finalise in a block **after** its deadline. The proof is a proof like any
+   other, so the game must reach the variant's `min_plies` (3.2): a flag short of
+   the floor finalises nothing and the relay abandons it as a no-show (8.4).
 5. **Witness pay.** Settlement does not punish the staller: the flagged seat
    loses the game and earns nothing, which is punishment enough, and there is no
    bond to seize. Instead the block that finalises the claim pays the witnesses
@@ -1646,7 +1653,8 @@ chain and not repeated in the block; sit inside
 next epoch until the claim window closes; carry the matchup the epoch roster and
 beacon derive, which is the only pairing rule (section 7) -- a rematch of two
 miners the beacon draws together is paired and settles like any other, because
-nothing else may move a pair; declare `low_ply` as `plies < variant.min_plies`;
+nothing else may move a pair; declare `low_ply` as `plies < variant.min_plies`
+and be at least that many plies long, whatever its termination (section 3.2);
 and carry `move_evidence` only for `checkmate` and `clock_evidence` for
 `time_forfeit`.
 Proofs are ordered by `proof_id`, which makes the body canonical.
