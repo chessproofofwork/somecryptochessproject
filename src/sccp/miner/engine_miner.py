@@ -98,6 +98,12 @@ EMPTY_SIGNATURE = "0" * 128
 OPEN_MATCH_STATUSES: tuple[str, ...] = ("pending", "active")
 """The session states a miner polls for; finished games are fetched by id."""
 
+FINALITY_INTERVAL_SECONDS = 15.0
+"""Default seconds between reads of the node's pending finality checkpoint."""
+
+CHAIN_INTERVAL_SECONDS = 5.0
+"""Default seconds between the miner's own node reads and submissions."""
+
 
 def monotonic_ms() -> int:
     """A monotonic millisecond clock; injected in tests."""
@@ -191,6 +197,37 @@ class MinerConfig:
     memory instead of spending its bond.
     """
 
+    finality_interval_seconds: float = FINALITY_INTERVAL_SECONDS
+    """Seconds between reads of the node's pending finality checkpoint.
+
+    A tick is a *relay* poll, and the relay answers in about 0.1 s; the node's
+    ``GET /v1/finality`` walks the epoch boundaries and was measured on the
+    deployed testnet node at 1.9 s a call, 8.7 s at its worst, while every other
+    read a tick makes (``/v1/status``, ``/v1/accounts/{address}``, a session
+    list) answers in 0.1-0.2 s. Asking for the checkpoint on every tick meant
+    six miners at two ticks each walked it twelve times a second: the node
+    saturated, every read queued behind that walk, and a tick took tens of
+    seconds -- which a sudden-death clock charges to the seat that was only
+    waiting for its own turn. The checkpoint moves once per epoch (five blocks,
+    150 s on testnet), so a fifteen-second cadence notices a new boundary within
+    a tenth of an epoch while cutting that read thirty-fold. ``0`` reads on
+    every tick.
+    """
+
+    chain_interval_seconds: float = CHAIN_INTERVAL_SECONDS
+    """Seconds between the miner's own node reads and submissions.
+
+    One gate covers the three things a tick does against the node besides the
+    checkpoint: the availability/reveal pipeline step (``/v1/status`` plus
+    ``/v1/accounts/{address}`` on every call), the re-check of a submitted
+    timeout claim, and the re-announcement of a queued win proof -- a full
+    node-side replay of a PGN that the game's own epoch has not yet made
+    admissible, which the miner used to retry on every poll until it was. All
+    three are idempotent and none is second-critical: an epoch is 150 s on
+    testnet and a queued proof waits for its claim window. ``0`` runs them on
+    every tick, which is what the miner did before this gate existed.
+    """
+
     @classmethod
     def for_network(
         cls,
@@ -211,6 +248,8 @@ class MinerConfig:
         variants: Mapping[str, VariantParams] | None = None,
         move_delay_seconds: float = 0.0,
         submit_timeout_claims: bool = True,
+        finality_interval_seconds: float = FINALITY_INTERVAL_SECONDS,
+        chain_interval_seconds: float = CHAIN_INTERVAL_SECONDS,
     ) -> MinerConfig:
         """Build a config from a network id and a wallet keypair."""
         params = get_network(network)
@@ -233,6 +272,8 @@ class MinerConfig:
             witness_urls=tuple(witness_urls),
             move_delay_seconds=move_delay_seconds,
             submit_timeout_claims=submit_timeout_claims,
+            finality_interval_seconds=finality_interval_seconds,
+            chain_interval_seconds=chain_interval_seconds,
         )
 
     @property
@@ -390,6 +431,10 @@ class EngineMiner:
         self.refusals: list[str] = []
         self._last_finality_attestation: tuple[int, str] | None = None
         """The checkpoint this process last signed, so one poll does not resign it."""
+        self._last_finality_ms: int | None = None
+        """When the node was last asked for its checkpoint (see ``_due``)."""
+        self._last_chain_ms: int | None = None
+        """When the miner last ran its own node bookkeeping (see ``_due``)."""
 
     # -- identity and wallet plans -----------------------------------------
 
@@ -480,6 +525,19 @@ class EngineMiner:
             self.refusals.append(reason)
             logger.warning("miner refused: %s", reason)
 
+    def _due(self, last_ms: int | None, interval_seconds: float, now_ms: int) -> bool:
+        """Whether ``interval_seconds`` have passed since ``last_ms``.
+
+        ``None`` is always due, so a miner does its bookkeeping on its first
+        tick, and an interval of ``0`` is due on every tick -- which is the
+        behaviour the miner had before the interval existed. The miner's clock is
+        monotonic (:func:`monotonic_ms`), so a negative gap cannot occur and an
+        interval is never re-armed by a backwards step.
+        """
+        if interval_seconds <= 0 or last_ms is None:
+            return True
+        return now_ms - last_ms >= interval_seconds * 1000
+
     def _attest_finality(self) -> None:
         """Sign and submit the node's pending epoch-boundary checkpoint.
 
@@ -487,6 +545,10 @@ class EngineMiner:
         against the roster that existed there. This loop only has to notice a
         new ``(height, block_hash)`` and sign it once; a duplicate submission is
         idempotent, but avoiding one saves a 3.3 KiB hybrid signature every poll.
+        The query itself is the node's costliest read, so it runs at most once per
+        :attr:`MinerConfig.finality_interval_seconds` whatever the poll cadence --
+        and a read that failed is retried at that cadence too, rather than
+        hammering a node that is already struggling.
         """
         if self.node is None:
             return
@@ -494,6 +556,10 @@ class EngineMiner:
         submit = getattr(self.node, "submit_finality_attestation", None)
         if finality_query is None or submit is None:
             return
+        now = self.clock_ms()
+        if not self._due(self._last_finality_ms, self.config.finality_interval_seconds, now):
+            return
+        self._last_finality_ms = now
         try:
             document = finality_query()
         except RelayError as exc:
@@ -561,11 +627,23 @@ class EngineMiner:
         return views
 
     def run_once(self) -> MinerTick:
-        """Poll the relay once and act on every match this miner owns."""
+        """Poll the relay once and act on every match this miner owns.
+
+        The relay poll runs every tick; the node work (the finality checkpoint,
+        the availability/reveal step, the timeout-claim and proof queues) runs on
+        its own cadence, because a tick is a relay read in tenths of a second and
+        the node's chain reads are seconds each (:class:`MinerConfig`). A miner
+        that let the node's latency set its relay poll period flagged itself on a
+        clock nobody had spent.
+        """
         before = len(self.refusals)
         self._attest_finality()
+        now = self.clock_ms()
+        chain_due = self._due(self._last_chain_ms, self.config.chain_interval_seconds, now)
+        if chain_due:
+            self._last_chain_ms = now
         submitted: list[PipelineAction] = []
-        if self.pipeline is not None:
+        if chain_due and self.pipeline is not None:
             try:
                 submitted = list(self.pipeline.step())
             except (EpochPipelineError, RelayError) as exc:
@@ -606,10 +684,11 @@ class EngineMiner:
             claims += processed[4]
             resignations += processed[5]
             claim_submissions += processed[6]
-        flushed_claims, flushed_proofs = self._flush_claims()
-        claim_submissions += flushed_claims
-        proofs += flushed_proofs
-        proofs += self._flush_proofs()
+        if chain_due:
+            flushed_claims, flushed_proofs = self._flush_claims()
+            claim_submissions += flushed_claims
+            proofs += flushed_proofs
+            proofs += self._flush_proofs()
         return MinerTick(
             observed=observed,
             joined=tuple(joined),
@@ -1347,7 +1426,9 @@ class EngineMiner:
 
 
 __all__ = [
+    "CHAIN_INTERVAL_SECONDS",
     "EMPTY_SIGNATURE",
+    "FINALITY_INTERVAL_SECONDS",
     "RETRY_ATTEMPTS",
     "RETRY_DELAY_SECONDS",
     "EngineMiner",

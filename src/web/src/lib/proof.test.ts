@@ -105,6 +105,21 @@ describe("win proofs", () => {
     ).toThrow(ProofBuildError);
   });
 
+  it("refuses a game shorter than the network's proof floor", () => {
+    // The fixture is 7 plies. No termination is exempt from the floor, so a
+    // proof below it would be refused by the node and is refused here first.
+    expect(() =>
+      buildWinProof({
+        certificate,
+        pgn: match.pgn,
+        sanMoves: match.san_moves,
+        result,
+        resultSignatures: result.result_signatures,
+        params: { ...proofParams, min_plies: match.san_moves.length + 1 },
+      }),
+    ).toThrow(ProofBuildError);
+  });
+
   it("refuses a proof whose moves do not fold to the signed commitment", () => {
     expect(() =>
       buildWinProof({
@@ -146,6 +161,20 @@ describe("the browser verifier", () => {
     const verdict = verifyProof({ ...proof, low_ply: !proof.low_ply }, context);
     expect(verdict.ok).toBe(false);
     expect(verdict.checks.find((check) => check.rule === "low ply flag")?.ok).toBe(false);
+  });
+
+  it("refuses a proof below the network's floor even with a truthful low_ply", () => {
+    // The fixture is 7 plies. Raising the floor above it and declaring low_ply
+    // honestly still fails: the node refuses a decisive proof that short
+    // whatever ended it, so the browser says so too.
+    const verdict = verifyProof(
+      { ...proof, low_ply: true },
+      { ...context, params: { ...proofParams, min_plies: match.san_moves.length + 1 } },
+    );
+    const check = verdict.checks.find((entry) => entry.rule === "low ply flag");
+    expect(verdict.ok).toBe(false);
+    expect(check?.ok).toBe(false);
+    expect(check?.detail).toContain("proof floor");
   });
 
   it("catches a rewritten game hash", () => {

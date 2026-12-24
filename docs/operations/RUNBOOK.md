@@ -375,7 +375,12 @@ pool is empty, and height keeps moving even when no proof does.
   backwards (NTP) after a block was stamped.
 - **No proof settles while relay games are active:** height can still creep on
   heartbeat blocks, so check the miners are running and their logs show moves.
-  CPU-starved miners make slow progress; the 10+0 clock is real even on testnet.
+  CPU-starved miners make slow progress; the clock is real even on testnet. Check
+  each miner's log for `refused:` lines — the miner's own node bookkeeping now
+  runs on a cadence (`--finality-interval-seconds`, default 15 s, for the node's
+  epoch-boundary walk; `--chain-interval-seconds`, default 5 s, for the
+  availability step, claim checks and proof retries) so a slow node no longer
+  sets the poll period a sudden-death clock charges to the seat.
 - **Height advances but every relay game is drawn:** draws earn nothing, so no
   proof arrives. The miners' availability/reveal transactions and the drip's
   transfer are the heartbeat that still produces blocks; if `GET /v1/mempool`
@@ -511,10 +516,11 @@ Race and reporting:
   the wrong `--relay-witness-key-file`.
 
 The deliberate time forfeit comes from the extra fleet: `synthetic-miner-1`
-waits 36 seconds before every move, so a 10+0 clock runs out after about
-seventeen of its own moves. Do not expect a flag before roughly ten minutes
-after the match starts. When it happens the opponent files a timeout claim and
-the node settles it; check with:
+waits 36 seconds before every move, so a 10+0 clock runs out after sixteen of
+its own moves, which puts the flag at ply 32 — two plies above the fifteen-move
+floor a proof has to clear. Do not expect a flag before ten minutes after the
+match starts. When it happens the opponent files a timeout claim and the node
+settles it; check with:
 
 ```bash
 docker compose logs --tail=50 traffic | grep -E 'claim|slow'

@@ -259,6 +259,45 @@ def test_the_node_collects_attestations_and_reports_the_finalised_height(
     assert service.finality_set_for_next_block(5) is None
 
 
+def test_a_collected_attestation_set_is_published_not_mutated(
+    live_chain: Any, protocol_accounts: Any
+) -> None:
+    """The collected set grows by replacement, so a reader needs no lock.
+
+    ``GET /v1/finality`` reads the set off a request thread while
+    ``POST /v1/finality/attestations`` grows it. A reader that captured the
+    tuple keeps exactly the set it saw; the next signature is published as a new
+    object under the same key, signer-sorted, and re-submitting one is a no-op
+    rather than a second entry.
+    """
+    chain = live_chain.chain
+    service = NodeService(
+        params=chain.params,
+        chain=chain,
+        mempool=Mempool(params=chain.params, tip_state=chain.state, book=chain.book),
+    )
+    checkpoint = service.latest_finality_checkpoint()
+    assert checkpoint is not None
+    _, full = _checkpoint(chain, protocol_accounts)
+    key = (checkpoint.height, checkpoint.block_hash)
+
+    service.submit_finality_attestation(full.attestations[0])
+    held = service._finality_attestations[key]
+    assert [entry.signer for entry in held] == [full.attestations[0].signer]
+
+    repeat = service.submit_finality_attestation(full.attestations[0])
+    assert repeat.duplicate is True
+    assert service._finality_attestations[key] is held
+
+    service.submit_finality_attestation(full.attestations[1])
+    grown = service._finality_attestations[key]
+    assert grown is not held, "the set was mutated under a reader's snapshot"
+    assert [entry.signer for entry in grown] == sorted(entry.signer for entry in full.attestations)
+    assert held == (full.attestations[0],)
+    assert service._finality_attestations_for(checkpoint) == grown
+    assert service.finality_view().checkpoint is not None
+
+
 def test_finality_equivocation_forfeits_pending_rewards_and_resets_weight(
     live_chain: Any, protocol_accounts: Any
 ) -> None:

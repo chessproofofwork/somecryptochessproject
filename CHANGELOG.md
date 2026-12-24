@@ -5,6 +5,181 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
+## [0.80.5] - 2026-12-24
+
+Testnet was settling games nobody had played. Every decisive proof is held to
+its variant's `min_plies`, but a `time_forfeit` was exempt: a clock could run out
+before the floor and the flag still settled, so a stalled clock became the
+cheapest win on the chain. The live chain said so — of the two hundred most
+recent proofs (epochs 1216–1330) 170 were `time_forfeit`, 137 of them below the
+floor, the most common length three plies, against one checkmate. The exemption
+is gone, testnet plays a full fifteen moves a side (30 plies), and the relay no
+longer awards a flag below the floor. The mempool's roster selection was broken
+in the same window: an epoch's five slots went to five seats' availabilities and
+completed no seat, or completed a standard seat and a Chess960 seat that the
+pairing rule cannot match, so the next roster came back empty or unpairable, no
+game opened, and no proof was won to return the capacity that would have let the
+following seat finish.
+
+The floor alone would have settled nothing, because the clocks were running out
+on latency rather than on chess. Fifty-eight finished sessions were replayed
+from the relay's own receipts: not one could have reached the floor (shortest
+game 2 plies, median 10, longest 25) and the slower seat was spending 84, 70,
+140 and 189 seconds on its own moves. The miner was making the node's costliest
+read on every relay poll — `GET /v1/finality` measured at 1.9 s a call, 8.7 s at
+its worst, against 0.11–0.23 s for every other read a tick makes. The walk
+itself was already memoised and re-verifying a six-signer set costs 1.2 ms; what
+the read cost was a wait, because it took the node's write lock to fetch one
+dict entry and a block ingest holds that lock for seconds. Six miners at two
+polls each queued behind every block, and the queue that built up was charged to
+a sudden-death clock by seats that had only been waiting for their turn. The
+miner's node bookkeeping now runs on its own cadence, the read answers without
+the lock, and the floor is fifteen moves a side rather than twenty, so the
+sudden-death ten minutes the rest of the fleet expects clears it: the deliberate
+36 s-a-move seat (`deploy/synthetic_miner_creation.py`) flags after sixteen of
+its own moves, at ply 32. Twenty minutes a side was tried first and is not what
+this ships — see below for what a block's ingest turned out to be spending the
+lock on, which is the bigger half of the same problem.
+
+### Fixed
+
+- **A block's ingest spends its write lock on less (`chain/block.py`,
+  `chain/state.py`, `chain/timeout_record.py`, `chain/storage.py`,
+  `node/service.py`).** The deployed chain was replayed block by block on
+  2026-12-24 to find what a block costs, and the answer was not validation: at
+  height 1,600 `State.copy()` was 132 ms of a 139 ms copy — `deepcopy` of
+  1,411 timeout claims at 118 ms and 257 epoch records at 14 ms — and the pool's
+  projection pays that copy a second time per block; every block also re-verified
+  its epoch's drand beacon with a BLS12-381 pairing in pure Python, 235 ms on a
+  fast laptop, once per proof on top of the boundary block's own attestation.
+  Both are gone: a claim record is cloned shallowly (the lifecycle fields a
+  dispute writes are the record's own, the frozen protocol models are shared,
+  and `State.copy` already shared those for matches and proofs) and so is an
+  epoch record (only `ended_at_height` is ever written), and the proof checklist
+  is handed the memoised verifier `_quicknet_signature` that the header path
+  already used, so a round is paired once however many proofs and blocks cite
+  it. A block this node already holds and already wrote is now answered without
+  being persisted, re-based or indexed again: six miners on one height is six
+  deliveries of the same block, and `add_block` was already a no-op for a hash
+  it knew — the duplicate was the most expensive way to learn nothing changed.
+  The guard asks the store (`Storage.has_block`) and not just the chain, because
+  a block connected from the orphan pool was never persisted itself and still
+  has that write owing. Pinned by
+  `tests/unit/test_api.py::test_a_duplicate_block_is_answered_without_writing_or_re_basing_again`,
+  `tests/unit/test_api.py::test_a_block_that_was_connected_but_never_written_is_still_written`,
+  `tests/unit/test_chain_block.py::test_a_proof_reuses_the_drand_verification_its_epoch_already_paid_for`,
+  `tests/unit/test_chain_state.py::test_a_copied_epoch_owns_its_end_height_and_shares_its_sealed_tables`
+  and
+  `tests/unit/test_chain_timeout.py::test_a_copied_claim_owns_its_lifecycle_and_shares_its_signed_payload`.
+- **A flag below the proof floor is a no-show, not a win (`chess/pgn.py`,
+  `miner/matchmaker.py`).** `validate_pgn(require_win=True)` refuses a decisive
+  game below the variant's `min_plies` whatever ended it, `time_forfeit`
+  included, and `Matchmaker._flag_locked` abandons a session whose clock runs out
+  before the variant's `min_plies` instead of signing a flag receipt for it, so
+  the stalling seat is charged a no-show and no chain is asked to settle a proof
+  it would refuse. Pinned by
+  `tests/unit/test_pgn_valid.py::test_time_forfeit_is_negotiated_by_clock_evidence`,
+  `tests/unit/test_clocks.py::test_low_ply_forfeits_are_no_longer_provable` and
+  `tests/unit/test_relay_timed.py::test_a_flag_below_the_proof_floor_is_abandoned_not_won`.
+- **An epoch's slots are spent on one pairable pair (`chain/mempool.py`).**
+  `_epoch_focus` chooses the two seats of one variant that can reach the next
+  roster most cheaply — finishable seats first, then seedable ones, then the
+  cheaper pair, then an epoch-rotated turn — preferring a variant that can
+  complete a pair this epoch and otherwise the one it can seed for the next.
+  Everything outside that focus waits, so the epoch cannot spend its slots on
+  halves the pairing rule then refuses, and two nodes with the same pool still
+  build the same body. Over thirty simulated epochs of the live stack the
+  concentrated layouts — every seat standard, or three seats of each variant —
+  go from 17 and 18 of 30 pairable epochs (longest drought 3 and 2) to 29 of 30
+  in every layout, the one miss being the epoch that can only seed. Pinned by
+  `tests/unit/test_chain_mempool.py::test_every_epoch_of_a_running_stack_completes_a_pair`
+  and `tests/unit/test_chain_mempool.py::test_every_epoch_of_a_running_stack_completes_one_variant`.
+- **The browser refuses a sub-floor game (`web/src/lib/proof.ts`,
+  `web/src/lib/verify.ts`).** `buildWinProof` now raises `ProofBuildError` when
+  `result.plies < params.min_plies`, as `validate_pgn` would, instead of wrapping
+  a proof the node is certain to turn away, and `verifyProof`'s low-ply rule
+  fails a proof below the floor even when `low_ply` is declared truthfully — a
+  truthful low ply is no longer a passing row. Pinned by
+  `src/web/src/lib/proof.test.ts` (`refuses a game shorter than the network's
+  proof floor` and `refuses a proof below the network's floor even with a
+  truthful low_ply`).
+- **The miner's node reads no longer set the pace of its relay poll
+  (`miner/engine_miner.py`, `cli/miner.py`).** A tick is a relay read in about
+  0.1 s, but `_attest_finality` asked the node for its epoch-boundary checkpoint
+  on every one of them, and `GET /v1/finality` was measured on the deployed
+  testnet node at 1.9 s a call (8.7 s at its worst) — twelve concurrent walks a
+  second from one stack's six miners. The saturating node then charged its queue
+  to whichever seat was to move, which is why the clocks ran out on moves the
+  miner had already chosen. `MinerConfig.finality_interval_seconds` (15 s,
+  `--finality-interval-seconds`) now bounds the checkpoint read and
+  `MinerConfig.chain_interval_seconds` (5 s, `--chain-interval-seconds`) bounds
+  the rest of the node work — the availability/reveal step's `/v1/status` and
+  `/v1/accounts`, the re-check of a submitted timeout claim, and the
+  re-announcement of a queued win proof, which the miner used to re-POST on every
+  poll while the game's own epoch had not yet ended. Both gates take `0` for the
+  old per-poll behaviour, a fresh miner is due on its first tick, and a failed
+  read is retried at the cadence rather than every half second. Pinned by
+  `tests/unit/test_miner_loop.py::test_the_finality_checkpoint_is_read_once_an_interval`,
+  `tests/unit/test_miner_loop.py::test_the_chain_step_runs_on_its_own_cadence` and
+  `tests/unit/cli/test_miner.py::test_miner_run_passes_the_node_cadence_through`.
+- **The finality read no longer queues behind a block (`node/service.py`).**
+  `GET /v1/finality` took the node's write lock to fetch the collected
+  attestation set — one dict lookup — and `ingest_block` holds that lock for a
+  whole block's validation, persistence and side-table reconciliation. Sampled
+  against the deployed testnet node on 2026-12-24, the read and
+  `GET /v1/matches/{id}`, the other lock-taking read, return within ten
+  milliseconds of each other at 2–10 s while the lock-free reads
+  (`/v1/games/{hash}/pgn`, `/v1/mempool`, the async `/v1/status`) answer in
+  0.2 s: the cost was the wait, not the walk, which `CheckpointWalker` already
+  memoises (its `_cached_tip`, `_rosterless` and `_settled` caches are filled by
+  a background refresh, and re-verifying a six-signer set costs 1.2 ms measured).
+  `_finality_attestations` now holds one signer-sorted tuple per checkpoint,
+  published by replacement under the lock, so
+  `NodeService._finality_attestations_for` reads a snapshot without it. Pinned
+  by
+  `tests/unit/test_node_concurrency.py::test_a_finality_read_answers_while_a_block_is_ingesting`
+  and
+  `tests/unit/test_chain_finality.py::test_a_collected_attestation_set_is_published_not_mutated`.
+
+### Changed
+
+- **Testnet's proof floor is 30 plies and its clock is 10+0 (`config.py`,
+  `scripts/make_genesis.py`, `genesis/testnet.json`).** Testnet's standard
+  variant and the Chess960 token its genesis registers both run the fifteen-move
+  floor, and `c960_token()` defaults to 30 to match: a flagship token with a
+  weaker floor than the chain it settles on was the one place a two-move "win"
+  still paid. The clock goes back to the sudden-death ten minutes the network
+  default and every other network already play — twenty was tried to carry the
+  deliberate slow seat over a forty-ply floor, and fifteen moves does not need
+  it: `deploy/synthetic_miner_creation.py` spends 36 s a move, so its clock runs
+  out after sixteen of its own moves, at ply 32, two plies above the floor.
+  `TESTNET_TIME_CONTROL_INITIAL_MS` and the `c960_token()` clock parameter go
+  with it, and devnet keeps the 20 plies its fixtures were pinned on and mainnet
+  keeps 30 with the 20 its Chess960 token was generated with, so neither rules
+  hash moves. Testnet's genesis hash becomes
+  `90603ee11e63f7c6105022063ef7b41343f4184720b6f879f4b0e98c8633cd02`. Pinned by
+  `tests/unit/test_config.py::test_testnet_requires_fifteen_move_games` and
+  `tests/unit/test_config.py::test_testnet_plays_ten_minutes_a_side`.
+- **The docs say the floor has no exemption.** `WHITEPAPER.md` 8.4 and 11.6,
+  `PROTOCOL.md` 3.2, 8.4 and 10.4, `README.md`, `RUNBOOK.md`,
+  `CHAIN_STALLED.md` and `docs/guides/PLAY_AND_EXPORT.md` (with
+  `scripts/play_miner.py`) now state that a flag below `min_plies` is a no-show
+  rather than a win, that testnet's floor is thirty plies, and that every
+  network plays sudden-death ten minutes a side.
+
+### Operational
+
+- The testnet chain restarts from the new genesis document: `token-0960` is
+  registered at `min_plies` 30 instead of the 20 the running chain was pinned
+  with, so the height-0 state, the rules hash and every hash derived from them
+  differ from the chain that is running. Deploy the node, the relay and the web
+  bundle together: all three now hold a sub-floor flag to the same rule, and the
+  relay reads the clock from the variant the certificate names.
+- The miners need no flag to pick up the cadence: `--finality-interval-seconds`
+  and `--chain-interval-seconds` default to 15 and 5 in `sccp miner run`, so the
+  containers in `docker-compose.yml` behave as before except that they no longer
+  query the node's checkpoint twice a second each.
+
 ## [0.80.4] - 2026-12-20
 
 Both TLS origins went dark with the instance `RUNNING` and unreachable — SSH, 80,

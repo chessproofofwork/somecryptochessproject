@@ -429,7 +429,9 @@ class VariantParams(BaseModel):
         return self
 
 
-def c960_token(*, min_plies: int = 20) -> VariantParams:
+def c960_token(
+    *, min_plies: int = 30, time_control_initial_ms: int = DEFAULT_TIME_CONTROL_INITIAL_MS
+) -> VariantParams:
     """The shipped Chess960 token definition, as an ordinary custom token.
 
     Unlike the former built-in variant this has a ticket and its internal name is
@@ -437,6 +439,17 @@ def c960_token(*, min_plies: int = 20) -> VariantParams:
     ``State.tokens``; no consensus path treats it as part of ``NetworkParams``.
     The devnet genesis lowers ``min_plies`` to the one-ply schedule the test
     fixture applies to the rest of that chain.
+
+    ``min_plies`` defaults to the fifteen-move floor (``30`` plies) testnet
+    standard play runs on: a Chess960 game has to be a game too, and a flagship
+    token with a weaker proof floor than the chain it settles on would be the
+    one place a two-move "win" still paid. Mainnet's genesis document keeps the
+    twenty plies it was pinned with (``scripts/make_genesis.py``).
+
+    ``time_control_initial_ms`` defaults to the sudden-death ten minutes every
+    network's standard event plays, testnet's included: a token that flags its
+    seats on the same deadline has to give them the same time to reach the
+    floor, or a Chess960 seat would be the one seat whose flag is a no-show.
     """
     return VariantParams(
         name=C960_VARIANT,
@@ -451,6 +464,7 @@ def c960_token(*, min_plies: int = 20) -> VariantParams:
         max_supply=21_000_000,
         min_plies=min_plies,
         opening_book="none",
+        time_control_initial_ms=time_control_initial_ms,
     )
 
 
@@ -977,7 +991,13 @@ TESTNET: Final = NetworkParams(
     # Weight is settled wins and nothing else: a floor of 1 would give every free
     # identity one vote and hand a 2/3 quorum to 60 zero-win seats (audit H-05).
     finality_min_weight=0,
-    min_plies=20,
+    # Fifteen moves a side. Every decisive proof is now held to the floor, time
+    # forfeits included: the exemption that let a flag settle a two-move game
+    # (WHITEPAPER 8.4) is what turned a flapping relay clock into a stream of
+    # 3- and 4-ply "wins" on this chain, and it had to go. The relay stops
+    # awarding a flag below the floor at the same time (matchmaker._flag_locked),
+    # so a game too short to prove is abandoned as a no-show rather than won.
+    min_plies=30,
     max_plies=300,
     nodes_per_move=50_000,
     book_version="dev-1",
@@ -998,7 +1018,28 @@ TESTNET: Final = NetworkParams(
     max_block_bytes=1_048_576,
     max_pgn_bytes=262_144,
     max_tx_bytes=131_072,
-    genesis_hash="c9d48160869f8935d955a23667935deabcdf61f448f0915f07928fb3e25e0f0f",
+    # Ten minutes a side, sudden death: the standard variant is the one entry a
+    # network sets through ``variants`` (only its clock is read; the rest of the
+    # record is the network's own schedule), and the recorded clock is the
+    # network default once more. Testnet ran twenty minutes a side for one
+    # release (0.80.5) to carry the deliberate slow seat
+    # (deploy/synthetic_miner_creation.py, 36 s a move) over a forty-ply floor
+    # that ten minutes could not reach: it flagged on its seventeenth move, at
+    # thirty-four plies. The floor is fifteen moves now, so ten minutes clears
+    # it with two plies to spare and the clock goes back to what the rest of the
+    # fleet expects. Pinned by
+    # tests/unit/test_config.py::test_testnet_plays_ten_minutes_a_side.
+    variants=(
+        VariantParams(
+            name=STANDARD_VARIANT,
+            rules="chess",
+            symbol="ZQWX",
+            display_name="ZQWX",
+            subsidy=coins_to_units(50),
+            min_plies=30,
+        ),
+    ),
+    genesis_hash="90603ee11e63f7c6105022063ef7b41343f4184720b6f879f4b0e98c8633cd02",
 )
 
 MAINNET: Final = NetworkParams(
@@ -1073,6 +1114,17 @@ DEVNET: Final = NetworkParams.model_validate(
         "mempool_ttl_blocks": 64,
         "snapshot_interval": 100,
         "coinbase_maturity": 20,
+        # Devnet keeps the twenty-ply schedule it was pinned on. It inherits
+        # testnet's fields wholesale, and testnet's floor is thirty plies
+        # (fifteen moves a side); without this the devnet rules hash -- and every
+        # block hash and genesis fixture built on it -- would move with a change
+        # that is about testnet's flag pathology, not about devnet.
+        "min_plies": 20,
+        # Devnet plays its games against a fixed fake clock, so testnet's
+        # standard event has nothing to fix here; supplying no variants keeps the
+        # ten-minute default its genesis fixtures were pinned on, and the rules
+        # hash, block hashes and genesis document byte-identical.
+        "variants": [],
         # Devnet keeps the epoch-schedule-only bootstrap window. Its scripted
         # stack (deploy/bootstrap_devnet_stack.py) ends the window exactly at the
         # first matchable epoch, which is what its relay config assumes, and the

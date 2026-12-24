@@ -269,6 +269,81 @@ def test_miner_run_refuses_a_negative_move_delay(tmp_path: Path, env: dict[str, 
     assert "--move-delay-seconds cannot be negative" in result.output
 
 
+def test_miner_run_passes_the_node_cadence_through(
+    tmp_path: Path, env: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The two node intervals reach the miner, and default to the miner's own."""
+    from sccp.miner.engine_miner import (
+        CHAIN_INTERVAL_SECONDS,
+        FINALITY_INTERVAL_SECONDS,
+        EngineMiner,
+        MinerTick,
+    )
+
+    assert _new(tmp_path, env, "--network", "devnet").exit_code == 0
+    seen: list[tuple[float, float]] = []
+
+    def capture(self: EngineMiner) -> MinerTick:
+        seen.append((self.config.finality_interval_seconds, self.config.chain_interval_seconds))
+        return MinerTick()
+
+    monkeypatch.setattr(EngineMiner, "run_once", capture)
+    base = [
+        "--json",
+        "miner",
+        "run",
+        "--network",
+        "devnet",
+        "--key",
+        str(tmp_path / "wallet.key"),
+        "--engine-profile",
+        "mock",
+        "--iterations",
+        "1",
+        "--poll-seconds",
+        "0.01",
+    ]
+    defaulted = runner.invoke(app, base, env=env)
+    assert defaulted.exit_code == 0, defaulted.output
+    assert seen == [(FINALITY_INTERVAL_SECONDS, CHAIN_INTERVAL_SECONDS)]
+
+    tuned = runner.invoke(
+        app,
+        [
+            *base,
+            "--finality-interval-seconds",
+            "30",
+            "--chain-interval-seconds",
+            "0",
+        ],
+        env=env,
+    )
+    assert tuned.exit_code == 0, tuned.output
+    assert seen[-1] == (30.0, 0.0)
+
+
+def test_miner_run_refuses_a_negative_node_interval(tmp_path: Path, env: dict[str, str]) -> None:
+    assert _new(tmp_path, env, "--network", "devnet").exit_code == 0
+    result = runner.invoke(
+        app,
+        [
+            "miner",
+            "run",
+            "--network",
+            "devnet",
+            "--key",
+            str(tmp_path / "wallet.key"),
+            "--engine-profile",
+            "mock",
+            "--chain-interval-seconds",
+            "-1",
+        ],
+        env=env,
+    )
+    assert result.exit_code == 2
+    assert "--chain-interval-seconds cannot be negative" in result.output
+
+
 def test_miner_run_passes_the_slow_seat_role_through(
     tmp_path: Path, env: dict[str, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:

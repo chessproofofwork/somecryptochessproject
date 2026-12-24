@@ -2,7 +2,7 @@
 
 ## Chess as proof of work
 
-**Whitepaper for protocol v1 · reference implementation 0.80.4 · December 2026**
+**Whitepaper for protocol v1 · reference implementation 0.80.5 · December 2026**
 
 > **Scope.** This document explains how the current reference implementation
 > works end to end: identity, chess proofs, matchmaking, the ledger, consensus,
@@ -665,7 +665,10 @@ Shredder-FEN `FEN` and `Variant "Chess960"`. A token with a pinned start carries
 `<initial>+<increment>` in seconds for a Fischer clock, `<initial>+<delay>d` for
 a delay clock, or `<initial>+0` for sudden death. A token that omits a clock
 defaults to `10+0`, and every registration fixes its own clock at registration.
-C960 uses the default. `MatchID`,
+The shipped C960 token carries the clock of the standard event it plays beside —
+the sudden-death ten minutes every network plays, testnet's included — so
+neither variant's seats flag below the proof floor the other is held to.
+`MatchID`,
 epoch, round, seats, engines, opening id, opening hash and time control are
 checked against the match certificate, so a proof cannot silently describe a
 different game. Variations are rejected when a certificate is supplied.
@@ -695,15 +698,23 @@ Two PGNs with the same canonical moves and result on the same network produce
 the same game hash. This is what the chain stores and what the uniqueness rule
 uses.
 
-### 8.4 Minimum length and time-forfeit nuance
+### 8.4 Minimum length
 
-A proof must have at least the settled variant's `min_plies` half-moves (20 for
-Chess960 and testnet standard play, 30 for mainnet ZQWX). A game that ends
-earlier gets `low_ply = True`. `validate_pgn` with
-`require_win=True` rejects a low-ply game unless its termination is
-`time_forfeit`. The block layer only requires that `low_ply` be truthful, so a
-short game cannot masquerade as a normal checkmate win. It is an explicit,
-auditable exception for a genuine flag: a clock can run out before move 20.
+A proof must have at least the settled variant's `min_plies` half-moves. The
+floor is a network parameter per variant: testnet plays a fifteen-move floor (30
+plies) for both its standard variant and its Chess960 token, mainnet's ZQWX runs
+the same 30, and mainnet's pinned Chess960 token keeps the 20 plies it was
+generated with. A game that ends earlier gets `low_ply = True`, and
+`validate_pgn` with `require_win=True` rejects it.
+
+No termination is exempt. A flag below the floor used to be accepted as a proof
+with `low_ply` set, on the reasoning that a clock can genuinely run out before
+move 20; on testnet that made a stalled clock the cheapest win on the chain, and
+the chain filled with 3- and 4-ply "wins". A short flag is now a no-show: the
+relay abandons the game and counts it against the stalling seat rather than
+awarding a win, and no chain can settle one, because the replay refuses the
+proof. The block layer still requires that `low_ply` be truthful, so a short
+game cannot masquerade as a normal checkmate win.
 
 Minimum length is not a quality measure. It merely prevents a one-move
 "game" from being used as a proof. A pair of colluding engines can still play a
@@ -1044,7 +1055,10 @@ Both seats sign the canonical certificate payload. The relay refuses to start
 until both signatures verify. The signatures are over the certificate, not over
 a relay-generated session token, so the same certificate can be checked offline.
 The built-in v1 control is 10 minutes per seat with no bonus, but a registered
-token fixes its own clock. The three protocol forms are:
+token fixes its own clock and a network may override its standard entry —
+testnet gave each seat twenty minutes for one release (0.80.5), while its proof
+floor sat at forty plies, and went back to ten when the floor returned to
+fifteen. The three protocol forms are:
 
 ```text
 TimeControl(initial_ms = 600_000, increment_ms = 0)              # sudden death
@@ -1125,7 +1139,9 @@ Special cases:
   "I resign" message is not a proof until the result protocol records it.
 - **Time forfeit.** A co-signed result can still carry a `time_forfeit`
   termination with clock evidence. If the flagged seat refuses to sign,
-  settlement uses a `FlagReceipt` and the timeout-claim path below.
+  settlement uses a `FlagReceipt` and the timeout-claim path below. A flag
+  before the variant's `min_plies` proves nothing (8.4): the relay abandons
+  that game as a no-show and the chain refuses the proof.
 - **Disconnect or refusal before a terminal position.** The game remains
   unfinished. It produces no win proof unless one side can prove a flag.
 

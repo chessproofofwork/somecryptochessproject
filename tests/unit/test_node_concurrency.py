@@ -245,6 +245,30 @@ def test_the_status_route_answers_off_the_worker_pool(devnet_chain: Any) -> None
         service.close()
 
 
+def test_a_finality_read_answers_while_a_block_is_ingesting(devnet_chain: Any) -> None:
+    """``GET /v1/finality`` must not queue behind ``ingest_block``.
+
+    ``ingest_block`` holds ``write_lock`` for a whole block -- validation, the
+    persistence write and the off-chain side-table reconciliation -- which was
+    measured at 2-10 s on the 2-vCPU testnet host on 2026-12-24. The finality read
+    used to take the same lock to fetch one dict entry, so every miner poll that
+    landed in that window waited for a block to finish and the wait was charged to
+    the move clock. It is answered from the checkpoint the walk published and a
+    tuple that is replaced rather than mutated, so the lock buys nothing there.
+    """
+    service = _service(devnet_chain)
+    answers: list[Any] = []
+    try:
+        with service.write_lock:  # held for as long as a block takes to ingest
+            reader = threading.Thread(target=lambda: answers.append(service.finality_view()))
+            reader.start()
+            reader.join(timeout=1.0)
+            assert not reader.is_alive(), "the finality read waited for write_lock"
+        assert len(answers) == 1
+    finally:
+        service.close()
+
+
 def test_add_transcript_waits_for_the_write_lock(devnet_chain: Any) -> None:
     """``add_transcript`` is a write path, and it takes the node's lock."""
     service = _service(devnet_chain)

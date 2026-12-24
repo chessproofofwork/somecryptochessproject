@@ -477,6 +477,27 @@ def test_copy_is_independent() -> None:
     assert state.height == 0
 
 
+def test_a_copied_epoch_owns_its_end_height_and_shares_its_sealed_tables() -> None:
+    """An epoch record is cloned shallowly: only ``ended_at_height`` is ever written.
+
+    The roster, the commitments, the quotas and the beacon are built where the
+    epoch opens and never edited again, so a second state needs its own record
+    object and nothing more. Deep-copying an epoch per epoch per block was the
+    other half of what ``State.copy`` spent on the live testnet chain.
+    """
+    state = _state()
+    state.open_epoch(0, beacon=None, height=0)
+    copy = state.copy()
+    original = state.epochs[0]
+    cloned = copy.epochs[0]
+    assert cloned is not original, "the copy must own the record"
+    assert cloned.roster is original.roster, "the sealed tables are shared"
+
+    copy.close_tip_epoch()
+    assert cloned.ended_at_height == 0
+    assert original.ended_at_height is None, "closing the copy closed the original epoch"
+
+
 def test_from_snapshot_rejects_a_foreign_network() -> None:
     state = _state()
     with pytest.raises(StateError, match="snapshot is for 'devnet'"):

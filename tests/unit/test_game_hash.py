@@ -18,6 +18,7 @@ from sccp.chess.pgn import (
 )
 from sccp.config import MAINNET, TESTNET
 from sccp.errors import PgnValidationError
+from sccp.protocol.clocks import time_control_for, time_control_tag
 from sccp.serialization import Domain, domain_hex
 
 FOOLS_MATE = "1. f3 e5 2. g4 Qh4# 0-1"
@@ -126,7 +127,18 @@ def test_outcome_result_maps_every_automatic_outcome() -> None:
 def test_mainnet_params_change_the_hash(
     make_pgn: Callable[[str, Mapping[str, str]], str], match_tags: dict[str, str]
 ) -> None:
-    pgn = make_pgn(FOOLS_MATE, match_tags)
+    # Both networks play the sudden-death ten minutes, so the same game with the
+    # same tags is still two different games: the network is part of what a game
+    # hash commits to. It was the clock that separated them while testnet ran
+    # twenty minutes a side for one release, and it is not what separates them now.
+    testnet_pgn = make_pgn(FOOLS_MATE, match_tags)
+    mainnet_tags = {
+        **match_tags,
+        "TimeControl": time_control_tag(time_control_for(MAINNET.variant("standard"))),
+    }
+    mainnet_pgn = make_pgn(FOOLS_MATE, mainnet_tags)
+    assert mainnet_tags["TimeControl"] == match_tags["TimeControl"]
     assert (
-        validate_pgn(pgn, params=TESTNET).game_hash != validate_pgn(pgn, params=MAINNET).game_hash
+        validate_pgn(testnet_pgn, params=TESTNET).game_hash
+        != validate_pgn(mainnet_pgn, params=MAINNET).game_hash
     )

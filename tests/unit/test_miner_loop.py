@@ -19,6 +19,7 @@ from sccp.errors import EpochPipelineError, RelayError
 from sccp.miner.engine_miner import EngineMiner, MinerConfig, NodeClient, RelayClient
 from sccp.miner.epoch_pipeline import PipelineAction
 from sccp.miner.matchmaker import MatchView
+from sccp.protocol.clocks import time_control_for
 from sccp.protocol.models import Color, GameResult, Matchup, Transcript, WinProof
 from sccp.protocol.transcript import (
     create_certificate,
@@ -214,6 +215,7 @@ def _c960_finished_game(accounts: Any) -> tuple[Any, dict[str, Any], MatchView, 
         opening,
         engine_white="mock-v1:aaaaaaaaaaaaaaaa",
         engine_black="mock-v1:bbbbbbbbbbbbbbbb",
+        time_control=time_control_for(token),
         variants=variants,
     )
     certificate = sign_certificate(certificate, "white", alice.keypair)
@@ -502,6 +504,8 @@ class _StubNode:
     accepted: list[str] = field(default_factory=list)
     checkpoint: dict[str, object] | None = None
     attestations: list[Any] = field(default_factory=list)
+    finality_queries: int = 0
+    finality_error: str | None = None
 
     def announce_proof(self, proof: Any) -> dict[str, object]:
         self.attempts.append(proof.proof_id)
@@ -511,6 +515,9 @@ class _StubNode:
         return {"network": DEVNET.network_id, "proof_id": proof.proof_id}
 
     def finality(self) -> dict[str, object]:
+        self.finality_queries += 1
+        if self.finality_error is not None:
+            raise RelayError(self.finality_error)
         return {"network": DEVNET.network_id, "finalized_height": 0, "checkpoint": self.checkpoint}
 
     def submit_finality_attestation(self, attestation: Any) -> dict[str, object]:
@@ -522,8 +529,14 @@ def test_the_miner_signs_a_checkpoint_once_and_moves_to_the_next(
     protocol_accounts: Any,
 ) -> None:
     alice, bob = protocol_accounts["alice"], protocol_accounts["bob"]
+    now = {"ms": 0}
     node = _StubNode(checkpoint={"height": 3, "block_hash": "ab" * 32})
-    miner = _miner(protocol_accounts, _StubRelay(_view(alice.address, bob.address)), node=node)
+    miner = _miner(
+        protocol_accounts,
+        _StubRelay(_view(alice.address, bob.address)),
+        clock=lambda: now["ms"],
+        node=node,
+    )
 
     miner._attest_finality()
     assert len(node.attestations) == 1
@@ -533,13 +546,87 @@ def test_the_miner_signs_a_checkpoint_once_and_moves_to_the_next(
     assert attestation.block_hash == "ab" * 32
     assert attestation.signer == alice.address
 
+    now["ms"] += int(miner.config.finality_interval_seconds * 1000)
     miner._attest_finality()
     assert len(node.attestations) == 1, "the same checkpoint must not be re-signed on every poll"
 
     node.checkpoint = {"height": 4, "block_hash": "cd" * 32}
+    now["ms"] += int(miner.config.finality_interval_seconds * 1000)
     miner._attest_finality()
     assert len(node.attestations) == 2
     assert node.attestations[1].height == 4
+
+
+def test_the_finality_checkpoint_is_read_once_an_interval(protocol_accounts: Any) -> None:
+    """The node's costliest read is not made on every relay poll.
+
+    ``GET /v1/finality`` walks the epoch boundaries: measured on the deployed
+    testnet node at 1.9 s a call, against 0.1 s for a relay session. Six miners
+    at two polls a second asked for it twelve times a second, the node saturated,
+    and the queue that built up was charged to a sudden-death clock by seats that
+    were only waiting for their own turn. The poll cadence therefore no longer
+    sets the cadence of the checkpoint read.
+    """
+    alice, bob = protocol_accounts["alice"], protocol_accounts["bob"]
+    now = {"ms": 0}
+    node = _StubNode(checkpoint={"height": 3, "block_hash": "ab" * 32})
+    miner = _miner(
+        protocol_accounts,
+        _StubRelay(_view(alice.address, bob.address)),
+        clock=lambda: now["ms"],
+        node=node,
+    )
+    interval_ms = int(miner.config.finality_interval_seconds * 1000)
+    assert interval_ms == 15_000
+
+    for _ in range(20):  # twenty polls inside one interval
+        now["ms"] += 500
+        miner.run_once()
+    assert node.finality_queries == 1
+    assert len(node.attestations) == 1
+
+    now["ms"] += interval_ms
+    miner.run_once()
+    assert node.finality_queries == 2
+
+    # A read that failed is retried at that cadence too: a node that is already
+    # struggling is not hammered every half second by a miner whose poll failed.
+    busy = _StubNode(finality_error="node is busy")
+    failing = _miner(
+        protocol_accounts,
+        _StubRelay(_view(alice.address, bob.address)),
+        clock=lambda: now["ms"],
+        node=busy,
+    )
+    failing.run_once()
+    now["ms"] += 500
+    failing.run_once()
+    assert busy.finality_queries == 1
+    assert "finality: node is busy" in failing.refusals
+
+
+def test_a_zero_interval_reads_the_checkpoint_on_every_poll(protocol_accounts: Any) -> None:
+    """``0`` is the pre-throttle behaviour, for a node that is cheap to ask."""
+    alice, bob = protocol_accounts["alice"], protocol_accounts["bob"]
+    node = _StubNode(checkpoint={"height": 3, "block_hash": "ab" * 32})
+    relay = _StubRelay(_view(alice.address, bob.address))
+    miner = EngineMiner(
+        MinerConfig(
+            params=DEVNET,
+            keypair=alice.keypair,
+            finality_interval_seconds=0.0,
+            chain_interval_seconds=0.0,
+        ),
+        engine=ScriptedEngine([]),
+        relay=relay,  # type: ignore[arg-type]
+        node=node,  # type: ignore[arg-type]
+        clock_ms=lambda: 0,
+    )
+
+    miner.run_once()
+    miner.run_once()
+
+    assert node.finality_queries == 2
 
 
 def test_a_proof_announced_before_its_epoch_ends_is_retried(protocol_accounts: Any) -> None:
@@ -734,6 +821,43 @@ def test_a_tick_reports_the_pipeline_actions(protocol_accounts: Any) -> None:
     # The pipeline runs before the relay poll, so the block that carries the
     # transaction can also carry whatever the poll produces.
     assert tick.observed == 1
+
+
+def test_the_chain_step_runs_on_its_own_cadence(protocol_accounts: Any) -> None:
+    """The availability step, claim checks and proof retries are not per-tick work.
+
+    Each of them reads or writes the node, and the node's chain reads are seconds
+    each while the relay poll is a tenth of a second. Running them on every poll
+    made the miner's tick period the node's latency, and a sudden-death clock set
+    to ten minutes flagged a seat that had spent none of it.
+    """
+    alice, bob = protocol_accounts["alice"], protocol_accounts["bob"]
+    now = {"ms": 0}
+    action = _pipeline_action()
+    pipeline = _StubPipeline(actions=(action,))
+    miner = EngineMiner(
+        MinerConfig(params=DEVNET, keypair=alice.keypair),
+        engine=ScriptedEngine([]),
+        relay=_StubRelay(_view(alice.address, bob.address)),  # type: ignore[arg-type]
+        clock_ms=lambda: now["ms"],
+        pipeline=pipeline,  # type: ignore[arg-type]
+    )
+    interval_ms = int(miner.config.chain_interval_seconds * 1000)
+    assert interval_ms == 5_000
+
+    first = miner.run_once()
+    assert first.pipeline == (action,)
+    assert pipeline.steps == 1
+
+    for _ in range(9):  # nine more polls inside the interval
+        now["ms"] += 500
+        quiet = miner.run_once()
+        assert quiet.pipeline == ()
+    assert pipeline.steps == 1
+
+    now["ms"] += interval_ms
+    miner.run_once()
+    assert pipeline.steps == 2
 
 
 def test_a_pipeline_failure_is_recorded_as_a_refusal(protocol_accounts: Any) -> None:

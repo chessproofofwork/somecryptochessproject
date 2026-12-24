@@ -378,6 +378,38 @@ def open_claim(signed_match: Any, timeout_state: State) -> tuple[State, Any, str
     return timeout_state, signed_match, txid(tx)
 
 
+def test_a_copied_claim_owns_its_lifecycle_and_shares_its_signed_payload(
+    open_claim: tuple[State, Any, str],
+) -> None:
+    """``State.copy`` clones a claim shallowly, and that is the whole isolation it needs.
+
+    A dispute writes ``disputed_height`` and ``dispute_bond`` on the record, which
+    is why the copy cannot be the same object; the certificate, the clock evidence
+    and the moves are frozen protocol models a transition replaces rather than
+    edits, so sharing them is what makes the copy cheap. Deep-copying them was 118
+    of the 139 ms a ``State.copy`` cost at height 1,600 on the live testnet chain,
+    and every connected block pays that copy twice.
+    """
+    state, match, claim_id = open_claim
+    record = state.timeout_claims[claim_id]
+    copy = state.copy()
+
+    cloned = copy.timeout_claims[claim_id]
+    assert cloned is not record, "the copy must own the lifecycle fields"
+    assert cloned.certificate is record.certificate, "the signed payload is shared"
+    assert cloned.clock_evidence is record.clock_evidence
+
+    # A dispute on the copy is the sharpest test: it writes the lifecycle fields.
+    tx = _dispute_tx(match, claim_id)
+    validate_transaction(tx, copy.params, copy, height=HEIGHT + 1)
+    apply_transaction(copy, tx, height=HEIGHT + 1)
+
+    assert cloned.disputed_height == HEIGHT + 1
+    assert record.disputed_height is None, "the original claim was disputed by its copy"
+    assert record.dispute_bond == 0
+    assert record.open is True
+
+
 def test_the_accused_dispute_cancels_the_claim(open_claim: tuple[State, Any, str]) -> None:
     state, match, claim_id = open_claim
     record = state.timeout_claims[claim_id]

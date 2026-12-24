@@ -45,6 +45,7 @@ from sccp.chain.genesis import (
 from sccp.chain.state import HtlcStatus, TokenRecord
 from sccp.config import (
     C960_ASSET_ID,
+    DEFAULT_TIME_CONTROL_INITIAL_MS,
     DEVNET,
     NETWORKS,
     UNITS_PER_COIN,
@@ -66,6 +67,25 @@ TESTNET_DEMO_LIQUIDITY_COINS = 5
 TESTNET_DEMO_BRIDGE_COINS = 1
 TESTNET_DEMO_BRIDGE_NONCE = 1_000_000
 """The genesis-seeded testnet demo: 5 ZQWX/C960 per side and one claimed HTLC."""
+
+C960_MIN_PLIES = {"devnet": 1, "testnet": 30, "mainnet": 20}
+"""The ``min_plies`` each network's genesis registers its Chess960 token with.
+
+Testnet's fifteen-move floor (30 plies) matches its standard variant; the devnet
+fixtures run one-ply proofs; mainnet's pinned document is left as generated.
+"""
+
+C960_TIME_CONTROL_MS = {
+    "devnet": DEFAULT_TIME_CONTROL_INITIAL_MS,
+    "testnet": DEFAULT_TIME_CONTROL_INITIAL_MS,
+    "mainnet": DEFAULT_TIME_CONTROL_INITIAL_MS,
+}
+"""The clock each network's genesis registers its Chess960 token with.
+
+Every network's token plays the sudden-death ten minutes its standard event
+does, so a Chess960 seat has the same time to reach the same floor as a standard
+one; mainnet's pinned document keeps the ten minutes it was generated with.
+"""
 
 
 def _testnet_demo(
@@ -128,9 +148,15 @@ def tokens_for(network: str) -> tuple[TokenRecord, ...]:
     no rights after registration.
     """
     params = NETWORKS[network]
-    # The devnet test fixture runs one-ply proofs; the public networks keep the
-    # original 20-ply Chess960 threshold.
-    variant = c960_token(min_plies=1 if network == "devnet" else 20)
+    # The devnet test fixture runs one-ply proofs; testnet plays the fifteen-move
+    # floor (30 plies) its standard variant does; mainnet's pinned document keeps
+    # the twenty plies it was generated with. The clock follows the same rule: a
+    # token whose seats flag below the floor settles nothing, so each token takes
+    # the clock its own network's standard event plays.
+    variant = c960_token(
+        min_plies=C960_MIN_PLIES[network],
+        time_control_initial_ms=C960_TIME_CONTROL_MS[network],
+    )
     return (
         TokenRecord(
             name=variant.name,

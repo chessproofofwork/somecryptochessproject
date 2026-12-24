@@ -397,6 +397,19 @@ class Storage:
 
     # -- reads --------------------------------------------------------------
 
+    def has_block(self, block_hash: str) -> bool:
+        """Whether ``block_hash`` is stored: one primary-key lookup.
+
+        Used by ``NodeService`` to tell a block this node already wrote from
+        one it connected only in memory -- a block reached through the orphan
+        pool is connected by its parent's ingest and never persisted itself, so
+        the chain's own ``has`` is not the answer.
+        """
+        row = self._connection.execute(
+            "SELECT 1 FROM blocks WHERE hash = ?", (block_hash,)
+        ).fetchone()
+        return row is not None
+
     def block_count(self) -> int:
         """How many blocks are stored."""
         row = self._connection.execute("SELECT COUNT(*) FROM blocks").fetchone()

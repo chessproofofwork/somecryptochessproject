@@ -9,7 +9,7 @@ cooperation — plus the receipt bundle a timeout claim needs.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -19,7 +19,7 @@ from fastapi.testclient import TestClient
 from sccp.chain.state import State, WitnessRecord
 from sccp.chain.tx import apply_transaction, txid, validate_transaction
 from sccp.chess.engines import ScriptedEngine
-from sccp.config import C960, C960_VARIANT, DEVNET
+from sccp.config import C960, C960_VARIANT, DEVNET, NetworkParams
 from sccp.crypto.address import encode_address
 from sccp.crypto.pq import (
     generate_hybrid_keypair,
@@ -32,6 +32,7 @@ from sccp.miner.matchmaker import MATCH_SEATS, Matchmaker, SessionStatus, create
 from sccp.protocol.clocks import (
     FIXED_TIME_CONTROL,
     sign_move,
+    time_control_for,
     verify_timeout_claim,
 )
 from sccp.protocol.models import (
@@ -50,6 +51,18 @@ from sccp.transport import client_for
 
 RELAY_SECONDS = 1_700_000_000
 CONTINUATION = (("white", "Qh5"), ("black", "Nf6"), ("white", "Qxf7#"))
+
+FLAG_CHAIN: NetworkParams = NetworkParams.model_validate(
+    {
+        **DEVNET.model_dump(),
+        # The relay in this module runs the one-ply protocol fixture, so the
+        # chain rules the flag is settled under have the same floor: a five-ply
+        # forfeit is a proof here and only here -- devnet's own twenty plies and
+        # testnet's forty would refuse it, and the miner would queue nothing.
+        "min_plies": 1,
+        "variants": [{**variant, "min_plies": 1} for variant in DEVNET.model_dump()["variants"]],
+    }
+)
 
 
 @dataclass
@@ -333,6 +346,44 @@ def test_a_late_move_is_refused_and_the_session_flags_the_mover(signed_match: An
     assert finished["san_moves"] == view["san_moves"]
 
 
+def test_a_flag_below_the_proof_floor_is_abandoned_not_won(signed_match: Any) -> None:
+    """The relay will not award a win the chain could never pay out.
+
+    Every decisive proof needs the settled variant's ``min_plies`` half-moves,
+    time forfeits included, so a flag that arrives before them ends the game as
+    a no-show: the flagged seat is charged with it and there is no result, no
+    flag receipt and no timeout claim for anyone to file.
+    """
+    time = FakeTime()
+    document = signed_match.params.model_dump()
+    document["min_plies"] = 10
+    document["variants"] = [{**variant, "min_plies": 10} for variant in document["variants"]]
+    raised = replace(signed_match, params=NetworkParams.model_validate(document))
+    state, client, view = _start(raised, time=time, witness=generate_hybrid_keypair())
+    match_id = view["matchup"]["match_id"]
+    ply = len(view["san_moves"])
+    time.advance(2_000)
+    client.post(
+        f"/v1/matches/{match_id}/move",
+        json=_move_body(raised, view, "white", ply, CONTINUATION[0][1]),
+    )
+    played = client.get(f"/v1/matches/{match_id}").json()
+    assert len(played["san_moves"]) == ply + 1 < 10
+
+    # Black never answers: black's clock reaches zero five plies in, short of
+    # the ten-ply floor, so the sweep abandons the game instead of flagging it.
+    time.advance(FIXED_TIME_CONTROL.initial_ms + 1_000)
+    state.sweep()
+
+    abandoned = client.get(f"/v1/matches/{match_id}").json()
+    assert abandoned["status"] == "abandoned"
+    assert abandoned["flagged"] is None
+    assert abandoned["result"] is None
+    assert abandoned["pgn"] is None
+    assert state.reputation() == {view["certificate"]["black"]: 1}
+    assert client.get(f"/v1/matches/{match_id}/receipts").json()["flag"] is None
+
+
 def test_the_relay_flag_settles_as_a_verifiable_timeout_claim(signed_match: Any) -> None:
     time = FakeTime()
     witness_keypair = generate_hybrid_keypair()
@@ -533,10 +584,11 @@ def _miner(
     *,
     node: Any = None,
     submit_timeout_claims: bool = True,
+    params: NetworkParams = DEVNET,
 ) -> EngineMiner:
     account = _account(signed_match, address)
     config = MinerConfig(
-        params=DEVNET,
+        params=params,
         keypair=account.keypair,
         witness_keys=witness_keys,
         submit_timeout_claims=submit_timeout_claims,
@@ -651,8 +703,19 @@ def test_a_miner_submits_a_flag_claim_and_queues_its_proof(signed_match: Any) ->
     keys = ((witness_address, witness.public_key_hex),)
     node = _ClaimNode()
 
-    white = _miner(signed_match, view["certificate"]["white"], app, ("Qh5",), time, keys, node=node)
-    black = _miner(signed_match, view["certificate"]["black"], app, (), time, keys)
+    white = _miner(
+        signed_match,
+        view["certificate"]["white"],
+        app,
+        ("Qh5",),
+        time,
+        keys,
+        node=node,
+        params=FLAG_CHAIN,
+    )
+    black = _miner(
+        signed_match, view["certificate"]["black"], app, (), time, keys, params=FLAG_CHAIN
+    )
     assert white.run_once().joined == (match_id,)
     assert black.run_once().joined == (match_id,)
     assert white.run_once().moves == (f"{match_id}:Qh5",)
@@ -675,7 +738,7 @@ def test_a_miner_submits_a_flag_claim_and_queues_its_proof(signed_match: Any) ->
     # certificate signatures, claimant, flag receipt and bond all survive the
     # same checks a block would apply.
     certificate = signed_match.certificate
-    chain_state = State(params=DEVNET, height=node.height)
+    chain_state = State(params=FLAG_CHAIN, height=node.height)
     for address in (certificate.white, certificate.black):
         account = chain_state.ensure(address)
         account.public_key = signed_match.public_keys[address]
@@ -684,7 +747,7 @@ def test_a_miner_submits_a_flag_claim_and_queues_its_proof(signed_match: Any) ->
         public_key=witness.public_key_hex,
         registered_at_height=0,
     )
-    validate_transaction(transaction, DEVNET, chain_state, height=node.height)
+    validate_transaction(transaction, FLAG_CHAIN, chain_state, height=node.height)
     apply_transaction(chain_state, transaction, height=node.height)
     record = chain_state.timeout_claims[txid(transaction)]
     assert record.claimant == white.address
@@ -692,8 +755,11 @@ def test_a_miner_submits_a_flag_claim_and_queues_its_proof(signed_match: Any) ->
 
     # Once the node reports the claim in a block, the miner builds the
     # ``time_forfeit`` proof that references it and queues it for its dispute
-    # window to close.
+    # window to close. The re-check is part of the miner's own node bookkeeping,
+    # which runs on its cadence rather than on every relay poll, so the clock
+    # moves on by that interval first.
     node.mined = True
+    time.advance(int(white.config.chain_interval_seconds * 1000))
     settled = white.run_once()
     assert settled.proofs
     assert node.proofs
@@ -854,7 +920,14 @@ def test_a_chess960_flag_before_the_first_move_is_a_no_show(tmp_path: Path) -> N
     assert "before any move" in resigned.json()["detail"]
     assert client.get(f"/v1/matches/{match_id}").json()["status"] == "active"
 
-    time.advance(FIXED_TIME_CONTROL.initial_ms + 1_000)
+    # The certificate carries the shipped C960 token's own clock -- ten minutes
+    # sudden death, the same control every network's standard event plays now
+    # that testnet's one-release twenty minutes is gone -- so the flag lands on
+    # the deadline the token declared.
+    initial_ms = view["certificate"]["time_control"]["initial_ms"]
+    assert initial_ms == time_control_for(C960).initial_ms
+    assert initial_ms == FIXED_TIME_CONTROL.initial_ms
+    time.advance(initial_ms + 1_000)
     assert relay.sweep() == []
 
     abandoned = client.get(f"/v1/matches/{match_id}").json()

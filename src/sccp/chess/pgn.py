@@ -583,7 +583,13 @@ def validate_pgn(  # noqa: C901  complexity 28
     if require_win:
         if not result.is_decisive:
             raise PgnValidationError("draws are valid PGNs, but a proof needs a win")
-        if low_ply and not time_forfeit:
+        # No termination is exempt. A flag used to be: a clock can genuinely run
+        # out on move two, so a time_forfeit PGN below the floor was accepted as
+        # a proof with ``low_ply`` set (WHITEPAPER 8.4). On testnet that made the
+        # cheapest win on the chain a stalled clock rather than a played game,
+        # and the chain filled with 3- and 4-ply "wins". A flag short of the floor
+        # now proves nothing, exactly like a short checkmate.
+        if low_ply:
             raise PgnValidationError(
                 f"game has {len(san_moves)} plies; a proof needs at least "
                 f"{variant_params.min_plies}"

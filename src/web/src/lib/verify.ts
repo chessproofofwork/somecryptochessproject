@@ -7,8 +7,9 @@
  * winner on the epoch roster, inside the claim window, and as the block's own
  * miner (`sccp/chain/block.py::check_proof`). What it does prove is that the
  * document is self-consistent: the seats signed this certificate, both seats
- * signed this result, the book line is the one hashed in the certificate, and
- * the moves replay to the claimed game in the claimed number of plies.
+ * signed this result, the book line is the one hashed in the certificate, the
+ * moves replay to the claimed game in the claimed number of plies, and the game
+ * reaches the network's proof floor, which no termination is exempt from.
  *
  * Each rule is reported separately so the page can show a table instead of a
  * single opaque "invalid".
@@ -298,12 +299,18 @@ export function verifyProof(
   }
 
   run("low ply flag", () => {
-    const expected = proof.plies < context.params.min_plies;
+    const low = proof.plies < context.params.min_plies;
     require(
-      proof.low_ply === expected,
+      proof.low_ply === low,
       `low_ply is ${proof.low_ply} for ${proof.plies} plies (min_plies ${context.params.min_plies})`,
     );
-    return expected ? `low ply (${proof.plies} < ${context.params.min_plies})` : "full length";
+    // No termination is exempt from the floor, so a sub-floor proof cannot
+    // settle: `validate_pgn(require_win=True)` refuses it on the node.
+    require(
+      !low,
+      `${proof.plies} plies is short of the ${context.params.min_plies}-ply proof floor`,
+    );
+    return "full length";
   });
 
   run("proof id", () => {
