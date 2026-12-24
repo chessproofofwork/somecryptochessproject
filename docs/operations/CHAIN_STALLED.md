@@ -72,9 +72,10 @@ ssh sccp@proofofchess.com "curl -fsS http://127.0.0.1:8646/v1/matches | jq -r '.
 ```
 
 
-The deliberate time forfeit in the traffic fleet takes about ten minutes of play
-by design (`synthetic-miner-1` waits 36 s per move, so its 10+0 clock is gone
-after roughly seventeen of its own moves); a forfeit that never arrives means the
+The deliberate time forfeit in the traffic fleet takes about twenty minutes of play
+by design (`synthetic-miner-1` waits 36 s per move, so its 20+0 clock is gone
+after roughly thirty-three of its own moves, near ply 66 — the forty-ply floor
+is why the clock is twenty minutes and not ten); a forfeit that never arrives means the
 witness quorum is not signing, so no timeout claim can be made. The relay must
 report a `witness` address, not `null` — a relay without one signs no receipts
 and no timeout can ever be claimed. If the four fixed witness seats are missing,

@@ -13,11 +13,12 @@ import pytest
 
 from sccp.chess.openings import OpeningBook, books_from_document
 from sccp.chess.pgn import GameExpectations, ParsedGame, validate_pgn
-from sccp.config import NetworkParams
+from sccp.config import TESTNET, NetworkParams
 from sccp.crypto.address import encode_address
 from sccp.crypto.pq import HybridKeypair, hybrid_keypair_from_seed
 from sccp.crypto.wallet import FAST_KDF, KdfParams
 from sccp.protocol.beacon import commitment, compute_beacon
+from sccp.protocol.clocks import time_control_for, time_control_tag
 from sccp.protocol.models import (
     Availability,
     Beacon,
@@ -120,7 +121,13 @@ def passphrase() -> str:
 
 @pytest.fixture()
 def match_tags(chess_vectors: dict[str, Any]) -> dict[str, str]:
-    """A complete, self-consistent set of sccp PGN headers."""
+    """A complete, self-consistent set of sccp PGN headers.
+
+    ``TimeControl`` is read from the network the suite validates against rather
+    than written out: these documents are checked with ``params=TESTNET``, whose
+    standard event is 20+0, and a hand-copied tag is exactly how the fixture
+    would drift the next time a network's clock moves.
+    """
     return {
         "Event": "sccp match",
         "Site": "?",
@@ -139,7 +146,7 @@ def match_tags(chess_vectors: dict[str, Any]) -> dict[str, str]:
         "EngineBlack": "mock-v1:2222222222222222",
         "OpeningID": "0",
         "OpeningHash": chess_vectors["opening"]["hash"],
-        "TimeControl": "600+0",
+        "TimeControl": time_control_tag(time_control_for(TESTNET.variant("standard"))),
         "Rules": "chess",
     }
 

@@ -151,7 +151,7 @@ cycle 7: 6 wallets, funded 6 (2 faucet, 4 key), 5 transfers, 11 confirmed | brid
   keeps the two extra seats derived from published seeds under
   `/data/synthetic-miners`, with fixed roles rather than a churn
   (`--no-extra-miner-churn`): `synthetic-miner-1` is deliberately **slow**
-  (36 s a move, no resignation) so a 10+0 game is really flagged and the
+  (36 s a move, no resignation) so a 20+0 game is really flagged and the
   timeout path runs on live evidence, and `synthetic-miner-2` plays **GNU Chess**
   (`--depth 5`) so the roster is not six copies of one engine. They are real
   `sccp miner run` children: they register, commit availability, play what the
@@ -375,7 +375,12 @@ pool is empty, and height keeps moving even when no proof does.
   backwards (NTP) after a block was stamped.
 - **No proof settles while relay games are active:** height can still creep on
   heartbeat blocks, so check the miners are running and their logs show moves.
-  CPU-starved miners make slow progress; the 10+0 clock is real even on testnet.
+  CPU-starved miners make slow progress; the clock is real even on testnet. Check
+  each miner's log for `refused:` lines — the miner's own node bookkeeping now
+  runs on a cadence (`--finality-interval-seconds`, default 15 s, for the node's
+  epoch-boundary walk; `--chain-interval-seconds`, default 5 s, for the
+  availability step, claim checks and proof retries) so a slow node no longer
+  sets the poll period a sudden-death clock charges to the seat.
 - **Height advances but every relay game is drawn:** draws earn nothing, so no
   proof arrives. The miners' availability/reveal transactions and the drip's
   transfer are the heartbeat that still produces blocks; if `GET /v1/mempool`
@@ -511,10 +516,12 @@ Race and reporting:
   the wrong `--relay-witness-key-file`.
 
 The deliberate time forfeit comes from the extra fleet: `synthetic-miner-1`
-waits 36 seconds before every move, so a 10+0 clock runs out after about
-seventeen of its own moves. Do not expect a flag before roughly ten minutes
-after the match starts. When it happens the opponent files a timeout claim and
-the node settles it; check with:
+waits 36 seconds before every move, so a 20+0 clock runs out after about
+thirty-three of its own moves, which puts the flag near ply 66 — above the
+forty-ply floor a proof has to clear (at 10+0 it landed near ply 34 and the
+chain now abandons that as a no-show). Do not expect a flag before roughly
+twenty minutes after the match starts. When it happens the opponent files a
+timeout claim and the node settles it; check with:
 
 ```bash
 docker compose logs --tail=50 traffic | grep -E 'claim|slow'

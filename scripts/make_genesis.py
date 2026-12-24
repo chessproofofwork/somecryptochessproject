@@ -45,8 +45,10 @@ from sccp.chain.genesis import (
 from sccp.chain.state import HtlcStatus, TokenRecord
 from sccp.config import (
     C960_ASSET_ID,
+    DEFAULT_TIME_CONTROL_INITIAL_MS,
     DEVNET,
     NETWORKS,
+    TESTNET_TIME_CONTROL_INITIAL_MS,
     UNITS_PER_COIN,
     NetworkParams,
     c960_token,
@@ -72,6 +74,19 @@ C960_MIN_PLIES = {"devnet": 1, "testnet": 40, "mainnet": 20}
 
 Testnet's twenty-move floor (40 plies) matches its standard variant; the devnet
 fixtures run one-ply proofs; mainnet's pinned document is left as generated.
+"""
+
+C960_TIME_CONTROL_MS = {
+    "devnet": DEFAULT_TIME_CONTROL_INITIAL_MS,
+    "testnet": TESTNET_TIME_CONTROL_INITIAL_MS,
+    "mainnet": DEFAULT_TIME_CONTROL_INITIAL_MS,
+}
+"""The clock each network's genesis registers its Chess960 token with.
+
+Testnet's twenty minutes a side (``TESTNET``'s standard event) matches its
+standard variant, so a Chess960 seat has the same time to reach the same floor;
+the devnet fixtures and mainnet's pinned document keep the ten minutes they were
+generated with.
 """
 
 
@@ -137,8 +152,13 @@ def tokens_for(network: str) -> tuple[TokenRecord, ...]:
     params = NETWORKS[network]
     # The devnet test fixture runs one-ply proofs; testnet plays the twenty-move
     # floor (40 plies) its standard variant does; mainnet's pinned document keeps
-    # the twenty plies it was generated with.
-    variant = c960_token(min_plies=C960_MIN_PLIES[network])
+    # the twenty plies it was generated with. The clock follows the same rule: a
+    # token whose seats flag below the floor settles nothing, so testnet's token
+    # gets testnet's twenty minutes and the pinned documents keep their ten.
+    variant = c960_token(
+        min_plies=C960_MIN_PLIES[network],
+        time_control_initial_ms=C960_TIME_CONTROL_MS[network],
+    )
     return (
         TokenRecord(
             name=variant.name,

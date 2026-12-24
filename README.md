@@ -39,7 +39,9 @@ reward.
 > deployment, so wallets, balances and faucet grants do not survive a redeploy.
 > This endpoint is plain HTTP and carries worthless test coins only.
 
-> **The relay runs timed sessions.** Every session is a real **10+0** clock game:
+> **The relay runs timed sessions.** Every session is a real clock game, on the
+> variant's own control — **20+0** on testnet (twenty minutes a side; ten was the
+> same clock the chain was flagging three-ply "wins" on) and **10+0** on devnet:
 > the second start signature starts both clocks, the relay's monotonic clock is
 > authoritative (a move's `clock_ms` is display data, never trusted), each
 > accepted move is charged to the mover and answered with a signed receipt, and a
@@ -917,7 +919,7 @@ matchups = pair(
 Certificates commit both seats, colours, opening and engine fingerprints; both
 seats sign before the first move and again on the result. `sccp matchmaker run`
 serves the relay (`POST /v1/matches/{match_id}/join|move|resign|result`,
-`GET /v1/matches/{match_id}/receipts`), keeps the 10+0 clock, signs a receipt for
+`GET /v1/matches/{match_id}/receipts`), keeps the certificate's clock, signs a receipt for
 every accepted move and flags a clock that reaches zero, and a JSON store
 survives restarts. `sccp verify proof` re-checks the certificate, pairing,
 beacon, signatures and PGN offline, and it verifies a drand-attested beacon with

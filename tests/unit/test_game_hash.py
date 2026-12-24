@@ -18,6 +18,7 @@ from sccp.chess.pgn import (
 )
 from sccp.config import MAINNET, TESTNET
 from sccp.errors import PgnValidationError
+from sccp.protocol.clocks import time_control_for, time_control_tag
 from sccp.serialization import Domain, domain_hex
 
 FOOLS_MATE = "1. f3 e5 2. g4 Qh4# 0-1"
@@ -126,7 +127,16 @@ def test_outcome_result_maps_every_automatic_outcome() -> None:
 def test_mainnet_params_change_the_hash(
     make_pgn: Callable[[str, Mapping[str, str]], str], match_tags: dict[str, str]
 ) -> None:
-    pgn = make_pgn(FOOLS_MATE, match_tags)
+    # The fixture carries the testnet clock (20+0); mainnet's standard event is
+    # ten minutes, so its copy of the same game says so and is still a different
+    # game as far as the hash is concerned.
+    testnet_pgn = make_pgn(FOOLS_MATE, match_tags)
+    mainnet_tags = {
+        **match_tags,
+        "TimeControl": time_control_tag(time_control_for(MAINNET.variant("standard"))),
+    }
+    mainnet_pgn = make_pgn(FOOLS_MATE, mainnet_tags)
     assert (
-        validate_pgn(pgn, params=TESTNET).game_hash != validate_pgn(pgn, params=MAINNET).game_hash
+        validate_pgn(testnet_pgn, params=TESTNET).game_hash
+        != validate_pgn(mainnet_pgn, params=MAINNET).game_hash
     )

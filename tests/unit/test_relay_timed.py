@@ -32,6 +32,7 @@ from sccp.miner.matchmaker import MATCH_SEATS, Matchmaker, SessionStatus, create
 from sccp.protocol.clocks import (
     FIXED_TIME_CONTROL,
     sign_move,
+    time_control_for,
     verify_timeout_claim,
 )
 from sccp.protocol.models import (
@@ -754,8 +755,11 @@ def test_a_miner_submits_a_flag_claim_and_queues_its_proof(signed_match: Any) ->
 
     # Once the node reports the claim in a block, the miner builds the
     # ``time_forfeit`` proof that references it and queues it for its dispute
-    # window to close.
+    # window to close. The re-check is part of the miner's own node bookkeeping,
+    # which runs on its cadence rather than on every relay poll, so the clock
+    # moves on by that interval first.
     node.mined = True
+    time.advance(int(white.config.chain_interval_seconds * 1000))
     settled = white.run_once()
     assert settled.proofs
     assert node.proofs
@@ -916,7 +920,12 @@ def test_a_chess960_flag_before_the_first_move_is_a_no_show(tmp_path: Path) -> N
     assert "before any move" in resigned.json()["detail"]
     assert client.get(f"/v1/matches/{match_id}").json()["status"] == "active"
 
-    time.advance(FIXED_TIME_CONTROL.initial_ms + 1_000)
+    # The shipped C960 token carries testnet's twenty minutes a side, so the
+    # clock has to run out on its own deadline, not on the ten-minute default.
+    initial_ms = view["certificate"]["time_control"]["initial_ms"]
+    assert initial_ms == time_control_for(C960).initial_ms
+    assert initial_ms > FIXED_TIME_CONTROL.initial_ms
+    time.advance(initial_ms + 1_000)
     assert relay.sweep() == []
 
     abandoned = client.get(f"/v1/matches/{match_id}").json()

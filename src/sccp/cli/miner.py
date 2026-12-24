@@ -17,7 +17,13 @@ from sccp.chess.variants import is_chess960
 from sccp.crypto.wallet import (
     load_wallet,
 )
-from sccp.miner.engine_miner import EngineMiner, MinerConfig, MinerTick
+from sccp.miner.engine_miner import (
+    CHAIN_INTERVAL_SECONDS,
+    FINALITY_INTERVAL_SECONDS,
+    EngineMiner,
+    MinerConfig,
+    MinerTick,
+)
 from sccp.miner.heartbeat import Heartbeat
 from sccp.wallet.service import WalletService
 
@@ -291,6 +297,27 @@ def miner_run(
         float,
         typer.Option("--poll-seconds", help="Seconds to wait between relay polls."),
     ] = 1.0,
+    finality_interval_seconds: Annotated[
+        float | None,
+        typer.Option(
+            "--finality-interval-seconds",
+            help=(
+                "Seconds between reads of the node's finality checkpoint, which is the "
+                "node's costliest read (default: 15; 0 reads on every poll)."
+            ),
+        ),
+    ] = None,
+    chain_interval_seconds: Annotated[
+        float | None,
+        typer.Option(
+            "--chain-interval-seconds",
+            help=(
+                "Seconds between the miner's own node reads and submissions -- the "
+                "availability step, timeout-claim checks and queued proofs (default: 5; "
+                "0 on every poll)."
+            ),
+        ),
+    ] = None,
     heartbeat_file: Annotated[
         Path | None,
         typer.Option(
@@ -318,6 +345,12 @@ def miner_run(
         _fail("--resign-after-plies must be at least 1 ply", code=2)
     if move_delay_seconds < 0:
         _fail("--move-delay-seconds cannot be negative", code=2)
+    for name, value in (
+        ("--finality-interval-seconds", finality_interval_seconds),
+        ("--chain-interval-seconds", chain_interval_seconds),
+    ):
+        if value is not None and value < 0:
+            _fail(f"{name} cannot be negative", code=2)
     heartbeat = Heartbeat(heartbeat_file) if heartbeat_file is not None else None
     if heartbeat is not None:
         # Fail before the engine handshake and the relay poll, so a mistyped path
@@ -363,6 +396,14 @@ def miner_run(
         variants=variants,
         move_delay_seconds=move_delay_seconds,
         submit_timeout_claims=submit_timeout_claims,
+        finality_interval_seconds=(
+            FINALITY_INTERVAL_SECONDS
+            if finality_interval_seconds is None
+            else finality_interval_seconds
+        ),
+        chain_interval_seconds=(
+            CHAIN_INTERVAL_SECONDS if chain_interval_seconds is None else chain_interval_seconds
+        ),
     )
     miner = EngineMiner(config, engine=engine)
     if not _options(ctx).json_output:

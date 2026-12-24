@@ -665,7 +665,9 @@ Shredder-FEN `FEN` and `Variant "Chess960"`. A token with a pinned start carries
 `<initial>+<increment>` in seconds for a Fischer clock, `<initial>+<delay>d` for
 a delay clock, or `<initial>+0` for sudden death. A token that omits a clock
 defaults to `10+0`, and every registration fixes its own clock at registration.
-C960 uses the default. `MatchID`,
+The shipped C960 token carries the clock of the standard event it plays beside —
+twenty minutes a side on testnet — so neither variant's seats flag below the
+proof floor the other is held to. `MatchID`,
 epoch, round, seats, engines, opening id, opening hash and time control are
 checked against the match certificate, so a proof cannot silently describe a
 different game. Variations are rejected when a certificate is supplied.
@@ -1052,7 +1054,10 @@ Both seats sign the canonical certificate payload. The relay refuses to start
 until both signatures verify. The signatures are over the certificate, not over
 a relay-generated session token, so the same certificate can be checked offline.
 The built-in v1 control is 10 minutes per seat with no bonus, but a registered
-token fixes its own clock. The three protocol forms are:
+token fixes its own clock and a network may override its standard entry —
+testnet gives each seat twenty minutes, because a sudden-death clock on a
+thirty-second block and a shared host was the latency, not the chess. The three
+protocol forms are:
 
 ```text
 TimeControl(initial_ms = 600_000, increment_ms = 0)              # sudden death

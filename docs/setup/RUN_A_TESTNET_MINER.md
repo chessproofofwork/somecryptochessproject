@@ -35,7 +35,7 @@ There are three ways to see a miner run:
    (`miner availability`), then **reveals** the nonce one epoch later
    (`miner reveal`) so the epoch beacon can be derived.
 3. **Polls the relay** for its assigned matches, joins its seat, plays with the
-   engine under a real **10+0** clock, and signs its moves.
+   engine under a real **20+0** clock, and signs its moves.
 4. **Co-signs the result** and turns the relay transcript into a `WinProof`.
 5. **Announces the proof** to a node (`--node`), plus a `timeout_claim`
    when it won on the clock and the relay's receipts are signed by a witness it
@@ -357,6 +357,8 @@ options while testing:
 | --- | --- |
 | `--iterations N` | Stop after N relay polls instead of running until interrupted. |
 | `--poll-seconds 1.0` | Wait between polls (must be positive). |
+| `--finality-interval-seconds 15` | Seconds between reads of the node's finality checkpoint, its costliest read. `0` reads on every poll. |
+| `--chain-interval-seconds 5` | Seconds between the miner's own node reads and submissions: the availability/reveal step, timeout-claim checks and queued proofs. `0` on every poll. |
 | `--heartbeat-file PATH` | Touch this file after every poll, so a healthcheck can tell a wedged miner from a quiet one (the testnet stack's miners all use it). |
 | `--max-games-per-epoch N` | Availability quota this miner offers (default: the round count). |
 | `--nonce-secret HEX` | Availability secret; the miner commits and reveals by itself each epoch. |

@@ -303,10 +303,29 @@ def test_testnet_requires_twenty_move_games() -> None:
     assert DEVNET.min_plies == 20
 
 
+def test_testnet_plays_twenty_minutes_a_side() -> None:
+    """Testnet's standard event and its Chess960 token both run 20+0.
+
+    A flag below the proof floor is a no-show (0.80.5), so the clock has to carry
+    a seat past the floor: the deliberate slow seat waits 36 s a move, and at ten
+    minutes it flagged on its seventeenth move -- ply 34, below the forty the
+    chain now requires. Twenty minutes carries it to about ply 66. The other
+    networks keep the ten minutes their pinned genesis documents were built with.
+    """
+    assert TESTNET.variant("standard").time_control == (1_200_000, 0, 0)
+    assert c960_token().time_control == (1_200_000, 0, 0)
+    assert DEVNET.variant("standard").time_control == (600_000, 0, 0)
+    assert MAINNET.variant("standard").time_control == (600_000, 0, 0)
+    # The slow seat's own arithmetic: a flag after the floor, not before it.
+    slow_move_seconds = 36
+    slow_moves = TESTNET.variant("standard").time_control[0] // 1000 // slow_move_seconds
+    assert slow_moves * 2 >= TESTNET.min_plies
+
+
 def test_each_variant_declares_its_own_time_control() -> None:
     """A token controls its clock independently of the network default."""
-    assert TESTNET.variant("standard").time_control == (600_000, 0, 0)
-    assert c960_token().time_control == (600_000, 0, 0)
+    assert TESTNET.variant("standard").time_control == (1_200_000, 0, 0)
+    assert c960_token().time_control == (1_200_000, 0, 0)
 
     faster_chess960 = C960.model_copy(
         update={"time_control_initial_ms": 300_000, "time_control_increment_ms": 5_000}

@@ -134,7 +134,7 @@ def test_time_forfeit_is_negotiated_by_clock_evidence(
     )
     assert parsed.termination is Termination.TIME_FORFEIT
     assert parsed.result is GameResult.WHITE
-    assert parsed.time_control == "600+0"
+    assert parsed.time_control == "1200+0"
     assert parsed.low_ply is False
 
     untimed = {tag: value for tag, value in tags.items() if tag != "TimeControl"}
@@ -173,7 +173,7 @@ def test_time_control_must_be_whole_seconds_and_match_the_certificate(
     expectations: GameExpectations,
 ) -> None:
     pgn = make_pgn(FOOLS_MATE, match_tags)
-    assert validate_pgn(pgn, params=TESTNET, expected=expectations).time_control == "600+0"
+    assert validate_pgn(pgn, params=TESTNET, expected=expectations).time_control == "1200+0"
 
     missing = {tag: value for tag, value in match_tags.items() if tag != "TimeControl"}
     with pytest.raises(PgnValidationError, match="TimeControl"):
@@ -188,8 +188,8 @@ def test_time_control_must_be_whole_seconds_and_match_the_certificate(
         "0+0",
         "86401+0",
         "600+1000",
-        " 600+0",
-        "600+0 ",
+        " 1200+0",
+        "1200+0 ",
         "1_800+0",
     ):
         tags = {**match_tags, "TimeControl": bad}
@@ -253,6 +253,7 @@ def test_a_registered_variant_may_share_the_chess_rules_tag(
         display_name="Dragon Chess",
         subsidy=TESTNET.subsidy,
         min_plies=1,
+        time_control_initial_ms=TESTNET.variant("standard").time_control_initial_ms,
     )
     expected = replace(expectations, variant="dragonchess")
     parsed = validate_pgn(

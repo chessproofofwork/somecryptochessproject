@@ -21,6 +21,20 @@ pairing rule cannot match, so the next roster came back empty or unpairable, no
 game opened, and no proof was won to return the capacity that would have let the
 following seat finish.
 
+The floor alone would have settled nothing, because the clocks were running out
+on latency rather than on chess. Fifty-eight finished sessions were replayed
+from the relay's own receipts: not one could have reached forty plies (shortest
+game 2 plies, median 10, longest 25) and the slower seat was spending 84, 70,
+140 and 189 seconds on its own moves. The miner was making the node's costliest
+read on every relay poll — `GET /v1/finality` measured at 1.9 s a call, 8.7 s at
+its worst, against 0.11–0.23 s for every other read a tick makes — so six miners
+at two polls each walked the epoch boundaries twelve times a second, the node
+saturated, and the queue that built up was charged to a sudden-death clock by
+seats that had only been waiting for their turn. The miner's node bookkeeping now
+runs on its own cadence, and testnet's standard event and its Chess960 token
+play twenty minutes a side: at ten, the deliberate 36 s-a-move seat flagged near
+ply 34, below the floor it would now be abandoned for.
+
 ### Fixed
 
 - **A flag below the proof floor is a no-show, not a win (`chess/pgn.py`,
@@ -55,6 +69,25 @@ following seat finish.
   `src/web/src/lib/proof.test.ts` (`refuses a game shorter than the network's
   proof floor` and `refuses a proof below the network's floor even with a
   truthful low_ply`).
+- **The miner's node reads no longer set the pace of its relay poll
+  (`miner/engine_miner.py`, `cli/miner.py`).** A tick is a relay read in about
+  0.1 s, but `_attest_finality` asked the node for its epoch-boundary checkpoint
+  on every one of them, and `GET /v1/finality` was measured on the deployed
+  testnet node at 1.9 s a call (8.7 s at its worst) — twelve concurrent walks a
+  second from one stack's six miners. The saturating node then charged its queue
+  to whichever seat was to move, which is why the clocks ran out on moves the
+  miner had already chosen. `MinerConfig.finality_interval_seconds` (15 s,
+  `--finality-interval-seconds`) now bounds the checkpoint read and
+  `MinerConfig.chain_interval_seconds` (5 s, `--chain-interval-seconds`) bounds
+  the rest of the node work — the availability/reveal step's `/v1/status` and
+  `/v1/accounts`, the re-check of a submitted timeout claim, and the
+  re-announcement of a queued win proof, which the miner used to re-POST on every
+  poll while the game's own epoch had not yet ended. Both gates take `0` for the
+  old per-poll behaviour, a fresh miner is due on its first tick, and a failed
+  read is retried at the cadence rather than every half second. Pinned by
+  `tests/unit/test_miner_loop.py::test_the_finality_checkpoint_is_read_once_an_interval`,
+  `tests/unit/test_miner_loop.py::test_the_chain_step_runs_on_its_own_cadence` and
+  `tests/unit/cli/test_miner.py::test_miner_run_passes_the_node_cadence_through`.
 
 ### Changed
 
@@ -66,8 +99,23 @@ following seat finish.
   plies its fixtures were pinned on and mainnet keeps 30, with the 20 its
   Chess960 token was generated with, so neither rules hash moves. Testnet's
   genesis hash becomes
-  `c980c370b4349e809fb35ebbd85f84807deadbe838a8b197d46b6a5c3bd6f98f`. Pinned by
+  `d6fa242eeabdc80cd98f6d6f6270e6235bff9b5f7465bfef437a956e9ad73a4c`. Pinned by
   `tests/unit/test_config.py::test_testnet_requires_twenty_move_games`.
+- **Testnet plays twenty minutes a side (`config.py`, `scripts/make_genesis.py`,
+  `genesis/testnet.json`).** Testnet's standard event is 20+0 and its
+  genesis-registered Chess960 token carries the same clock, so a Chess960 seat is
+  not flagged on a deadline its standard counterpart would have survived. The
+  floor is why the clock had to move with it: the deliberate slow seat
+  (`deploy/synthetic_miner_creation.py`) waits 36 s a move, so 10+0 ran out on its
+  seventeenth move — ply 34, which the new floor abandons as a no-show, settling
+  nothing. Twenty minutes carries it to its thirty-third move, about ply 66.
+  `c960_token()` takes the clock as a parameter that defaults to testnet's, as
+  `min_plies` does; devnet pins the ten minutes its fixtures were generated with
+  (it plays against a fixed fake clock) and mainnet keeps the ten its pinned
+  document was built with, so neither rules hash moves. `C960` is now a 20+0
+  token, and the test fixtures that build a PGN for the shipped networks read the
+  tag from the network instead of a hand-copied `600+0`. Pinned by
+  `tests/unit/test_config.py::test_testnet_plays_twenty_minutes_a_side`.
 - **The docs say the floor has no exemption.** `WHITEPAPER.md` 8.4 and 11.6,
   `PROTOCOL.md` 3.2, 8.4 and 10.4, `README.md` and
   `docs/guides/PLAY_AND_EXPORT.md` (with `scripts/play_miner.py`) now state that
@@ -77,10 +125,16 @@ following seat finish.
 ### Operational
 
 - The testnet chain restarts from the new genesis document: `token-0960` is
-  registered at `min_plies` 40 instead of 20, so the height-0 state and every
-  hash derived from it differ from the chain that is running. Deploy the node,
-  the relay and the web bundle together: all three now hold a sub-floor flag to
-  the same rule.
+  registered at `min_plies` 40 instead of 20 and with a `time_control_initial_ms`
+  of 1,200,000 instead of 600,000, and the standard event's clock is twenty
+  minutes too, so the height-0 state, the rules hash and every hash derived from
+  them differ from the chain that is running. Deploy the node, the relay and the
+  web bundle together: all three now hold a sub-floor flag to the same rule, and
+  the relay reads the new clock from the variant the certificate names.
+- The miners need no flag to pick up the cadence: `--finality-interval-seconds`
+  and `--chain-interval-seconds` default to 15 and 5 in `sccp miner run`, so the
+  containers in `docker-compose.yml` behave as before except that they no longer
+  query the node's checkpoint twice a second each.
 
 ## [0.80.4] - 2026-12-20
 
