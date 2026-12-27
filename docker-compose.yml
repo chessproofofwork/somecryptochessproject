@@ -1,9 +1,7 @@
-# The six-miner testnet deployment: one node, one relay, one bootstrap job, four
-# fixed Stockfish seats (two standard, two Chess960) and the traffic generators
-# that keep the chain in use and seat the slow and GNU Chess role miners. Each
-# variant has its own pair, and the relay matches within a variant, so the fixed
-# four open one standard and one Chess960 game; the two role seats add a second
-# standard-chess game once they are matchable.
+# The four-miner testnet deployment: one node, one relay, one bootstrap job and
+# four Stockfish seats (two standard, two Chess960), kept in use by the traffic
+# generators. Each variant has its own pair, and the relay matches within a
+# variant, so the four open one standard and one Chess960 game.
 # `deploy/bootstrap_testnet_stack.py` builds the funded, registered, matchable
 # chain once; see deploy/README.md and docs/operations/RUNBOOK.md.
 #
@@ -90,7 +88,7 @@ services:
       # Pace blocks at the network's target spacing. A block's timestamp is the
       # wall clock and the difficulty retarget reads it: settling on every poll
       # makes the chain look far faster, so the schedule raises `wins_required`
-      # past what the six-miner roster can win per epoch and no proof settles.
+      # past what the four-miner roster can win per epoch and no proof settles.
       # At one block per `target_block_seconds` the retarget is neutral.
       - --mine-interval-seconds
       - "30"
@@ -173,15 +171,6 @@ services:
       - http://node:8645
       - --engine-path
       - /usr/games/stockfish
-      # Fund the two role seats in block 1. They used to ask the faucet for their
-      # grant when the traffic container started, and on 2026-11-30 neither grant
-      # confirmed inside the deploy's 1 800 s: a pool with nothing to settle drains
-      # one transaction per block (`Mempool.select_transactions`, heartbeat limit),
-      # so the faucet's transfers queued behind the wallets' fundings and the
-      # roster's availability commitments. Spelled out rather than left to the
-      # default so it moves with `traffic`'s `--extra-miners` below.
-      - --seat-count
-      - "2"
     volumes:
       - stack:/stack
     depends_on:
@@ -380,8 +369,8 @@ services:
       - http://node:8645
       - --poll-seconds
       - "2"
-    # Keep ledger work in the pool: an epoch is five blocks and the six-miner
-    # roster can generate up to twelve availability/reveal transactions, but a
+    # Keep ledger work in the pool: an epoch is five blocks and the four-miner
+    # roster can generate up to eight availability/reveal transactions, but a
     # slow or restarted seat can still leave an epoch short. See deploy/README.md.
     depends_on:
       bootstrap:
@@ -423,70 +412,33 @@ services:
     entrypoint: ["python", "/app/deploy/synthetic_testnet_traffic.py"]
     # Unbuffered: this process prints a line per cycle and per retry, and docker
     # compose attaches a pipe, so block buffering hid every one of them. On
-    # 2026-11-30 the deploy read `/stack/synthetic-fleet.json` and found two failed
-    # grants with no explanation in `docker compose logs traffic` -- the grant that
-    # never confirmed had printed its reason into a 4 KiB buffer that never filled.
+    # 2026-11-30 the deploy found two failed grants with no explanation in
+    # `docker compose logs traffic` -- each had printed its reason into a 4 KiB
+    # buffer that never filled.
     environment:
       PYTHONUNBUFFERED: "1"
     command:
       - --node
       - http://node:8645
-      - --relay
-      - http://relay:8646
       # Ordinary wallet usage on top of the drip: it creates ten wallets and funds
       # them, then each cycle picks 2-10, tops up the short ones, sends 1-10 transfers
       # between them and waits for both phases to be mined, then idles for 1-5
       # minutes. It holds no roster slot and builds no blocks; the node admits every
-      # transfer like any wallet's.
+      # transfer like any wallet's. It plays no games and seats no miners: the four
+      # fixed seats are the whole roster.
       #
       # Every twelfth cycle it also fires a burst (80 transfers in five one-second
       # waves, after topping the pool up with the operator key) so a deep mempool
       # and several blocks of backlog are exercised; `--burst-every 0` disables it.
       #
-      # It also seats the two extra miners, with fixed roles rather than a churn:
-      # `synthetic-miner-1` is deliberately slow, so its clock really runs out,
-      # the winning seat submits a bonded timeout_claim, and the timeout path
-      # runs against live evidence; `synthetic-miner-2` plays GNU Chess, so the
-      # roster is not one engine six times. `host_capacity` budgets both against
-      # this VM (two vCPUs after the node, the relay and the three witnesses are
-      # reserved); `--no-extra-miner-churn`
-      # keeps them online so their identities are stable from round to round.
-      #
       # It runs beside the miners rather than on its own VM because its lifetime is
       # the chain's: the deploy starts from empty volumes, so a generator that
       # outlived `docker compose down -v` would send with stale nonces and balances.
-      - --extra-miners
-      - "2"
-      - --max-extra-online
-      - "2"
-      - --no-extra-miner-churn
-      # The clock witnesses the extra seats trust, so a flag on a game they played
-      # can become a claim, and the two independent witness services as fallback
-      # evidence sources.
-      - --witness-key-file
-      - /stack/keys/witness-1.pub
-      - --witness-key-file
-      - /stack/keys/witness-2.pub
-      - --witness-key-file
-      - /stack/keys/witness-3.pub
-      - --witness-url
-      - http://witness-2:8647
-      - --witness-url
-      - http://witness-3:8648
     volumes:
       - stack:/stack
-    # Two `sccp miner run` children, each budgeted 256 MiB by the generator's
-    # own capacity check, plus the wallet pool it funds: the anchor's 512m is
-    # for a single seat.
-    mem_limit: 1g
-    pids_limit: 256
     depends_on:
       bootstrap:
         condition: service_completed_successfully
-      witness-2:
-        condition: service_healthy
-      witness-3:
-        condition: service_healthy
     restart: unless-stopped
 
   miner-1:
@@ -542,7 +494,7 @@ services:
       - http://witness-2:8647
       - --witness-url
       - http://witness-3:8648
-      # 0.5s rather than 0.1s: six seats share two vCPUs with the node, the
+      # 0.5s rather than 0.1s: four seats share two vCPUs with the node, the
       # relay, three witnesses and the traffic generator, and polling is what
       # those seats actually cost when a search is milliseconds long.
       - --poll-seconds
@@ -622,7 +574,7 @@ services:
       - http://witness-2:8647
       - --witness-url
       - http://witness-3:8648
-      # 0.5s rather than 0.1s: six seats share two vCPUs with the node, the
+      # 0.5s rather than 0.1s: four seats share two vCPUs with the node, the
       # relay, three witnesses and the traffic generator, and polling is what
       # those seats actually cost when a search is milliseconds long.
       - --poll-seconds
@@ -705,7 +657,7 @@ services:
       - http://witness-2:8647
       - --witness-url
       - http://witness-3:8648
-      # 0.5s rather than 0.1s: six seats share two vCPUs with the node, the
+      # 0.5s rather than 0.1s: four seats share two vCPUs with the node, the
       # relay, three witnesses and the traffic generator, and polling is what
       # those seats actually cost when a search is milliseconds long.
       - --poll-seconds
@@ -784,7 +736,7 @@ services:
       - http://witness-2:8647
       - --witness-url
       - http://witness-3:8648
-      # 0.5s rather than 0.1s: six seats share two vCPUs with the node, the
+      # 0.5s rather than 0.1s: four seats share two vCPUs with the node, the
       # relay, three witnesses and the traffic generator, and polling is what
       # those seats actually cost when a search is milliseconds long.
       - --poll-seconds

@@ -27,7 +27,7 @@ commands; see [Cost guardrails](#9-cost-guardrails) for the shape of that work.
 | Cloud DNS API and zone | Publishes the one public name. | `dns.googleapis.com`, public zone `proofofchess-com`. |
 | VPC network and subnet | Isolates the VM from the default network. | Custom-mode VPC, one regional subnet. |
 | Firewall rules | Allow node API, operator SSH and optionally the relay. | Ingress `8645`, `22`, optional `8646`. |
-| VM instance | Runs Docker Compose: one node, one relay, three clock witnesses, six miners (four fixed plus a slow seat and a GNU Chess seat) and the synthetic wallet traffic. | Debian 12, `e2-standard-2` (the existing miners VM), 20–30 GB disk. |
+| VM instance | Runs Docker Compose: one node, one relay, three clock witnesses, four miners and the synthetic wallet traffic. | Debian 12, `e2-standard-2` (the existing miners VM), 20–30 GB disk. |
 | Static external IP | Optional stable address for DNS and GitHub variables. | Regional address attached to the VM. |
 | Deploy user and SSH key | Lets the workflow reach the host without GCP credentials. | `sccp` user, key-only SSH. |
 | Docker Engine + Compose plugin | Runs the node, relay and miners. | Installed from Docker's apt repository. |
@@ -161,8 +161,8 @@ gcloud compute firewall-rules create sccp-testnet-node-api \
 
 ### Relay, only if external miners connect
 
-In this deployment every stack miner, including the two traffic-owned role
-seats, runs on the same VM and reaches the relay over the Compose network. Leave
+In this deployment every stack miner runs on the same VM and reaches the relay
+over the Compose network. Leave
 `8646` closed unless someone outside the VM needs to submit proofs through the
 relay:
 
@@ -263,10 +263,9 @@ echo "$STATIC_IP"
 ```
 
 Create the VM. The existing deployment keeps its `e2-standard-2` (2 vCPU / 8 GB)
-shape: four fixed miners plus the two traffic-owned role seats, three clock
-witnesses, the node and the relay share the two cores, with miners searching at
-5 000 nodes per move. The `traffic` service seats both role miners
-(`--extra-miners 2`), and the witnesses are cheap tens of megabytes each. If the
+shape: four miners, three clock witnesses, the node and the relay share the two
+cores, with miners searching at 5 000 nodes per move. The witnesses are cheap
+tens of megabytes each. If the
 logs show the miners starved, move to `e2-standard-4`; the 20 GB balanced disk
 holds the Debian image, Docker layers, the chain database and logs.
 

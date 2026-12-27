@@ -235,7 +235,7 @@ class MinerConfig:
     deployed testnet node at 1.9 s a call, 8.7 s at its worst, while every other
     read a tick makes (``/v1/status``, ``/v1/accounts/{address}``, a session
     list) answers in 0.1-0.2 s. Asking for the checkpoint on every tick meant
-    six miners at two ticks each walked it twelve times a second: the node
+    four miners at two ticks each walked it eight times a second: the node
     saturated, every read queued behind that walk, and a tick took tens of
     seconds -- which a sudden-death clock charges to the seat that was only
     waiting for its own turn. The checkpoint moves once per epoch (five blocks,

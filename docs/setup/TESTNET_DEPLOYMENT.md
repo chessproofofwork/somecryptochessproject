@@ -1,4 +1,4 @@
-# Deploying the six-miner testnet
+# Deploying the four-miner testnet
 
 Every merge to `main` runs
 [`deploy-testnet-miners.yml`](../../.github/workflows/deploy-testnet-miners.yml):
@@ -11,9 +11,8 @@ Every merge to `main` runs
    that took the VM off the network for four days in November 2026;
 3. run `docker compose down -v` (fresh chain), pull the new image and start the
    node, bootstrap, genesis demo check (`seed`), relay, three clock witnesses,
-   two extra role miners (a deliberately slow seat and a GNU Chess seat), four
-   fixed miners (two standard, two Chess960) and the two traffic generators
-   (`drip` and `traffic`, which seats the extra miners);
+   four miners (two standard, two Chess960) and the two traffic generators
+   (`drip` and `traffic`);
 4. run `deploy/check_testnet_stack.py` inside the node container and fail the
    workflow if the node has not reached the bootstrap height, the relay has no
    match, or the relay has no clock witness key (unsigned receipts cannot settle
@@ -144,11 +143,9 @@ matchable once it has a registered key and is not banned, and a clock witness
 counts toward quorum for as long as its record exists. Registration does not
 expire, so there is no match window to extend.
 
-The bootstrap registers the four fixed miners and the three witnesses once. The
-two role seats are funded by the bootstrap in block 1 (`--seat-count`) and
-register themselves when the traffic fleet starts them, from their own keys and
-nonces, so seating them needs no faucet transaction. The `keeper` service keeps a
-fresh or reset chain complete: it polls each fixed seat's account and, when the
+The bootstrap registers the four miners and the three witnesses once. The
+`keeper` service keeps a
+fresh or reset chain complete: it polls each seat's account and, when the
 key is not registered (`/v1/accounts/ADDRESS` reports no `public_key`, or
 `clock_witness: false` for a witness), it posts `register` / `register_witness`
 -- fee only, no bond. A banned key is refused and reported. With every seat
@@ -160,8 +157,8 @@ supported reset.
 
 ## Monthly cost estimate
 
-The stack is six miners (four fixed plus two role seats: a deliberately slow one
-and a GNU Chess one), three clock witnesses, one node, one relay, the one-shot
+The stack is four miners (two standard, two Chess960), three clock witnesses, one
+node, one relay, the one-shot
 bootstrap and seed jobs, and two traffic generators, all small single-threaded
 processes. The existing 2 vCPU / 8 GB VM runs them at 0.5 s polling with 5 000
 nodes per move; the witnesses are cheap tens of megabytes each. A 4 vCPU / 8 GB
@@ -192,7 +189,7 @@ JSON store, so there is nothing else to run at this scale.
 The line items assume the VM runs continuously between deploys; they do not imply
 that matches run continuously. During the roughly 50-minute registration window
 the four fixed miners commit and reveal availability every epoch, the traffic
-generator keeps ordinary wallets and the two role seats active, and the drip
+generator keeps ordinary wallets active, and the drip
 keeps a transfer in the pool. Afterwards the node and transfer traffic remain
 alive, advancing height on heartbeat blocks, but no round opens until the next
 reset. Each deploy also resets the chain,

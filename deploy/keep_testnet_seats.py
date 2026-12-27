@@ -88,9 +88,9 @@ def seat_kind(name: str) -> str | None:
 def discover_seats(keys_dir: Path) -> tuple[Seat, ...]:
     """Every ``witness-N.key`` and ``miner-N.key`` under ``keys_dir``, sorted.
 
-    Other keyfiles a stack may hold -- the faucet's, a role seat's -- are left
-    alone: the keeper registers the fixed seats whose keys it was given and
-    nothing else.
+    Other keyfiles a stack may hold -- the faucet's, for one -- are left alone:
+    the keeper registers the fixed seats whose keys it was given and nothing
+    else.
     """
     seats: list[Seat] = []
     for path in sorted(keys_dir.glob("*.key")):

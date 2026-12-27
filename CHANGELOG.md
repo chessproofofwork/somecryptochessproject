@@ -90,20 +90,51 @@ every five seconds.
   answer that either, so it is retried every 30 s rather than ending the witness,
   which is still a witness for standard chess in the meantime.
 - **Every container is capped in memory and processes
-  (`docker-compose.yml`).** Fifteen services share an `e2-standard-2` with 8 GB
+  (`docker-compose.yml`).** Fourteen services shared an `e2-standard-2` with 8 GB
   and nothing in the file capped one of them, so a service in a loop could grow
   until the guest thrashed, and the kernel's OOM killer picks the largest process
   on the box — here, the node. `mem_limit`/`pids_limit` now sit on the
   `x-sccp-service` anchor (512m/128) with larger caps where the work is: the node
-  3g/512, the relay and the traffic generator 1g/256, `autoheal` 128m/64. They are
-  backstops above what a healthy stack uses — the generator budgets 256 MiB per
-  mining seat — not reservations, and `tests/unit/test_deploy_compose.py` fails if
-  a service leaves the anchor or is capped below that budget.
+  3g/512, the relay 1g/256, `autoheal` 128m/64. They are backstops above what a
+  healthy stack uses — a Stockfish seat needs 256 MiB — not reservations, and
+  `tests/unit/test_deploy_compose.py` fails if a service leaves the anchor or is
+  capped below that.
 - **A witness reports each refusal once and stops at 200 (`witness/service.py`).**
   Refusals were appended per poll with no bound and no de-duplication, so a
   witness that had followed up 1 859 ids serialised 1 859 refusal strings on every
   `/v1/status` read. Identical reasons are now recorded once, and the list is
   capped at `MAX_REFUSALS`.
+
+### Removed
+
+- **The two extra role miners — the deliberately slow seat and the GNU Chess
+  seat — are gone.** They were children of the `traffic` container, priced by a
+  host budget, and the first deploy of the new compose file stopped on them: the
+  budget reads `/proc/meminfo` capped by the container's own cgroup limit
+  (`available_memory_mb`), the traffic container had just been given
+  `mem_limit: 1g`, and `RESERVED_MEMORY_MB` is 1024, so
+  `(1024 - 1024) // 256` left room for 0 of the 2 seats. Rather than size a cap
+  around arithmetic that only ever described the bare VM, both seats are removed:
+  the roster is the four Compose miners (two standard, two Chess960).
+- **What went with them.** `deploy/synthetic_miner_creation.py` (the pool, the
+  `sccp miner run` children, the capacity check and the seat report) and its
+  unit tests; the traffic generator's `--extra-miners`, `--max-extra-online`,
+  `--extra-miner-churn`, `--no-extra-miner-churn`, `--witness-key-file`,
+  `--witness-url` and `--relay` flags, its `extras` plumbing and the
+  `| miners:` segment of its cycle line; the bootstrap's `--seat-count` and the
+  block-1 seat funding; the stack checker's `--fleet`, `--fleet-only`,
+  `--expect-seats`, `--expect-roles` and `--progress-seconds` flags and every
+  `fleet_*` helper; the deploy workflow's "Verify the two extra seats" step; the
+  traffic container's witness flags, its wait on `witness-2`/`witness-3` and its
+  own `mem_limit`/`pids_limit` (back on the anchor, since it no longer runs miner
+  children); and `gnuchess` from the
+  image. There is no `/stack/synthetic-fleet.json` and no `/data/synthetic-miners`
+  any more. The stack check inside the node container is the deploy's only gate
+  again.
+- **The timeout path no longer runs on live evidence.** The slow seat is what
+  made a 10+0 clock really run out inside the deployed stack. Timeouts stay
+  covered by the protocol tests; a flag on the live testnet now means a seat was
+  wedged or starved.
 
 ## [0.80.5] - 2026-12-24
 

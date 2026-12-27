@@ -666,7 +666,7 @@ def test_a_duplicate_block_is_answered_without_writing_or_re_basing_again(
 ) -> None:
     """A block this node already wrote is not ingested a second time.
 
-    Every peer that has a block gossips it, so one height on the six-miner stack
+    Every peer that has a block gossips it, so one height on the four-miner stack
     is several copies of the same block, each asking for a full ingest. What a
     fresh block needs -- the write, the pool re-base and its projection copy, the
     index sync -- is seconds of ``write_lock`` on the live testnet chain, and a

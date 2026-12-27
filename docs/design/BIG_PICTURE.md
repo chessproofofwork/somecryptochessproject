@@ -475,9 +475,10 @@ Rules that follow from it:
   build, so it is not a parameter change but a new engine profile plus a book and
   a legality rule set.
 - `sccp miner` gained `--variant` (and `sccp miner register` with it), which is
-  how the hosted testnet runs its four fixed Stockfish seats (two standard, two
-  Chess960) from one compose file (`docker-compose.yml`); the traffic container
-  seats the slow and GNU Chess role miners as child processes.
+  how the hosted testnet runs its four Stockfish seats (two standard, two
+  Chess960) from one compose file (`docker-compose.yml`). The traffic container
+  used to seat two more role miners (a slow one and a GNU Chess one) as child
+  processes; both were removed in 0.80.6, so the roster is those four seats.
 - The explorer names the variant on every games row, on the game detail page and
   in the account view; each game and miner page links to `#/tokens/<reference>`,
   which shows the token's issuance, top holders, token transactions and proof

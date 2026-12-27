@@ -12,8 +12,8 @@
 > [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md). If this whitepaper and
 > `PROTOCOL.md` disagree, `PROTOCOL.md` wins.
 >
-> **Status.** Protocol v1, the timed relay and the six-miner testnet (four fixed
-> seats plus two traffic-owned role seats) are implemented. So are the variant
+> **Status.** Protocol v1, the timed relay and the four-miner testnet (two
+> standard seats, two Chess960) are implemented. So are the variant
 > assets (Chess960/C960), the constant-product
 > DEX and the ETH↔ZQWX hash-lock bridge, which are exercised on devnet and
 > testnet. Mainnet parameters exist, but no
@@ -2249,7 +2249,7 @@ strong chess. Do not describe a proof as "proof of honest play".
 | SQLite persistence with replayed, snapshot-checked state | Implemented |
 | REST node API, proof settler and CLI | Implemented |
 | Wallet, devnet, multi-miner demo, unit/integration tests | Implemented |
-| Public faucet, deterministic bootstrap and six-miner testnet stack | Implemented |
+| Public faucet, deterministic bootstrap and four-miner testnet stack | Implemented |
 | Variant assets: Chess960/C960, per-variant issuance and per-variant pairing | Implemented |
 | Constant-product DEX: pools, LP shares, swaps, reserves committed in `state_root` | Implemented |
 | ETH↔ZQWX bridge: consensus HTLCs, `EthHtlc` contract and Foundry tests, off-consensus order book, CLI and web flows | Implemented; the deployed ETH contract is operator configuration |

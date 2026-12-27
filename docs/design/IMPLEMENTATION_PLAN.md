@@ -49,8 +49,8 @@ The reference implementation covers the full wallet-to-block path:
   restores, opens, funds, sends and exports the CLI's keyfile, plus DEX and
   Bridge pages, served beside a landing page from the hosted origins. The
   legacy Play route is hidden and unsupported.
-- A funded six-miner testnet (four fixed seats plus two traffic-owned role
-  seats) with a public faucet, deterministic bootstrap, Docker Compose stack,
+- A funded four-miner testnet (two standard seats, two Chess960) with a public
+  faucet, deterministic bootstrap, Docker Compose stack,
   automated deploy workflow and operator runbooks. The stack still resets on
   every deploy.
 

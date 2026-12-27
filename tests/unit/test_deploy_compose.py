@@ -127,20 +127,26 @@ def _service_arguments(text: str, entrypoint: str) -> list[str]:
     return arguments
 
 
-def test_the_bootstrap_funds_as_many_seats_as_the_traffic_asks_for() -> None:
-    """Two numbers in two services: the chain pays for exactly the seats run.
+def test_the_traffic_container_seats_no_miners_of_its_own() -> None:
+    """The four fixed seats are the whole roster.
 
-    The bootstrap's `--seat-count` funds the role seats in block 1 and the traffic
-    container's `--extra-miners` seats them. A bootstrap that funded fewer leaves
-    a seat asking the faucet at run time -- the 2026-11-30 failure -- and one that
-    funded more pays for accounts nothing runs.
+    The traffic container used to seat two role miners (a deliberately slow one
+    and GNU Chess) as ``sccp miner run`` children, funded by the bootstrap's
+    ``--seat-count``. On 2026-12-27 the host budget for them read the container's
+    own ``mem_limit`` and left room for none, and the deploy failed on a step
+    whose only purpose was those two seats; both were removed. A compose file
+    that asked for them again would fail the same way, so this pins their
+    absence on both sides: no ``--extra-miners`` to seat them, no ``--seat-count``
+    to fund them.
     """
     text = COMPOSE.read_text(encoding="utf-8")
     funded = _service_arguments(text, BOOTSTRAP)
     seated = _service_arguments(text, TRAFFIC)
 
-    assert funded[funded.index("--seat-count") + 1] == "2"
-    assert seated[seated.index("--extra-miners") + 1] == "2"
+    assert "--extra-miners" not in seated
+    assert "--seat-count" not in funded
+    # The traffic generator plays no games, so it needs no relay either.
+    assert "--relay" not in seated
 
 
 def test_the_keeper_command_speaks_the_flags_the_keeper_accepts() -> None:
@@ -193,15 +199,8 @@ def test_the_traffic_command_speaks_the_flags_the_generator_accepts(
 
     options = captured["options"]
     assert isinstance(options, traffic.Options)
-    assert (options.node, options.relay) == ("http://node:8645", "http://relay:8646")
-    # The two extra roles are seated, kept up, and given the witness keys a claim
-    # needs: the slow seat produces flags and the alternate engine diversifies the
-    # roster, so neither is a churn demo here.
-    assert options.extra_miners == 2
-    assert options.max_extra_online == 2
-    assert options.extra_miner_churn is False
-    assert options.witness_key_files == traffic.EXTRA_WITNESS_KEY_FILES
-    assert options.witness_urls == ("http://witness-2:8647", "http://witness-3:8648")
+    assert argv == ["--node", "http://node:8645"]
+    assert options.node == "http://node:8645"
 
 
 def test_the_public_relay_builds_its_roster_from_the_chain() -> None:
@@ -224,9 +223,9 @@ def test_the_stack_runs_three_clock_witnesses() -> None:
     for name in ("witness-2:", "witness-3:"):
         assert name in text, f"{name} service is missing"
     for index in (1, 2, 3):
-        # Four miners, two witness services and the extra miner fleet each read
-        # the public key file.
-        assert text.count(f"/stack/keys/witness-{index}.pub") == 7
+        # Four miners, the relay and the two witness services each read the
+        # public key file.
+        assert text.count(f"/stack/keys/witness-{index}.pub") == 6
     assert text.count("- --relay-witness-key-file") == 18
     assert (
         _option_arguments(text, "--witness-url")
@@ -234,7 +233,7 @@ def test_the_stack_runs_three_clock_witnesses() -> None:
             "http://witness-2:8647",
             "http://witness-3:8648",
         ]
-        * 5
+        * 4
     )
     assert "8647:8647" not in text and "8648:8648" not in text, (
         "the witnesses are internal evidence sources, not a published API"
@@ -448,10 +447,9 @@ def test_every_service_is_bounded_in_memory_and_processes() -> None:
     assert _effective_limit(text, "node", "mem_limit") >= 2048
     assert _effective_limit(text, "node", "pids_limit") >= 256
 
-    # The traffic generator budgets 256 MiB for each `sccp miner run` seat it
-    # starts (`host_capacity`): a seat at or below that is a healthy miner the
-    # kernel kills, and `traffic` runs two of them as children.
-    for name in ("miner-1", "miner-2", "miner-3", "miner-4", "traffic"):
+    # The four Stockfish seats are the ones a live game runs in: a cap at or
+    # below 256 MiB is a healthy miner the kernel kills mid-search.
+    for name in ("miner-1", "miner-2", "miner-3", "miner-4"):
         assert _effective_limit(text, name, "mem_limit") >= 512, (
-            f"{name} is capped below the 256 MiB per-seat budget plus its own work"
+            f"{name} is capped below the 256 MiB one engine needs plus its own work"
         )

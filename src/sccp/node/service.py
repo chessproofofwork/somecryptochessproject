@@ -1889,8 +1889,8 @@ class NodeService:
     def _already_ingested(self, digest: str) -> bool:
         """Whether this node holds ``digest`` *and* has persisted it.
 
-        Every peer that has a block sends it, so six miners on one height are six
-        copies of the same block. ``chain.has`` alone is not the answer: a block
+        Every peer that has a block sends it, so four miners on one height are
+        four copies of the same block. ``chain.has`` alone is not the answer: a block
         reached through the orphan pool is connected by its parent's ingest and
         never persisted itself, and that write is still owing when its duplicate
         arrives.
