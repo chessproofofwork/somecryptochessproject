@@ -60,6 +60,16 @@ class WitnessError(SccpError, RuntimeError):
     """The witness could not observe or sign a match safely."""
 
 
+MAX_REFUSALS = 200
+"""How many distinct refusal reasons ``status()`` keeps.
+
+The first of each distinct reason is what makes a refusal visible; the list is
+also served over HTTP by ``/v1/status``, so it is capped. A witness that spent
+2026-12-27 asking the relay about 1 859 forgotten matches carried one reason per
+id in every status response.
+"""
+
+
 @dataclass(slots=True)
 class WitnessMatch:
     """What one witness has observed and signed for one match."""
@@ -155,6 +165,9 @@ class WitnessService:
         self._lock = Lock()
         self._matches: dict[str, WitnessMatch] = {}
         self._refusals: list[str] = []
+        self._refusal_index: set[str] = set()
+        """Every reason already recorded, so the check is not a scan of the list."""
+
         self._polls = 0
         self._last_poll_at: float | None = None
 
@@ -226,7 +239,7 @@ class WitnessService:
                     "co-sign its own game"
                 )
                 with self._lock:
-                    state.closed = state.closed or view.status == "finished"
+                    state.closed = state.closed or view.status in ("finished", "abandoned")
                 continue
             try:
                 bundle = self._fetch_bundle(match_id)
@@ -241,9 +254,9 @@ class WitnessService:
             except SccpError as exc:
                 self._refuse(f"{match_id}: {exc}")
             with self._lock:
-                finished = view.status == "finished"
+                ended = view.status in ("finished", "abandoned")
                 settled = state.flag is not None and state.checkpoint is not None
-                state.closed = state.closed or settled or (finished and state.flag is None)
+                state.closed = state.closed or settled or (ended and state.flag is None)
         with self._lock:
             self._polls += 1
             self._last_poll_at = self._clock()
@@ -268,12 +281,45 @@ class WitnessService:
                 if match_id not in known and not state.closed
             ]
         for match_id in waiting:
-            follow_up = self._http.get(f"{self.relay_url}/v1/matches/{match_id}")
-            if follow_up.status_code == 404:
-                continue
-            follow_up.raise_for_status()
-            views.append(MatchView.model_validate(follow_up.json()))
+            follow_up = self._follow_up(match_id)
+            if follow_up is not None:
+                views.append(follow_up)
         return views
+
+    def _follow_up(self, match_id: str) -> MatchView | None:
+        """One known match's view, or ``None`` when the relay cannot give it.
+
+        A 404 is the answer for every session the relay has pruned or forgotten
+        (``closed_session_history``; a store reset), and it is final: nothing
+        about that match can change on the relay again, so the entry is closed
+        and never asked for again. It used to be skipped but *not* closed, so
+        every poll re-asked about every forgotten id forever -- on 2026-12-27 the
+        relay logged 13 366 answers of 404 in one minute for the same 1 859 ids
+        from two witnesses and a miner, and the testnet guest stopped answering.
+
+        Any other failure is one match's problem, not the poll's: it is recorded
+        and the match stays open, so a single unreadable id cannot stop this
+        witness from signing every other game.
+        """
+        try:
+            response = self._http.get(f"{self.relay_url}/v1/matches/{match_id}")
+        except httpx.HTTPError as exc:
+            self._refuse(f"{match_id}: cannot follow up on {self.relay_url}: {exc}")
+            return None
+        if response.status_code == 404:
+            with self._lock:
+                state = self._matches.get(match_id)
+                if state is not None:
+                    state.closed = True
+            return None
+        if response.status_code >= 400:
+            self._refuse(f"{match_id}: the relay answered {response.status_code} on a follow-up")
+            return None
+        try:
+            return MatchView.model_validate(response.json())
+        except ValueError as exc:
+            self._refuse(f"{match_id}: the relay returned an unreadable match: {exc}")
+            return None
 
     def _fetch_bundle(self, match_id: str) -> ClockBundle | None:
         """The relay's clock bundle for ``match_id``, or ``None`` if it has none."""
@@ -498,8 +544,10 @@ class WitnessService:
 
     def _refuse(self, reason: str) -> None:
         with self._lock:
-            if reason not in self._refusals:
-                self._refusals.append(reason)
+            if reason not in self._refusal_index:
+                self._refusal_index.add(reason)
+                if len(self._refusals) < MAX_REFUSALS:
+                    self._refusals.append(reason)
 
 
 def evidence_window(receipts: Sequence[MoveReceipt]) -> tuple[MoveReceipt, ...]:

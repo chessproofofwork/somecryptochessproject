@@ -250,6 +250,15 @@ Restarting the node replays SQLite from the last snapshot. Restarting the relay
 replays its JSON store. Do not delete `/stack/relay.json`: the bootstrap writes it
 from the chain and the relay needs the matching beacon and roster.
 
+Every container is capped in memory and processes (`mem_limit`/`pids_limit` on
+the `x-sccp-service` anchor in `docker-compose.yml`, with larger caps for the
+node and the relay). The caps are backstops for a runaway, not reservations, and
+the anchor carries the reasoning; `tests/unit/test_deploy_compose.py` pins them
+against the 256 MiB per-seat budget in [Synthetic traffic](#synthetic-traffic). A
+container killed with status `137` is the cap doing its job — `docker compose
+logs` for the service shows what it was doing when it reached it. `docker stats`
+is the quickest read on how much room is left on the guest.
+
 ## The stack will not start
 
 `docker compose up` reporting `container ... is unhealthy` with every other
@@ -421,7 +430,12 @@ pool is empty, and height keeps moving even when no proof does.
 - **A miner's proofs are all refused with "committed no availability":** that
   miner was not running two epochs earlier, so it has no commitment for this
   epoch. Availability is committed `availability_lead` epochs ahead; the miner
-  rejoins the roster by itself one epoch after it starts committing.
+  rejoins the roster by itself one epoch after it starts committing. Its reveal
+  for the epoch it cannot play is refused once and then skipped: the commitment
+  it needs is mined in epoch `E - availability_lead`, so no later block can add
+  one, and the pair is asked about again when the chain moves on. Expect one
+  `epoch pipeline:` refusal per epoch until the roster catches up, not one every
+  chain tick.
 - **A transaction never confirms:** check `GET /v1/mempool` and the node log.
   The pool expires transactions after the network's TTL; resubmit after the
   expiry if the sender still has the nonce.

@@ -15,8 +15,16 @@ from sccp.chess.pgn import validate_pgn
 from sccp.chess.rulesets import chess960_start_fen, ruleset_for
 from sccp.chess.variants import board_for_variant
 from sccp.config import C960, DEVNET
-from sccp.errors import EpochPipelineError, RelayError
-from sccp.miner.engine_miner import EngineMiner, MinerConfig, NodeClient, RelayClient
+from sccp.errors import EpochPipelineError, MinerError, RelayError, RelayNotFound, RelayUnavailable
+from sccp.miner.engine_miner import (
+    CHAIN_INTERVAL_SECONDS,
+    FOLLOW_UP_BACKOFF_SECONDS,
+    PROOF_RETRY_ATTEMPTS,
+    EngineMiner,
+    MinerConfig,
+    NodeClient,
+    RelayClient,
+)
 from sccp.miner.epoch_pipeline import PipelineAction
 from sccp.miner.matchmaker import MatchView
 from sccp.protocol.clocks import time_control_for
@@ -48,6 +56,9 @@ class _StubRelay:
     closed: bool = False
     filter_open: bool = False
     status_queries: list[tuple[str, ...] | None] = field(default_factory=list)
+    match_error: Exception | None = None
+    transcript_error: Exception | None = None
+    follow_ups: list[str] = field(default_factory=list)
 
     def _guard(self) -> None:
         if self.fail is not None:
@@ -63,6 +74,9 @@ class _StubRelay:
     def match(self, match_id: str) -> MatchView:
         self._guard()
         assert match_id == self.view.matchup.match_id
+        self.follow_ups.append(match_id)
+        if self.match_error is not None:
+            raise self.match_error
         return self.view
 
     def join(self, match_id: str, *, seat: str, public_key: str, signature: str) -> MatchView:
@@ -130,6 +144,8 @@ class _StubRelay:
 
     def transcript(self, match_id: str) -> Any:
         self._guard()
+        if self.transcript_error is not None:
+            raise self.transcript_error
         if self.transcript_doc is None:
             raise RelayError("no transcript")
         return self.transcript_doc
@@ -895,3 +911,149 @@ def test_a_relay_outage_keeps_what_the_pipeline_submitted(protocol_accounts: Any
     assert tick.observed == 0
     assert tick.pipeline == (action,)
     assert any("relay unavailable" in reason for reason in tick.refusals)
+
+
+def test_a_follow_up_that_is_not_answered_is_backed_off(protocol_accounts: Any) -> None:
+    """A follow-up that times out is retried after a doubling wait, not per tick.
+
+    The relay answering the filtered listing but not one id is a different
+    failure from a 404: the match may still be ours to co-sign, so the miner
+    asks again -- after a wait, because asking on every tick about every known
+    id is what froze the guest on 2026-12-27 (13 366 requests a minute).
+    """
+    alice, bob = protocol_accounts["alice"], protocol_accounts["bob"]
+    relay = _StubRelay(_view(alice.address, bob.address), filter_open=True)
+    now = {"ms": 0}
+    miner = _miner(protocol_accounts, relay, clock=lambda: now["ms"])
+    assert miner.run_once().joined == (MATCH_ID,)
+    relay.follow_ups.clear()
+    relay.view = relay.view.model_copy(update={"status": "finished"})
+    relay.match_error = RelayUnavailable("cannot reach http://relay/v1/matches: timed out")
+
+    first = miner.run_once()
+    assert relay.follow_ups == [MATCH_ID]
+    assert any("did not answer" in reason for reason in first.refusals)
+    assert miner.matches[MATCH_ID].refused is False, "a timeout is not a refusal"
+
+    for _ in range(5):
+        miner.run_once()
+    assert relay.follow_ups == [MATCH_ID], "no request inside the wait"
+
+    wait_ms = int(FOLLOW_UP_BACKOFF_SECONDS * 1000)
+    now["ms"] += wait_ms - 1
+    miner.run_once()
+    assert relay.follow_ups == [MATCH_ID]
+    now["ms"] += 1
+    miner.run_once()
+    assert relay.follow_ups == [MATCH_ID, MATCH_ID]
+
+    # The second failure doubles the wait: 5 s is no longer enough.
+    now["ms"] += wait_ms
+    miner.run_once()
+    assert relay.follow_ups == [MATCH_ID, MATCH_ID]
+    now["ms"] += wait_ms
+    miner.run_once()
+    assert relay.follow_ups == [MATCH_ID, MATCH_ID, MATCH_ID]
+    assert miner.matches[MATCH_ID].refused is False
+
+
+def test_a_follow_up_refused_with_404_is_never_asked_again(protocol_accounts: Any) -> None:
+    """The relay pruned the session, so the match is closed and refused once.
+
+    The relay keeps only ``CLOSED_SESSION_HISTORY`` closed sessions; the ids it
+    forgets answer 404 for ever. Re-asking on every tick is what turned a few
+    hundred pruned sessions into a flood on 2026-12-27.
+    """
+    alice, bob = protocol_accounts["alice"], protocol_accounts["bob"]
+    relay = _StubRelay(_view(alice.address, bob.address), filter_open=True)
+    now = {"ms": 0}
+    miner = _miner(protocol_accounts, relay, clock=lambda: now["ms"])
+    assert miner.run_once().joined == (MATCH_ID,)
+    relay.follow_ups.clear()
+    relay.view = relay.view.model_copy(update={"status": "finished"})
+    # No "404" anywhere in the message: the miner keys off the error's type.
+    relay.match_error = RelayNotFound(f"the relay has no match {MATCH_ID}")
+
+    first = miner.run_once()
+    assert relay.follow_ups == [MATCH_ID]
+    assert miner.matches[MATCH_ID].refused
+    assert any(MATCH_ID in reason for reason in first.refusals)
+
+    for _ in range(5):
+        now["ms"] += 60_000
+        tick = miner.run_once()
+        assert tick.refusals == ()
+    assert relay.follow_ups == [MATCH_ID], "a refused match must not be followed up again"
+
+
+def test_a_proof_the_node_keeps_refusing_is_backed_off(protocol_accounts: Any) -> None:
+    """An early proof is queued, but a refusal that never clears is not hammered.
+
+    The node's refusal names the height the proof becomes usable at, and the
+    miner used to re-POST every queued proof on every chain interval for ever,
+    with the node answering 400 each time and nothing logged about it. The proof
+    stays queued -- the epoch still has to close -- but the wait between attempts
+    doubles and the refusal is reported once.
+    """
+    alice, bob = protocol_accounts["alice"], protocol_accounts["bob"]
+    relay = _StubRelay(_view(alice.address, bob.address))
+    node = _StubNode(
+        error=(
+            "proof references epoch 3, which ends at height 19; settlement starts at height "
+            "20 and the next block is 19"
+        )
+    )
+    now = {"ms": 0}
+    miner = _miner(protocol_accounts, relay, clock=lambda: now["ms"], node=node)
+    proof = _proof()
+
+    for _ in range(PROOF_RETRY_ATTEMPTS):
+        assert not miner._announce_proof(proof)
+    assert node.attempts == [proof.proof_id] * PROOF_RETRY_ATTEMPTS
+    assert list(miner.pending_proofs) == [proof.proof_id]
+    assert sum("keeps refusing" in reason for reason in miner.refusals) == 1
+
+    interval_ms = int(CHAIN_INTERVAL_SECONDS * 1000)
+    assert not miner._announce_proof(proof)
+    assert len(node.attempts) == PROOF_RETRY_ATTEMPTS, "no request inside the wait"
+    now["ms"] += 2 * interval_ms
+    assert not miner._announce_proof(proof)
+    assert len(node.attempts) == PROOF_RETRY_ATTEMPTS + 1
+    assert sum("keeps refusing" in reason for reason in miner.refusals) == 1
+
+    # The wait doubled, so one interval is not enough this time.
+    now["ms"] += interval_ms
+    assert not miner._announce_proof(proof)
+    assert len(node.attempts) == PROOF_RETRY_ATTEMPTS + 1
+    now["ms"] += 3 * interval_ms
+    assert not miner._announce_proof(proof)
+    assert len(node.attempts) == PROOF_RETRY_ATTEMPTS + 2
+
+    # Once the chain reaches the settlement height the proof goes in as usual.
+    node.error = None
+    now["ms"] += 100 * interval_ms
+    assert miner._announce_proof(proof)
+    assert miner.pending_proofs == {}
+    assert miner._proof_retry == {}
+
+
+def test_a_pruned_transcript_is_refused_instead_of_asked_for_again(
+    protocol_accounts: Any,
+) -> None:
+    """A transcript the relay has forgotten cannot become a proof; say so once.
+
+    Both seats have to have co-signed before a transcript exists, so a finished
+    match can outlive its session. A 404 is then final, and it used to surface
+    as an ordinary relay failure -- the same id, every tick, for hours.
+    """
+    alice, bob = protocol_accounts["alice"], protocol_accounts["bob"]
+    relay = _StubRelay(_view(alice.address, bob.address))
+    miner = _miner(protocol_accounts, relay)
+    assert miner.run_once().joined == (MATCH_ID,)
+    state = miner.matches[MATCH_ID]
+    relay.transcript_error = RelayNotFound(f"GET /v1/matches/{MATCH_ID}/transcript -> 404")
+
+    with pytest.raises(MinerError, match="pruned"):
+        miner._transcript(state)
+
+    assert state.refused

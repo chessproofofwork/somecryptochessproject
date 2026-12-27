@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+from collections.abc import Callable
 from pathlib import Path
 from threading import Event, Thread
 from typing import Annotated
@@ -29,6 +31,54 @@ from ._support import (
     _submit_transaction,
     _witness_keys,
 )
+
+POLL_LEARN_SECONDS = 30.0
+"""How long a witness waits before re-reading the node's token registry.
+
+The registry is what teaches a witness a custom token's time control. A node
+that is replaying ``chain.sqlite`` answers nothing for minutes, and that used to
+be the end of ``witness run``: the read ran before the API bound its port, so
+the process exited and the container restarted in a loop whose only trace was a
+healthcheck reporting `connection refused`.
+"""
+
+
+def _poll_forever(
+    service: WitnessService,
+    stop: Event,
+    poll_seconds: float,
+    learn: Callable[[], bool] | None = None,
+    learn_seconds: float = POLL_LEARN_SECONDS,
+) -> None:
+    """Poll the relay until ``stop`` is set, retrying ``learn`` until it is done.
+
+    ``learn`` is asked for a token registry and returns whether it has one;
+    ``False`` is retried every ``learn_seconds`` rather than on every poll. The
+    first round runs before the first wait, so the API is bound and answering
+    ``/v1/status`` the moment the server starts: the poll used to run before
+    uvicorn bound the port, where a slow or failing round kept the port unopened
+    for as long as it lasted.
+    """
+    learn_at = 0.0
+    while True:
+        if learn is not None and time.monotonic() >= learn_at:
+            if learn():
+                learn = None
+            else:
+                learn_at = time.monotonic() + learn_seconds
+        try:
+            signed = service.poll()
+        except Exception as exc:
+            # ``poll`` swallows relay trouble itself, so anything reaching
+            # here is a bug. Letting it end the thread would leave the API
+            # up and answering /v1/status while nothing was ever signed
+            # again -- a witness that looks healthy and attests to nothing.
+            typer.echo(f"witness poll failed: {exc}", err=True)
+        else:
+            for match_id in signed:
+                typer.echo(f"signed receipts for {match_id}", err=True)
+        if stop.wait(poll_seconds):
+            return
 
 
 @witness_app.command("register")
@@ -128,6 +178,11 @@ def witness_run(
     signatures the witness checks before adding its own. A receipt carrying no
     signature at all is signed anyway and reported: that is a relay running
     without ``--witness-key``, which attests to nothing on its own.
+
+    ``--node`` names the node whose ``/v1/tokens`` registry teaches this witness
+    the chain's custom tokens. A node that cannot answer does not end the
+    command: the API binds first and the registry is asked for again every 30 s,
+    which is what a node replaying ``chain.sqlite`` needs.
     """
     if poll_seconds <= 0:
         _fail("--poll-seconds must be positive", code=2)
@@ -136,13 +191,11 @@ def witness_run(
     wallet = _run(lambda: load_wallet(key, passphrase))
     _check_network(ctx, network, wallet.network)
     trusted = dict(_witness_keys(params, relay_witness_key or [], relay_witness_key_file or []))
-    variants = _node_variants(node, params) if node is not None else None
     service = WitnessService(
         params,
         wallet.signer,
         relay_url=relay,
         relay_keys=trusted,
-        variants=variants,
     )
     state = service.status()
     typer.echo(
@@ -151,13 +204,27 @@ def witness_run(
     )
     stop = Event()
 
-    def follow() -> None:  # pragma: no cover - runs in the uvicorn process
-        while not stop.wait(poll_seconds):
-            for match_id in service.poll():
-                typer.echo(f"signed receipts for {match_id}", err=True)
+    def learn_tokens() -> bool:
+        """Read the node's token registry; a node that cannot answer is retried."""
+        if node is None:
+            return True
+        try:
+            service.variants = _node_variants(node, params)
+        except typer.Exit:
+            # ``_node_variants`` has already said why on stderr. The witness is
+            # still a witness without custom tokens -- it audits standard chess
+            # -- so it serves, and asks again.
+            typer.echo(f"witness has no token registry yet; retrying {node}/v1/tokens", err=True)
+            return False
+        return True
 
-    service.poll()
-    thread = Thread(target=follow, name="witness-poll", daemon=True)
+    thread = Thread(
+        target=_poll_forever,
+        args=(service, stop, poll_seconds),
+        kwargs={"learn": learn_tokens},
+        name="witness-poll",
+        daemon=True,
+    )
     thread.start()
     import uvicorn
 

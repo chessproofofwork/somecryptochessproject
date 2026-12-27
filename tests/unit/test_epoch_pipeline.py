@@ -45,6 +45,7 @@ class _StubNode:
     nonce: int = 0
     public_key: str | None = "pk"
     reject: str | None = None
+    reveal_reject: str | None = None
     balance: int = 10**12
     network: str = TESTNET.network_id
     mined: bool = False
@@ -68,6 +69,8 @@ class _StubNode:
     def submit_transaction(self, tx: Transaction) -> dict[str, object]:
         if self.reject is not None:
             raise RelayError(self.reject)
+        if self.reveal_reject is not None and tx.type is TxType.REVEAL:
+            raise RelayError(self.reveal_reject)
         self.submitted.append(tx)
         self.known.add(txid(tx))
         return {"txid": txid(tx)}
@@ -272,6 +275,70 @@ def test_a_node_rejection_is_reported_as_a_pipeline_error(
 
     assert "the node rejected the availability" in str(caught.value)
     assert pipeline.pending == {}
+
+
+def test_a_reveal_the_chain_holds_no_availability_for_is_not_repeated(
+    pipeline: EpochPipeline, node: _StubNode
+) -> None:
+    """The window cannot gain the commitment the chain says is missing.
+
+    Availability for epoch ``E`` is mined in a block of epoch ``E -
+    availability_lead`` or earlier, so once the chain is in ``E - 1`` nothing can
+    add one. Re-POSTing the reveal every chain tick (five seconds) is what
+    miner-1 did after the 2026-12-27 reset, for the rest of an epoch it had
+    never committed availability for.
+    """
+
+    def refusal(epoch: int) -> str:
+        return (
+            'POST /v1/tx -> 400: {"detail": "transaction rejected (registration): '
+            f'{pipeline.address} committed no availability for epoch {epoch}"}}'
+        )
+
+    node.reveal_reject = refusal(OPEN_EPOCH + 1)
+
+    with pytest.raises(EpochPipelineError) as caught:
+        pipeline.step()
+    assert "committed no availability" in str(caught.value)
+    assert [tx.type for tx in node.submitted] == [TxType.AVAILABILITY]
+
+    # Asked once, not once per chain tick: the answer cannot change this epoch.
+    assert pipeline.step() == ()
+    assert [tx.type for tx in node.submitted] == [TxType.AVAILABILITY]
+
+    # The next epoch is a fresh window, and is attempted again.
+    node.height = OPEN_HEIGHT + TESTNET.epoch_length
+    node.reveal_reject = refusal(OPEN_EPOCH + 2)
+    with pytest.raises(EpochPipelineError):
+        pipeline.step()
+    assert [tx.type for tx in node.submitted] == [TxType.AVAILABILITY, TxType.AVAILABILITY]
+
+
+def test_a_refusal_the_chain_can_still_change_is_attempted_again(
+    pipeline: EpochPipeline, node: _StubNode
+) -> None:
+    """A nonce the node is still carrying can clear inside the same window.
+
+    Only the refusals in ``WINDOW_REFUSALS`` are final. Everything else -- here
+    a pending transaction holding the nonce this tick picked -- is a live
+    condition that the next tick must be free to retry.
+    """
+    node.reject = (
+        "POST /v1/tx -> 400: transaction rejected (nonce): "
+        "sccpt1... already has a pending transaction with nonce 0"
+    )
+
+    with pytest.raises(EpochPipelineError):
+        pipeline.step()
+    assert node.submitted == []
+
+    node.reject = None
+    actions = pipeline.step()
+
+    assert [(action.kind, action.epoch) for action in actions] == [
+        (TxType.AVAILABILITY.value, OPEN_EPOCH + TESTNET.availability_lead),
+        (TxType.REVEAL.value, OPEN_EPOCH + 1),
+    ]
 
 
 @pytest.mark.parametrize("secret", ["zz" * 32, "11" * 31, ""])

@@ -1255,7 +1255,10 @@ class Matchmaker:
                     f"match {match_id} is {session.status.value}, not open for joining"
                 )
             seat = _seat_colour(session, request.seat)
-            registered = self._public_keys[request.seat]
+            # A session may name an address this relay holds no key for: a bad
+            # request, not a crash (the dict index used to answer 500).
+            if (registered := self._public_keys.get(request.seat)) is None:
+                raise RelayError(f"{request.seat} is not registered on {self.params.network_id}")
             if request.public_key != registered:
                 raise RelayError(f"public key does not match the registered key for {request.seat}")
             try:
@@ -1419,8 +1422,10 @@ class Matchmaker:
             seat = _seat_colour(session, request.seat)
             if seat in session.result.result_signatures:
                 raise RelayError(f"{request.seat} has already signed match {match_id}")
+            if (registered := self._public_keys.get(request.seat)) is None:
+                raise RelayError(f"{request.seat} is not registered on {self.params.network_id}")
             try:
-                key = hybrid_public_key(self._public_keys[request.seat])
+                key = hybrid_public_key(registered)
             except (KeyEncodingError, ValueError) as exc:
                 raise RelayError(f"registered key for {request.seat} is malformed: {exc}") from None
             if not hybrid_verify_domain(

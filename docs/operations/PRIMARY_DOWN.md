@@ -289,7 +289,10 @@ that matches run; see [`CHAIN_STALLED.md`](CHAIN_STALLED.md).
 2. The host watchdog above, so a NIC that loses DHCP recovers by itself instead
    of waiting for a human. A disk and memory alert on the VM is still missing:
    both failures present as "the API is down" and both are visible an hour early
-   in `df -h` and `free -m`.
+   in `df -h` and `free -m`. Every container is capped in memory and processes
+   (`mem_limit`/`pids_limit` in `docker-compose.yml`) as a backstop, so one
+   runaway service is now a restart rather than a guest that stops answering —
+   the alert is still what tells you it happened.
 3. Leave `restart: unless-stopped` and the reserved IP alone. They are why a
    reboot is boring.
 4. Do not add a second process to this VM. It already carries the chain, six

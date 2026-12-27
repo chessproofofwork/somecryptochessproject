@@ -42,6 +42,7 @@ from sccp.errors import (
     EpochPipelineError,
     MinerError,
     RelayError,
+    RelayUnavailable,
     SccpError,
 )
 from sccp.miner.clients import (
@@ -50,6 +51,7 @@ from sccp.miner.clients import (
     NodeClient,
     RelayClient,
     RelayPool,
+    is_gone,
 )
 from sccp.miner.epoch_pipeline import EpochPipeline, PipelineAction, TimeoutClaimAction
 from sccp.protocol.clocks import (
@@ -103,6 +105,34 @@ FINALITY_INTERVAL_SECONDS = 15.0
 
 CHAIN_INTERVAL_SECONDS = 5.0
 """Default seconds between the miner's own node reads and submissions."""
+
+FOLLOW_UP_BACKOFF_SECONDS = 5.0
+"""First wait before re-reading a match whose follow-up did not answer.
+
+A follow-up that is *refused* (404) is final and the match is dropped from the
+poll. A follow-up that merely failed -- a timeout, a 502, a relay under load --
+is not: the session is still ours and its result still has to be co-signed, so
+the miner keeps the match and only asks again after a wait that doubles per
+failure. Without that wait a relay that answers the list but times out on
+follow-ups costs one request per stale id per tick, which is the shape the
+2026-12-27 wedge took (1 859 ids, 13 366 requests in a minute).
+"""
+
+FOLLOW_UP_MAX_BACKOFF_SECONDS = 300.0
+"""Longest wait between follow-ups of one match (five minutes)."""
+
+PROOF_RETRY_ATTEMPTS = 3
+"""How often a proof the node calls *too early* is re-announced before backing off.
+
+The node refuses a proof whose epoch has not ended yet with a *retryable*
+message, and the miner re-announces it after :attr:`chain_interval_seconds`.
+That is the right behaviour while the chain is moving; it is a request storm if
+the chain has stalled, so after a few attempts the wait doubles instead of
+staying at one request per proof per chain interval.
+"""
+
+PROOF_RETRY_MAX_BACKOFF_SECONDS = 300.0
+"""Longest wait between re-announcements of a proof the node keeps refusing."""
 
 
 def monotonic_ms() -> int:
@@ -315,6 +345,10 @@ class MatchState:
     result_signed: bool = False
     finished: bool = False
     refused: bool = False
+    follow_up_failures: int = 0
+    """Consecutive follow-ups of this match that did not answer."""
+    next_follow_up_ms: int = 0
+    """When the next follow-up is due; see :data:`FOLLOW_UP_BACKOFF_SECONDS`."""
 
     @property
     def opponent_seat(self) -> Color:
@@ -429,6 +463,11 @@ class EngineMiner:
         self.books: dict[str, ReceiptBook] = {}
         self._witness_clients: dict[str, RelayClient] = {}
         self.refusals: list[str] = []
+        self._refusal_index: set[str] = set()
+        """The reasons already in :attr:`refusals`, so the check is not a scan."""
+        self._proof_retry: dict[str, tuple[int, int]] = {}
+        """``proof_id -> (attempts, next_attempt_ms)`` for proofs the node refused."""
+
         self._last_finality_attestation: tuple[int, str] | None = None
         """The checkpoint this process last signed, so one poll does not resign it."""
         self._last_finality_ms: int | None = None
@@ -521,7 +560,8 @@ class EngineMiner:
         a refused availability submission froze the testnet while every miner
         looked healthy, because a refusal was recorded and never surfaced.
         """
-        if reason not in self.refusals:
+        if reason not in self._refusal_index:
+            self._refusal_index.add(reason)
             self.refusals.append(reason)
             logger.warning("miner refused: %s", reason)
 
@@ -600,6 +640,16 @@ class EngineMiner:
         finished games from serializing all of them on every miner tick. A match
         this miner already knows is followed up by id once it leaves that list,
         so its result is still co-signed and its timeout claim still built.
+
+        The two ways a follow-up can fail are handled differently, and the
+        difference is the fix for the 2026-12-27 testnet outage. A 404 is final:
+        the relay pruned the session (``closed_session_history``) or its store
+        was reset, so the match is marked refused and never asked for again. A
+        failure that is not a refusal -- a timeout, a 5xx, a relay too busy to
+        answer -- leaves the match ours and is retried after a backoff that
+        doubles, up to :data:`FOLLOW_UP_MAX_BACKOFF_SECONDS`. Retrying every id
+        every tick is what turned a few hundred forgotten sessions into 13 366
+        requests a minute from two processes and froze the guest.
         """
         try:
             listed = self.relay.matches(status=OPEN_MATCH_STATUSES)
@@ -610,21 +660,39 @@ class EngineMiner:
             listed = self.relay.matches()
         views = list(listed)
         seen = {view.matchup.match_id for view in views}
+        now = self.clock_ms()
         for match_id, state in self.matches.items():
             if match_id in seen or state.finished or state.refused:
                 continue
+            if now < state.next_follow_up_ms:
+                continue  # backing off from a follow-up that did not answer
             try:
                 follow_up = self.relay.match(match_id)
             except RelayError as exc:
-                if "404" in str(exc):
+                if is_gone(exc):
                     self._refuse(f"{match_id}: {exc}")
                     state.refused = True
+                    continue
+                state.follow_up_failures += 1
+                state.next_follow_up_ms = now + int(
+                    1000 * self._follow_up_wait(state.follow_up_failures)
+                )
+                if state.follow_up_failures == 1:
+                    self._refuse(f"{match_id}: the relay did not answer for this match: {exc}")
                 continue
+            state.follow_up_failures = 0
+            state.next_follow_up_ms = 0
             if follow_up.status == "abandoned":
                 state.refused = True
                 continue
             views.append(follow_up)
         return views
+
+    @staticmethod
+    def _follow_up_wait(failures: int) -> float:
+        """Seconds to wait after ``failures`` unanswered follow-ups of one match."""
+        wait = FOLLOW_UP_BACKOFF_SECONDS * (2.0 ** max(failures - 1, 0))
+        return min(wait, FOLLOW_UP_MAX_BACKOFF_SECONDS)
 
     def run_once(self) -> MinerTick:
         """Poll the relay once and act on every match this miner owns.
@@ -1070,7 +1138,7 @@ class EngineMiner:
                 # Our co-signature is on the relay, but the transcript only
                 # exists once both seats signed; finish on a later poll.
                 return actions, proofs, [], []
-        transcript = self.relay.transcript(state.match_id)
+        transcript = self._transcript(state)
         if transcript.result.game_hash != result.game_hash:
             state.refused = True
             raise MinerError("relay transcript disagrees with the result")
@@ -1084,6 +1152,27 @@ class EngineMiner:
             proofs.append(proof.proof_id)
             self._announce_proof(proof)
         return actions, proofs, [], []
+
+    def _transcript(self, state: MatchState) -> Transcript:
+        """The relay's final transcript, or a refusal when the session is gone.
+
+        The relay prunes closed sessions after ``closed_session_history`` of them
+        and forgets the rest on a store reset, so a finished match whose
+        transcript was never fetched -- both seats must have co-signed for the
+        transcript to exist -- can become unreadable. A 404 is then final: the
+        proof cannot be built, and asking again every tick for hours is what
+        filled the relay log with the same id. The match is closed and refused
+        once, so the operator sees why no proof was announced for it.
+        """
+        try:
+            return self.relay.transcript(state.match_id)
+        except RelayError as exc:
+            if is_gone(exc):
+                state.refused = True
+                raise MinerError(
+                    f"the relay has pruned this session; no transcript to build a proof from: {exc}"
+                ) from exc
+            raise
 
     def _settle_flag(
         self, view: MatchView, state: MatchState
@@ -1167,25 +1256,80 @@ class EngineMiner:
 
         A game usually ends inside its own epoch, and a proof only becomes
         admissible once that epoch has ended (PROTOCOL.md section 12). The node
-        refuses an early proof, so announcing it once and forgetting would drop
-        it: the epoch would then never close, because only proofs close epochs.
-        Queued proofs are re-announced on later polls until the node takes them
-        or their claim window has closed.
+        refuses an early proof with the height it becomes usable at, so
+        announcing it once and forgetting would drop it: the epoch would then
+        never close, because only proofs close epochs. Queued proofs are
+        re-announced on later chain ticks until the node takes them or their
+        claim window has closed.
+
+        Two refusals are final and end the queue entry: the node already holds
+        the game (settled, or queued before this process started) and the claim
+        window has closed. Every other refusal is the node saying *not yet*, so
+        the proof is queued -- but the wait between attempts doubles after
+        :data:`PROOF_RETRY_ATTEMPTS` of them and is reported once, because a
+        refusal that never clears was costing one ``POST /v1/proofs`` per queued
+        proof per chain interval, and the node answered every one of them 400
+        with nothing logged about it.
         """
         if self.node is None:
             return False
+        now = self.clock_ms()
+        retry = self._proof_retry.get(proof.proof_id)
+        if retry is not None and now < retry[1]:
+            return False  # backing off from a refusal that has not cleared
         try:
             self.node.announce_proof(proof)
-        except RelayError as exc:
-            message = str(exc)
-            if "claim window" in message or "already" in message:
-                # Settled elsewhere, or too late to ever settle: stop retrying.
-                self.pending_proofs.pop(proof.proof_id, None)
-                return "already" in message
+        except RelayUnavailable as exc:
+            # The node did not answer at all, so nothing is known about the
+            # proof: keep it queued and try again on the next chain tick.
             self.pending_proofs[proof.proof_id] = proof
+            self._refuse(f"{proof.proof_id}: the node did not answer: {exc}")
             return False
+        except RelayError as exc:
+            return self._proof_refused(proof, str(exc), now)
         self.pending_proofs.pop(proof.proof_id, None)
+        self._proof_retry.pop(proof.proof_id, None)
         return True
+
+    def _proof_refused(self, proof: WinProof, message: str, now: int) -> bool:
+        """Handle the node's refusal of ``proof``; ``True`` when it is settled.
+
+        See :meth:`_announce_proof`: only "already" and "claim window" end the
+        queue entry, everything else is queued with a growing wait.
+        """
+        if "already" in message:
+            # The node holds it: settled, or announced before this process ran.
+            self.pending_proofs.pop(proof.proof_id, None)
+            self._proof_retry.pop(proof.proof_id, None)
+            return True
+        if "claim window" in message:
+            # Older than the window: it can never settle, so stop asking.
+            self.pending_proofs.pop(proof.proof_id, None)
+            self._proof_retry.pop(proof.proof_id, None)
+            self._refuse(f"{proof.proof_id}: the node refused the proof: {message}")
+            return False
+        attempts = self._proof_retry.get(proof.proof_id, (0, 0))[0] + 1
+        wait = self._proof_retry_wait(attempts)
+        if attempts == PROOF_RETRY_ATTEMPTS:
+            self._refuse(f"{proof.proof_id}: the node keeps refusing the proof: {message}")
+        self._proof_retry[proof.proof_id] = (attempts, now + int(wait * 1000))
+        self.pending_proofs[proof.proof_id] = proof
+        return False
+
+    def _proof_retry_wait(self, attempts: int) -> float:
+        """Seconds to wait before re-announcing a proof refused ``attempts`` times.
+
+        The first :data:`PROOF_RETRY_ATTEMPTS` refusals are simply retried on the
+        next chain tick: that is the normal shape of an early proof while the
+        chain is moving. Past that the wait doubles from the chain interval,
+        which assumes the chain has stopped rather than that the proof is bad.
+        """
+        if attempts < PROOF_RETRY_ATTEMPTS:
+            return 0.0
+        base = max(self.config.chain_interval_seconds, 1.0)
+        return min(
+            base * (2.0 ** (attempts - PROOF_RETRY_ATTEMPTS + 1)), PROOF_RETRY_MAX_BACKOFF_SECONDS
+        )
 
     def _flush_proofs(self) -> list[str]:
         """Re-announce queued proofs and return the ids the node accepted."""

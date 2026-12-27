@@ -612,6 +612,34 @@ def test_rounds_endpoint_and_join_validation(signed_match) -> None:
     assert "already joined" in response.json()["detail"]
 
 
+def test_a_join_for_a_seat_the_relay_has_no_key_for_is_a_refusal(signed_match) -> None:
+    """A seat whose key the relay never got is a 400, not a crash.
+
+    The join indexed its public-key map directly, so a session naming an address
+    outside the registry raised KeyError and the API answered 500: the drip
+    logged exactly that on 2026-12-27 while the guest was under stress.
+    """
+    state = _relay(signed_match)
+    view = state.open_round(0)[0]
+    match_id = view.matchup.match_id
+    white = view.matchup.white
+    account = _account_for(signed_match, white)
+    state._public_keys.pop(white)
+    client = TestClient(create_app(state))
+
+    response = client.post(
+        f"/v1/matches/{match_id}/join",
+        json={
+            "seat": white,
+            "public_key": account.keypair.public_key_hex,
+            "signature": "00" * 3374,
+        },
+    )
+
+    assert response.status_code == 400
+    assert "is not registered" in response.json()["detail"]
+
+
 def test_resignation_over_http_also_verifies(signed_match) -> None:
     state = _relay(signed_match)
     view = state.open_round(0)[0].model_dump(mode="json")

@@ -12,6 +12,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+import httpx
 from fastapi.testclient import TestClient
 
 from sccp.chess.engines import ScriptedEngine
@@ -348,3 +349,98 @@ def test_a_miner_falls_back_to_a_witness_bundle(signed_match: Any, monkeypatch: 
 
     assert miner._witness_bundle(match_id) is bundle
     assert miner.refusals == []
+
+
+def _response(status: int, document: Any, url: str) -> httpx.Response:
+    """An answer from the stub relay below, shaped like httpx's own."""
+    return httpx.Response(status, json=document, request=httpx.Request("GET", url))
+
+
+class _PruningRelay:
+    """A relay that lists one match until it prunes the session, then 404s it.
+
+    The relay keeps only ``CLOSED_SESSION_HISTORY`` closed sessions, so a match
+    that has ended past that horizon is gone from ``/v1/matches`` *and* answers
+    404 by id. That pruned id is the one a witness used to keep asking about.
+    """
+
+    def __init__(self, view: dict[str, Any]) -> None:
+        self.view = view
+        self.pruned = False
+        self.follow_up_status = 404
+        self.follow_ups: list[str] = []
+
+    def get(self, url: str, params: Any = None) -> httpx.Response:
+        if url.endswith("/receipts"):
+            return _response(404, {"detail": "unknown match"}, url)
+        if url.endswith("/v1/matches"):
+            return _response(200, [] if self.pruned else [self.view], url)
+        self.follow_ups.append(url.rsplit("/", 1)[-1])
+        if self.follow_up_status == 404:
+            return _response(404, {"detail": "unknown match"}, url)
+        return _response(self.follow_up_status, {"detail": "the relay is busy"}, url)
+
+
+def _pruning_service(relay: _PruningRelay) -> WitnessService:
+    return WitnessService(
+        DEVNET,
+        generate_hybrid_keypair(),
+        relay_url="http://relay",
+        relay_keys={},
+        client=relay,  # type: ignore[arg-type]
+    )
+
+
+def test_a_witness_stops_asking_about_a_match_the_relay_has_pruned(signed_match: Any) -> None:
+    """A 404 on a follow-up is final: the entry is closed, not re-asked.
+
+    The relay forgets closed sessions and then answers their ids 404 for ever.
+    A witness that skipped the 404 but kept the entry open asked about every one
+    of them on every poll: on 2026-12-27 the relay logged 13 366 answers of 404
+    in one minute for the same 1 859 ids, and the testnet guest stopped replying.
+    """
+    time = FakeTime()
+    _, _, view = _active(signed_match, time, generate_hybrid_keypair())
+    match_id = view["matchup"]["match_id"]
+    relay = _PruningRelay(view)
+    service = _pruning_service(relay)
+
+    service.poll()  # learns the match from the listing; no receipts to sign yet
+    assert relay.follow_ups == []
+
+    relay.pruned = True  # the session ages out of the relay's closed history
+    for _ in range(4):
+        service.poll()
+    assert relay.follow_ups == [match_id], "a pruned session must not be re-asked"
+    assert service._matches[match_id].closed is True
+    assert service.status()["refusals"] == [], "a 404 is an ending, not a refusal"
+
+
+def test_a_follow_up_the_relay_cannot_answer_is_retried_not_closed(signed_match: Any) -> None:
+    """A 5xx is one match's problem: the entry stays open and is asked again.
+
+    Only a 404 ends a match. Anything else could be a transient failure, so the
+    refusal is recorded and the id is followed up on the next poll as before.
+    """
+    time = FakeTime()
+    _, _, view = _active(signed_match, time, generate_hybrid_keypair())
+    match_id = view["matchup"]["match_id"]
+    relay = _PruningRelay(view)
+    relay.follow_up_status = 503
+    service = _pruning_service(relay)
+    service.poll()
+    relay.pruned = True
+
+    service.poll()
+    service.poll()
+    assert relay.follow_ups == [match_id, match_id]
+    assert service._matches[match_id].closed is False
+    refusals = service.status()["refusals"]
+    assert isinstance(refusals, list)
+    assert any("503" in reason for reason in refusals)
+
+    relay.follow_up_status = 404
+    service.poll()
+    service.poll()
+    assert relay.follow_ups == [match_id, match_id, match_id]
+    assert service._matches[match_id].closed is True
