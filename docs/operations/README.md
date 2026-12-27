@@ -15,17 +15,14 @@ helped is not a runbook.
 
 | Piece | Where | If it dies |
 | --- | --- | --- |
-| the chain: node, relay, three clock witnesses, four fixed miners plus two role seats, bootstrap, traffic | one GCP VM, `docker-compose.yml`, project `sccp-testnet`, `/opt/sccp-testnet` | no new blocks, no settlement, no faucet |
+| the chain: node, relay, three clock witnesses, four miners, bootstrap, traffic | one GCP VM, `docker-compose.yml`, project `sccp-testnet`, `/opt/sccp-testnet` | no new blocks, no settlement, no faucet |
 | the web origins: nginx on `8080`/`8081` behind Caddy on `80`/`443` | same VM, `deploy/explorer/`, project `sccp-explorer` | the pages 404 or the certificate errors; the API is unaffected |
 | the images | `ghcr.io/chessproofofwork/somecryptochessproject:testnet` | nothing today, until the next deploy needs to pull |
 
 The web origins hold no state but a certificate. The primary holds the chain
-**and the `stack` volume**: the fixed miner, relay and witness keyfiles and the
-passphrase that wraps them. The two traffic-owned role seats keep their keyfiles
-inside the `traffic` container's own anonymous `/data` volume at
-`/data/synthetic-miners`, separate from the node's `node-data` volume, and are
-rebuilt from their published seeds if that volume is lost. A run that wipes
-volumes has destroyed the fixed identities, not just data; see
+**and the `stack` volume**: the miner, relay and witness keyfiles and the
+passphrase that wraps them. A run that wipes volumes has destroyed those
+identities, not just data; see
 [`DATA_LOSS.md`](DATA_LOSS.md).
 
 ## Which page
@@ -136,8 +133,7 @@ ever re-ran DHCP). `journalctl -t sccp-network-watchdog` is its log; the repair
 and its verification are in [`PRIMARY_DOWN.md`](PRIMARY_DOWN.md#the-watchdog-on-the-host).
 
 Inside the stack, `autoheal` restarts the node, the relay or any of the four
-fixed miner services when its healthcheck has failed. The two role seats are
-children of the `traffic` container, which repairs them itself. A process that is
+miner services when its healthcheck has failed. A process that is
 alive but not serving never exits, so `restart: unless-stopped` alone leaves it
 wedged with a dead port
 and a `502` from nginx: that was 2026-11-28, with the host and the explorer both

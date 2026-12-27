@@ -307,17 +307,17 @@ def test_testnet_plays_ten_minutes_a_side() -> None:
     """Testnet's standard event and its Chess960 token both run 10+0.
 
     A flag below the proof floor is a no-show (0.80.5), so the clock has to carry
-    a seat past the floor: the deliberate slow seat waits 36 s a move, and ten
-    minutes is sixteen of its own moves -- ply 32, which clears the fifteen-move
-    floor. Testnet ran twenty minutes for one release to clear a forty-ply floor
-    ten minutes could not reach; with the floor back at fifteen moves every
-    network plays the sudden-death ten minutes its genesis document was built on.
+    a slow seat past the floor: at 36 s a move ten minutes is sixteen of its own
+    moves -- ply 32, which clears the fifteen-move floor. Testnet ran twenty
+    minutes for one release to clear a forty-ply floor ten minutes could not
+    reach; with the floor back at fifteen moves every network plays the
+    sudden-death ten minutes its genesis document was built on.
     """
     assert TESTNET.variant("standard").time_control == (600_000, 0, 0)
     assert c960_token().time_control == (600_000, 0, 0)
     assert DEVNET.variant("standard").time_control == (600_000, 0, 0)
     assert MAINNET.variant("standard").time_control == (600_000, 0, 0)
-    # The slow seat's own arithmetic: a flag after the floor, not before it.
+    # The arithmetic of a slow but legal seat: a flag after the floor, not before.
     slow_move_seconds = 36
     slow_moves = TESTNET.variant("standard").time_control[0] // 1000 // slow_move_seconds
     assert slow_moves * 2 >= TESTNET.min_plies

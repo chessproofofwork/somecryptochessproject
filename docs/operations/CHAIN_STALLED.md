@@ -45,7 +45,7 @@ The four inputs a block needs, in the order they usually fail:
 | Input | Where it shows |
 | --- | --- |
 | a game that ends decisively | `/v1/games` — every recent `result` is `draw`, or the rows have no `height` at all |
-| a miner that announces the proof | `docker compose logs miner-1 miner-2 miner-3 miner-4` (or the matching `/data/synthetic-miners/logs` file) — a `proof` line at the end |
+| a miner that announces the proof | `docker compose logs miner-1 miner-2 miner-3 miner-4` — a `proof` line at the end |
 | a node that accepts it | node log: `mined height N: 1 proof(s)` when it lands, a rejection reason when it does not |
 | a difficulty the roster can meet | `/v1/difficulty` — `wins_required` against how many games the seats win per epoch |
 
@@ -72,11 +72,10 @@ ssh sccp@proofofchess.com "curl -fsS http://127.0.0.1:8646/v1/matches | jq -r '.
 ```
 
 
-The deliberate time forfeit in the traffic fleet takes about ten minutes of play
-by design (`synthetic-miner-1` waits 36 s per move, so its 10+0 clock is gone
-after sixteen of its own moves, at ply 32 — just above the fifteen-move floor a
-proof has to clear); a forfeit that never arrives means the
-witness quorum is not signing, so no timeout claim can be made. The relay must
+No seat in the stack forfeits on purpose (the deliberately slow role miner was
+removed on 2026-12-27), so a game that ends on the clock means a seat was wedged
+or starved; the flag then needs the witness quorum to sign, or no timeout claim
+can be made. The relay must
 report a `witness` address, not `null` — a relay without one signs no receipts
 and no timeout can ever be claimed. If the four fixed witness seats are missing,
 `/v1/status` reports `witnesses: 0`, the seats are absent from the epoch roster,
@@ -93,13 +92,14 @@ against the node's data directory before resetting, and treat `docker compose do
 -v` plus a fresh deploy as the last resort rather than the fix (see
 [`RUNBOOK.md`](RUNBOOK.md)).
 
-**2. Games end, but as draws.** Draws produce no proof, by consensus. If the
-seats are too weak or too evenly matched, `--nodes-per-move 5000` at 60 plies of
-resign tolerance can draw a run of games, so no proof settles for an hour; the
-drip's heartbeat blocks still advance height.
-This is the one case where the remedy is a parameter, not a repair: raise the
-search or lower `--resign-after-plies` so games resolve, and treat it as a
-capacity change rather than an incident.
+**2. Games end, but as draws.** Draws produce no proof, by consensus. The
+stack's four seats play to completion (no `--resign-after-plies`), so two
+engines at `--nodes-per-move 5000` can draw a run of games and no proof settles
+for an hour; the drip's heartbeat blocks still advance height.
+This is not a fault to repair: it is the measurement the stack exists to take.
+A seat that needs proofs of its own can raise the search, or pass
+`--resign-after-plies` so a game resolves decisively, and should treat that as a
+parameter rather than a repair.
 
 **3. Proofs are announced and rejected.** The node log carries the reason, and the
 reason is the diagnosis:

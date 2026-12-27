@@ -1022,8 +1022,8 @@ TESTNET: Final = NetworkParams(
     # network sets through ``variants`` (only its clock is read; the rest of the
     # record is the network's own schedule), and the recorded clock is the
     # network default once more. Testnet ran twenty minutes a side for one
-    # release (0.80.5) to carry the deliberate slow seat
-    # (deploy/synthetic_miner_creation.py, 36 s a move) over a forty-ply floor
+    # release (0.80.5) to carry a deliberately slow seat (36 s a move, since
+    # removed with the extra-miner fleet in 0.80.6) over a forty-ply floor
     # that ten minutes could not reach: it flagged on its seventeenth move, at
     # thirty-four plies. The floor is fifteen moves now, so ten minutes clears
     # it with two plies to spare and the clock goes back to what the rest of the

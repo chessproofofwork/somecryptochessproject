@@ -11,13 +11,12 @@ Two things live on the primary and only one of them can be rebuilt:
 | Volume | Holds | If it is gone |
 | --- | --- | --- |
 | `sccp-testnet_node-data` | `/data/chain.sqlite`, the canonical block store and the adopted tip | the chain can be re-synced from a peer, or re-bootstrapped |
-| `sccp-testnet_stack` | the fixed miner, relay and witness keyfiles, the wrapping passphrase, `relay.json` and the fleet file; the `traffic` container's own `/data` volume holds the two role-seat keyfiles | the fixed identities and relay/witness keys are gone; on testnet they are re-derived from published seeds, while a value-bearing network must treat them as lost; balances and bonds at those addresses are frozen on the current chain |
+| `sccp-testnet_stack` | the miner, relay and witness keyfiles, the wrapping passphrase and `relay.json` | the identities and relay/witness keys are gone; on testnet they are re-derived from published seeds, while a value-bearing network must treat them as lost; balances and bonds at those addresses are frozen on the current chain |
 
 On this testnet both are reconstructible, and that is a property of the testnet,
 not of the software: the keys are derived deterministically from published seeds
-and a published passphrase by `deploy/init_testnet_stack.py`, while the traffic
-fleet re-derives its two role seats from published seeds, which is exactly why the
-deploy workflow can start from `down -v` every time. On a network with value that
+and a published passphrase by `deploy/init_testnet_stack.py`, which is exactly why
+the deploy workflow can start from `down -v` every time. On a network with value that
 property is the vulnerability — a rebuilt `stack` must be a *new* identity, not a
 re-derived one — and the only honest recovery from losing it is a new network.
 Decide which network you are on before you read the rest of this page.

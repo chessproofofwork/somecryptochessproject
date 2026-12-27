@@ -2,8 +2,8 @@
 
 A block carries either a proof or at least one transaction (``PROTOCOL.md``
 12.2): one proof or one pending transaction buys exactly one block. An epoch is
-five blocks and the stack's six miners supply availability and reveal -- up to
-twelve transactions for the roster. That is normally enough, but a slow or
+five blocks and the stack's four miners supply availability and reveal -- up to
+eight transactions for the roster. That is normally enough, but a slow or
 restarted miner can still leave an epoch short: a draw settles nothing, and a
 proof from the epoch that just ended is not claimable until the next epoch opens.
 An epoch without enough ledger work stalls at the boundary until another

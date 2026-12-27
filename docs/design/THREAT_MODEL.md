@@ -276,7 +276,7 @@ Goal: appear stronger than the games support
 | --- | --- | --- |
 | The reference profile is deterministic across honest nodes | Not a consensus rule any more; the layer was removed. An off-chain indexer still has to pin depth, options and the binary's SHA-256, and NNUE nets are not pinned | PROTOCOL.md 9.2 |
 | A proof is valid independently of move quality | Implemented: verification replays the game and checks signatures, the opening, commitments and clocks; it never compares a move to an engine line | `protocol/verification.py` |
-| A weak engine earns nothing | Implemented: only a winner's proof is paid, and a win against a weak opponent is still a valid proof; the pool's weak miner demonstrates the loss column | `chain/block.py`, `deploy/synthetic_miner_creation.py` |
+| A weak engine earns nothing | Implemented: only a winner's proof is paid, and a win against a weak opponent is still a valid proof | `chain/block.py` |
 | Witnesses for timeouts are available and honest enough | Mainnet requires a 3-witness quorum (`PROTOCOL.md` section 10.4) | `chain/timeout.py` |
 | A proofless block cannot claim chess work | Implemented: `earned_block_work` credits the `k * WIN_UNIT` term only when the block carries its `k` proofs, and a proofless block must carry exactly one transaction | `chain/difficulty.py`, `chain/block.py` |
 | A miner cannot set its own displayed rating | Implemented: the rating is a pure function of settled proofs, with no wire field and no submit route; the node recomputes it from the adopted chain | `ratings.build_ledger`, `node/service.py: ratings` |

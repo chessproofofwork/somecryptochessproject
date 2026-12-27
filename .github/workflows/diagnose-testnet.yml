@@ -126,7 +126,7 @@ jobs:
             docker events --since '$SINCE' --until \$(date -u +%FT%TZ) \
               --filter container=\$id --format '{{.Time}} {{.Status}}' | tail -80"
 
-      - name: Autoheal, relay and fleet logs
+      - name: Autoheal, relay and generator logs
         continue-on-error: true
         run: |
           ssh testnet "cd '$DEPLOY_DIR' && docker compose logs --tail=120 --no-color autoheal relay"

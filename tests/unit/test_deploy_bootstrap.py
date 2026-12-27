@@ -9,12 +9,11 @@ from typing import Any
 
 import pytest
 from deploy import bootstrap_testnet_stack as bootstrap
-from deploy import synthetic_miner_creation as seats
 from deploy.init_testnet_stack import write_stack
 from tests.support import load_genesis_ignoring_declared_hash
 
 from sccp.chain.genesis import zero_address
-from sccp.chain.tx import txid, validate_transaction
+from sccp.chain.tx import txid
 from sccp.config import C960_VARIANT, TESTNET, NetworkParams, coins_to_units
 from sccp.miner.block_builder import BlockBuilder
 from sccp.node.service import unix_now
@@ -103,10 +102,8 @@ def test_the_stack_writes_three_clock_witnesses(tmp_path: Path) -> None:
         assert len(str(entry["public_key"])) == 2 * 1985
 
 
-def test_the_seat_count_flag_reaches_the_chain(
-    tmp_path: Path, monkeypatch: Any, capsys: Any
-) -> None:
-    """``--seat-count`` is the flag ``docker-compose.yml`` passes; it must land."""
+def test_the_bootstrap_main_runs_a_dry_run(tmp_path: Path, monkeypatch: Any, capsys: Any) -> None:
+    """The command line ``docker-compose.yml`` runs builds the chain and stops."""
     write_stack(tmp_path, passphrase="test-stack-passphrase")
     engine = tmp_path / "engine"
     engine.write_bytes(b"not really an engine")
@@ -125,14 +122,14 @@ def test_the_seat_count_flag_reaches_the_chain(
             str(tmp_path),
             "--engine-path",
             str(engine),
-            "--seat-count",
-            "1",
             "--dry-run",
         ],
     )
     bootstrap.main()
 
-    assert "funded 1 traffic seat(s)" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert f"built {bootstrap.BOOTSTRAP_HEIGHT} bootstrap blocks" in out
+    assert "relay epoch" in out
 
 
 def test_the_bootstrap_registers_every_witness_on_chain(tmp_path: Path) -> None:
@@ -158,69 +155,6 @@ def test_the_bootstrap_registers_every_witness_on_chain(tmp_path: Path) -> None:
         assert set(published) == {witness.address for witness in witnesses}
     finally:
         service.close()
-
-
-def test_the_bootstrap_funds_the_traffic_role_seats(tmp_path: Path) -> None:
-    """Seating must not need a faucet transaction.
-
-    The slow and GNU Chess seats are ``sccp miner run`` children of the traffic
-    container, and they used to ask the faucet for their bond when that container
-    started. On 2026-11-30 neither grant confirmed inside the deploy's 1 800 s: a
-    pool with nothing to settle drains one transaction per block, so the faucet
-    queued behind the wallets' fundings and the roster's availability
-    commitments. Funding them in block 1 leaves a seat with only its own
-    registration to land, from its own address and nonce.
-    """
-    write_stack(tmp_path, passphrase="test-stack-passphrase")
-    miners = bootstrap.load_stack(tmp_path)
-    seat_addresses = bootstrap.seat_addresses_for(2, tmp_path)
-    assert seat_addresses == tuple(seats.extra_miner(index, tmp_path).address for index in range(2))
-    assert len(set(seat_addresses) & {miner.address for miner in miners}) == 0
-
-    service, blocks, _relay = _build(miners, engine="ab" * 32, seat_addresses=seat_addresses)
-    try:
-        # Block 1 carries the four fixed miners' funding plus one transfer per
-        # seat; blocks 2 and 3 are still the registrations and the first
-        # availability commitments.
-        assert len(blocks[0].transactions) == 6
-        assert [len(block.transactions) for block in blocks[1:3]] == [4, 4]
-        funded = [
-            tx
-            for tx in blocks[0].transactions
-            if tx.type is TxType.TRANSFER and tx.payload["to"] in seat_addresses
-        ]
-        assert [tx.payload["to"] for tx in funded] == list(seat_addresses)
-        assert {tx.payload["amount"] for tx in funded} == {bootstrap.SEAT_FUNDING}
-        assert coins_to_units(seats.GRANT_COINS) == bootstrap.SEAT_FUNDING
-        assert coins_to_units(seats.MIN_BALANCE_COINS) <= bootstrap.SEAT_FUNDING
-        for address in seat_addresses:
-            assert service.chain.state.account(address).balance == bootstrap.SEAT_FUNDING
-        # Funded, not registered: the fleet owns that nonce.
-        record = service.chain.state.epochs[bootstrap.BOOTSTRAP_EPOCH]
-        assert not set(record.roster) & set(seat_addresses)
-        for address in seat_addresses:
-            assert service.chain.state.account(address).public_key is None
-        # And the registration the fleet will submit is valid against the tip the
-        # bootstrap leaves behind: the funding and the fee agree.
-        registration = seats.registration_transaction(
-            seats.extra_miner(0, tmp_path),
-            nonce=0,
-            engine="ab" * 32,
-            params=service.params,
-        )
-        validate_transaction(
-            registration, service.params, service.chain.state, height=service.height + 1
-        )
-    finally:
-        service.close()
-
-
-def test_the_seat_count_cannot_exceed_the_pool(tmp_path: Path) -> None:
-    assert bootstrap.seat_addresses_for(0, tmp_path) == ()
-    with pytest.raises(bootstrap.BootstrapError, match="pool defines"):
-        bootstrap.seat_addresses_for(seats.MAX_EXTRA_MINERS + 1, tmp_path)
-    with pytest.raises(bootstrap.BootstrapError, match="cannot be negative"):
-        bootstrap.seat_addresses_for(-1, tmp_path)
 
 
 def test_a_stack_without_witnesses_still_bootstraps(tmp_path: Path) -> None:

@@ -15,14 +15,14 @@ There are three ways to see a miner run:
 
 > **Status.** Relay play, engine mining, win-proof construction, faucet funding
 > and on-chain proof settlement work today. [`deploy/README.md`](../../deploy/README.md)
-> runs the whole loop with four fixed Stockfish seats plus two traffic-owned role
-> seats, and [`RUNBOOK.md`](../operations/RUNBOOK.md) covers operating it. Use
+> runs the whole loop with four Stockfish seats, and
+> [`RUNBOOK.md`](../operations/RUNBOOK.md) covers operating it. Use
 > `sccp devnet up` for the fast in-process demo, and the relay flow below for a
 > miner you run yourself.
 >
 > The current public node is at
 > `http://app.proofofchess.com:8645`. Its relay is exposed on
-> `8646`, but the deployed six-miner stack is a demonstration, not a shared
+> `8646`, but the deployed four-miner stack is a demonstration, not a shared
 > mining pool; run your own relay while developing a miner.
 
 ---
@@ -106,8 +106,7 @@ has the exact heights and why a game costs five blocks.
 
 ## 4. Run a relay and miners (works today)
 
-This is the same fixed-seat wiring as `docker compose up`, without Docker; the
-Compose traffic container adds the two role seats separately (see
+This is the same seat wiring as `docker compose up`, without Docker (see
 [`deploy/README.md`](../../deploy/README.md)).
 
 ### 4.1 Create a local stack
@@ -263,9 +262,7 @@ miner sccpt1q87tje79rytrvlasq2g4g86c09yzalk3g4hlepzkz7p95hdlemdxgwqrd9g on testn
 Start `miner-2` the same way with its own keyfile and nonce. `miner-3` and
 `miner-4` play the Chess960 pair and also need `--variant token-0960`; the two
 standard seats and the two Chess960 seats meet only inside their own variant, so
-these four seats produce two matches per round. The Compose stack's two standard
-role seats join the pool once they are matchable, so a fully seated hosted round
-opens a second standard game as well. A match needs both seats, so a lone
+these four seats produce two matches per round. A match needs both seats, so a lone
 miner joins and waits; two miners that the beacon paired play. Use the same
 `--engine-path` the bootstrap registered, otherwise the relay refuses the
 certificate. Progress looks like this:
@@ -411,7 +408,9 @@ sccp --passphrase-file ./stack/passphrase miner run \
   draw, and a draw has no winner, so it yields no proof: the epoch then has
   only the availability/reveal transactions to settle. A resignation is a
   consensus-valid decisive result both seats co-sign, so the winner can prove
-  it like any other game. The stack's miners pass `60`.
+  it like any other game. The stack's own miners pass no limit: they play their
+  games to completion, so a deployed run reports how often two engines actually
+  win.
 - The fingerprint in the first line is the SHA-256 of the binary you passed. The
   relay records an engine label from its roster in the match certificate; a
   verifier sees both, so publish an honest label.

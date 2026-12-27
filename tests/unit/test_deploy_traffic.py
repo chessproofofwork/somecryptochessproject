@@ -5,13 +5,10 @@ from __future__ import annotations
 import json
 import random
 from collections.abc import Callable, Iterator, Sequence
-from dataclasses import dataclass
-from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 import httpx
 import pytest
-from deploy import synthetic_miner_creation as miners
 from deploy import synthetic_testnet_traffic as traffic
 
 from sccp.chain import dex
@@ -41,7 +38,7 @@ def _quiet_options(**overrides: object) -> traffic.Options:
     """Pacing for a unit test with the optional bridge and DEX traffic off.
 
     The side paths have their own tests; wallet tests count exactly the grants and
-    sends they asked for, so the extras stay disabled unless a test opts in.
+    sends they asked for, so the side traffic stays disabled unless a test opts in.
     """
     values: dict[str, object] = {
         "wait_seconds": 0.0,
@@ -719,153 +716,6 @@ def test_the_command_line_refuses_a_pool_it_cannot_seat() -> None:
         traffic.main(["--max-wallets", "1"])
 
 
-# -- the churn ----------------------------------------------------------------
-
-
-def _offline_client() -> httpx.Client:
-    """A client that fails the test rather than reaching for a host."""
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        raise AssertionError(f"unexpected request {request.url}")
-
-    return httpx.Client(transport=httpx.MockTransport(handler), base_url="http://node")
-
-
-@dataclass
-class _RecordingFleet:
-    """A churn that logs how much of the cycle had landed when it ran."""
-
-    seen: dict[str, object]
-    admitted: Callable[[], int]
-    started: tuple[str, ...] = ("synthetic-miner-1",)
-    closed: int = 0
-
-    def announce(self) -> None:
-        self.seen["announce"] = self.admitted()
-
-    def churn(self, rng: random.Random, *, grant: object = None) -> miners.ChurnReport:
-        self.seen["churn"] = self.admitted()
-        self.seen["grant"] = grant
-        return miners.ChurnReport(started=self.started, online=self.started)
-
-    def close(self) -> None:
-        self.closed += 1
-
-
-def test_extras_are_off_unless_the_options_ask_for_them(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A plain traffic deployment must not measure the host or start a miner."""
-
-    def measured(**kwargs: object) -> miners.HostCapacity:
-        raise AssertionError("the host was measured although no churn was asked for")
-
-    monkeypatch.setattr(miners, "host_capacity", measured)
-    with _offline_client() as client:
-        quiet = traffic.extras_for(client, options=traffic.Options(extra_miners=0))
-    assert quiet.fleet is None
-    quiet.close()  # nothing was started, so closing is a no-op rather than a crash
-
-
-def test_the_churn_seats_the_pool_the_options_ask_for() -> None:
-    """The fleet is built from the options, and seats only what the host allows."""
-    capacity = miners.HostCapacity(
-        cpu_count=8, available_memory_mb=4096, allowed=2, reason="two cores free"
-    )
-    options = traffic.Options(
-        extra_miners=3,
-        max_extra_online=1,
-        relay="http://relay.example:8646",
-        node="http://node.example:8645",
-    )
-    with _offline_client() as client:
-        extras = traffic.extras_for(client, options=options, capacity=capacity)
-    try:
-        fleet = extras.fleet
-        assert isinstance(fleet, miners.ExtraMinerFleet)
-        assert fleet.directory == traffic.EXTRA_MINER_DIRECTORY
-        assert fleet.capacity is capacity
-        assert (fleet.relay, fleet.node) == (
-            "http://relay.example:8646",
-            "http://node.example:8645",
-        )
-        assert (fleet.pool_size, fleet.max_online) == (3, 1)
-        assert len(fleet.pool) == 3
-        assert fleet.online_limit == 1
-        assert fleet.status_path is None  # only ``run`` asks for the deploy report
-    finally:
-        extras.close()
-
-
-def test_the_churn_publishes_where_the_caller_asks(tmp_path: Path) -> None:
-    """The fleet writes its report only where it is told to."""
-    capacity = miners.HostCapacity(
-        cpu_count=8, available_memory_mb=4096, allowed=1, reason="one core free"
-    )
-    report = tmp_path / "synthetic-fleet.json"
-    with _offline_client() as client:
-        extras = traffic.extras_for(
-            client,
-            options=traffic.Options(extra_miners=1),
-            capacity=capacity,
-            status_path=report,
-        )
-    try:
-        assert extras.fleet is not None
-        assert extras.fleet.status_path == report
-    finally:
-        extras.close()
-
-
-def test_the_churn_measures_the_host_for_the_pool_it_was_asked_for(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """``extras_for`` measures only when the caller did not supply a budget."""
-    measured: list[dict[str, int]] = []
-
-    def host(**kwargs: int) -> miners.HostCapacity:
-        measured.append(kwargs)
-        return miners.HostCapacity(
-            cpu_count=8, available_memory_mb=4096, allowed=1, reason="one core free"
-        )
-
-    monkeypatch.setattr(miners, "host_capacity", host)
-    with _offline_client() as client:
-        extras = traffic.extras_for(client, options=traffic.Options(extra_miners=2))
-    try:
-        assert measured == [{"max_extra": 2}]
-        assert extras.fleet is not None
-        assert extras.fleet.capacity.allowed == 1
-    finally:
-        extras.close()
-
-
-def test_a_cycle_churns_before_the_grants(node: NodeService) -> None:
-    """Ordering is the contract: the churn sees an empty pool."""
-    pool = [traffic.wallet(index) for index in range(3)]
-    seen: dict[str, object] = {}
-    with httpx.Client(transport=_transport(node), base_url="http://node") as client:
-        admitted = _admitted_count(node)
-        report = traffic.run_cycle(
-            client,
-            cycle=1,
-            pool=pool,
-            rng=random.Random(11),
-            wallet_count=3,
-            transfer_count=2,
-            options=_quiet_options(),
-            extras=traffic.Extras(
-                # A recording stand-in for the fleet: the cycle only announces,
-                # churns and closes it, which the stand-in does with a log.
-                fleet=cast("Any", _RecordingFleet(seen=seen, admitted=admitted)),
-            ),
-        )
-
-    assert seen["churn"] == 0, "the churn ran after a grant was already in the pool"
-    assert callable(seen["grant"]), "a churn that cannot fund a seat is refused by the node"
-    assert report.miners == "miners: started synthetic-miner-1; online: synthetic-miner-1"
-    summary = traffic._summary(report)
-    assert "| miners: started synthetic-miner-1; online: synthetic-miner-1" in summary
-
-
 def test_a_cycle_locks_and_claims_a_native_htlc(node: NodeService) -> None:
     """Odd cycles bridge: lock from one wallet, claim from the beneficiary."""
     pool = [traffic.wallet(index) for index in range(3)]
@@ -1107,89 +957,6 @@ def test_side_traffic_that_cannot_find_coins_is_reported_as_a_skip(node: NodeSer
     assert not [tx for tx in _admitted(node) if tx.type is TxType.CREATE_POOL]
 
 
-def _admitted_count(node: NodeService) -> Callable[[], int]:
-    """The pool size the node's own mempool reports, read when the extras run."""
-    return lambda: len(_admitted(node))
-
-
-def test_run_stops_the_miners_it_was_given(node: NodeService) -> None:
-    """A churn that outlived the generator would leave children nobody stops."""
-    fleet: Any = _RecordingFleet(seen={}, admitted=lambda: 0)
-    options = _quiet_options(
-        max_wallets=4,
-        extra_miners=0,
-    )
-    with httpx.Client(transport=_transport(node), base_url="http://node") as client:
-        reports = traffic.run(
-            client,
-            options=options,
-            cycles=1,
-            sleep=lambda seconds: None,
-            extras=traffic.Extras(fleet=fleet),
-        )
-
-    assert len(reports) == 1
-    assert fleet.closed == 1
-
-
-def test_run_announces_the_fleet_before_the_first_cycle(node: NodeService) -> None:
-    """The report must exist even if the first cycle never gets to seat a miner.
-
-    A seat registers by transaction, so a chain that has stopped producing blocks
-    freezes `start_all` before it publishes anything. Announcing first leaves the
-    deploy a readable file -- and a phase that says why nothing is online yet.
-    """
-    fleet: Any = _RecordingFleet(seen={}, admitted=lambda: 0)
-    with httpx.Client(transport=_transport(node), base_url="http://node") as client:
-        traffic.run(
-            client,
-            options=_quiet_options(max_wallets=4, extra_miners=0),
-            cycles=1,
-            sleep=lambda seconds: None,
-            extras=traffic.Extras(fleet=fleet),
-        )
-
-    assert list(fleet.seen)[:2] == ["announce", "churn"], (
-        "the fleet was announced after the cycle started"
-    )
-
-
-def test_run_builds_the_extras_from_its_options(
-    node: NodeService, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """``run`` owns the extras when the caller passes none, and closes them either way."""
-    built: list[traffic.Options] = []
-    reported: list[Path | None] = []
-    fleet: Any = _RecordingFleet(seen={}, admitted=lambda: 0)
-
-    def extras_for(
-        client: httpx.Client,
-        *,
-        options: traffic.Options,
-        params: object = TESTNET,
-        capacity: miners.HostCapacity | None = None,
-        status_path: Path | None = None,
-    ) -> traffic.Extras:
-        built.append(options)
-        reported.append(status_path)
-        return traffic.Extras(fleet=fleet)
-
-    monkeypatch.setattr(traffic, "extras_for", extras_for)
-    options = _quiet_options(
-        max_wallets=4,
-        extra_miners=1,
-    )
-    with httpx.Client(transport=_transport(node), base_url="http://node") as client:
-        reports = traffic.run(client, options=options, cycles=1, sleep=lambda seconds: None)
-
-    assert len(reports) == 1
-    assert built == [options]
-    # The seats publish what they hold where the deploy workflow looks for it:
-    # they are children of this container, so nothing else can observe them.
-    assert reported == [traffic.FLEET_STATUS_PATH]
-    assert fleet.closed == 1
-
-
 # -- the command line ---------------------------------------------------------
 
 
@@ -1203,47 +970,32 @@ def _fake_run(monkeypatch: pytest.MonkeyPatch, captured: dict[str, object]) -> N
     monkeypatch.setattr(traffic, "run", fake_run)
 
 
-def test_the_command_line_carries_the_churn(
+def test_the_command_line_carries_the_node_and_cycle_count(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """``--relay`` and the pool sizes reach the generator's options."""
+    """``--node`` and ``--cycles`` reach the generator's options."""
     captured: dict[str, object] = {}
     _fake_run(monkeypatch, captured)
-    code = traffic.main(
-        [
-            "--relay",
-            "http://relay.example:8646",
-            "--extra-miners",
-            "3",
-            "--max-extra-online",
-            "1",
-            "--cycles",
-            "2",
-        ]
-    )
+    code = traffic.main(["--node", "http://node.example:8645", "--cycles", "2"])
 
     assert code == 0
     options = captured["options"]
     assert isinstance(options, traffic.Options)
-    assert options.relay == "http://relay.example:8646"
-    assert (options.extra_miners, options.max_extra_online) == (3, 1)
+    assert options.node == "http://node.example:8645"
     assert captured["cycles"] == 2
 
 
-def test_the_stack_defaults_keep_the_churn_on(
+def test_the_stack_defaults_are_the_deployment(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Compose passes no churn flags, so the parser's defaults are the deployment."""
+    """Compose passes only ``--node``, so the parser's defaults are the deployment."""
     captured: dict[str, object] = {}
     _fake_run(monkeypatch, captured)
     assert traffic.main([]) == 0
 
     options = captured["options"]
     assert isinstance(options, traffic.Options)
-    assert options.relay == "http://relay:8646"
     assert options.node == "http://node:8645"
-    assert options.extra_miners == traffic.EXTRA_MINERS >= 1
-    assert options.max_extra_online == traffic.MAX_EXTRA_ONLINE >= 1
     assert options.bridge and options.dex
     assert options.bridge_coins == traffic.BRIDGE_COINS >= 1
     assert options.dex_coins == traffic.DEX_COINS >= 1
@@ -1282,14 +1034,12 @@ def test_the_command_line_carries_the_side_traffic(
 @pytest.mark.parametrize(
     "argument",
     [
-        ["--extra-miners", "-1"],
-        ["--max-extra-online", "0"],
         ["--bridge-coins", "0"],
         ["--dex-coins", "0"],
         ["--dex-asset", "not-an-asset"],
         ["--cycles", "0"],
     ],
 )
-def test_the_command_line_refuses_impossible_churn(argument: list[str]) -> None:
+def test_the_command_line_refuses_impossible_settings(argument: list[str]) -> None:
     with pytest.raises(SystemExit):
         traffic.main(argument)

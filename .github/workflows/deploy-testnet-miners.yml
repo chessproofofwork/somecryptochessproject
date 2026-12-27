@@ -1,9 +1,8 @@
 name: deploy-testnet-miners
 
 # Runs on every merge to main: builds the stack image, then (when a target is
-# configured) resets and redeploys the six-miner testnet -- four fixed seats (two
-# standard, two Chess960) plus the two role miners the traffic container seats
-# (slow and GNU Chess) over SSH.
+# configured) resets and redeploys the four-miner testnet -- two standard seats
+# and two Chess960 seats -- over SSH.
 #
 # Required repository configuration:
 #   vars.TESTNET_DEPLOY_HOST     user@host of the deployment VM
@@ -170,29 +169,6 @@ jobs:
                 --node http://127.0.0.1:8645 \
                 --relay http://relay:8646 \
                 --wait-seconds 300"
-
-      - name: Verify the two extra seats
-        # The slow seat and the GNU Chess seat are children of the traffic
-        # container, not compose services, so `docker compose ps` cannot show them
-        # and a deploy that failed to seat one looks exactly like one that worked.
-        # The generator publishes what it seated to /stack (announced at
-        # start-up, rewritten before and after each seating attempt); this waits
-        # for the first cycle to register both roles.
-        #
-        # A seat registers by sending a transaction, so no seat can come online
-        # until a block includes it, and a block is one per mine interval. The
-        # budget below covers a slow first game on top of that; the checker prints
-        # what the report says every 30s and fails at once on a cause waiting
-        # cannot clear (a host budget under two seats, or a missing engine
-        # binary), so a stall names the reason instead of hanging.
-        run: |
-          set -eu
-          ssh testnet "cd '$DEPLOY_DIR' \
-            && SCCP_IMAGE='$IMAGE' docker compose exec -T traffic \
-              python /app/deploy/check_testnet_stack.py \
-                --fleet /stack/synthetic-fleet.json \
-                --expect-seats 2 --expect-roles slow,gnuchess \
-                --fleet-only --wait-seconds 1800 --progress-seconds 30"
 
       - name: Verify the public testnet endpoint
         run: |

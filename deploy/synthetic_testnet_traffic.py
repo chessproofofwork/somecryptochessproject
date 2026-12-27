@@ -47,27 +47,10 @@ faucet key, the operator path ``docs/operations/RUNBOOK.md`` documents for recov
 wallet. The fallback is logged, and the endpoint is tried again next cycle, so
 the faucet itself stays in the loop whenever it has budget.
 
-Two further kinds of activity ride along, because a deployed chain that only ever
-sees well-behaved wallets never exercises them:
-
-* ``--extra-miners`` seats that many ``sccp miner run`` children from fixed seeds
-  (``synthetic_miner_creation``) and keeps them seated, so registrations,
-  availability commitments and roster roles happen on a chain nobody is
-  watching. The host's CPU and memory decide how many may actually run. The two
-  seats have fixed jobs: one is deliberately slow, so its clock really runs out
-  and the signed flag plus the timeout claim are exercised; the other runs
-  GNU Chess, so the roster is not a monoculture of one engine.
-
-The bootstrap funds those seats in block 1 (`deploy/bootstrap_testnet_stack.py
---seat-count`), so seating them needs no faucet transaction at run time: a seat
-only has to land its own registration, from its own address and nonce. The
-gateway below stays their top-up path -- a seat that falls under
-``MIN_BALANCE_COINS`` asks the same faucet the wallets use, through the same
-gateway, so all of a cycle's nonces are numbered in one place. They are one flag
-away from off: ``--extra-miners 0`` leaves exactly the wallet traffic.
-
-The bridge and DEX traffic is best-effort and reports what it did on the cycle
-line. A bridge leg only needs native ZQWX: the lock pays one wallet, the claim
+One further kind of activity rides along, because a deployed chain that only ever
+sees well-behaved wallets never exercises it: the bridge and DEX traffic is
+best-effort and reports what it did on the cycle line. A bridge leg only needs
+native ZQWX: the lock pays one wallet, the claim
 reveals the hash preimage from another, and an alternate cycle waits out the
 timelock and refunds instead. The DEX needs a pool or a variant token to seed one
 with. Traffic wallets are funded from the native faucet, so a fresh chain with no
@@ -92,7 +75,6 @@ import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from pathlib import Path
 from typing import Final
 
 import httpx
@@ -105,11 +87,6 @@ from sccp.crypto.address import encode_address
 from sccp.crypto.pq import HybridKeypair, hybrid_keypair_from_seed
 from sccp.errors import ConfigError
 from sccp.protocol.models import Transaction, TxType
-
-try:  # the tests import this module as ``deploy.synthetic_testnet_traffic``
-    from deploy import synthetic_miner_creation as miners
-except ImportError:  # pragma: no cover - compose runs the file, not the package
-    import synthetic_miner_creation as miners  # type: ignore[no-redef,import-not-found]
 
 MIN_WALLETS: Final = 2
 MAX_WALLETS: Final = 10
@@ -133,28 +110,6 @@ WAIT_SECONDS: Final = 900.0
 POLL_SECONDS: Final = 5.0
 SEED_NAMESPACE: Final = b"sccp/testnet/traffic-wallet/"
 
-EXTRA_MINERS: Final = 2
-"""How many extra miners the pool holds: the slow seat and the alternate engine.
-
-``0`` seats none and disables the role seating entirely.
-"""
-
-MAX_EXTRA_ONLINE: Final = 2
-"""How many of that pool may run at once.
-
-Both roles are permanent parts of the testnet: the slow seat is what produces a
-real flag, and the alternate engine is what keeps the roster from being one
-binary. The host budget still caps it -- on a two-vCPU box ``host_capacity``
-allows exactly two, which is why the pool is this size.
-"""
-
-EXTRA_MINER_CHURN: Final = False
-"""Whether the pool is meant to churn seats or to stay seated.
-
-The churn is a demonstration of roster turnover; the testnet's two extra seats
-are fixed roles, so they are started once and kept up.
-"""
-
 BURST_EVERY: Final = 12
 """Run a burst after every this many ordinary cycles; ``0`` disables bursts.
 
@@ -176,30 +131,6 @@ BURST_GRANT_COINS: Final = 50
 
 BURST_MIN_BALANCE_COINS: Final = 40
 """Top up a burst wallet below this, so the spike is not cut short by balances."""
-
-EXTRA_WITNESS_KEY_FILES: Final = (
-    Path("/stack/keys/witness-1.pub"),
-    Path("/stack/keys/witness-2.pub"),
-    Path("/stack/keys/witness-3.pub"),
-)
-"""Every clock witness the extra seats trust, so a flag can become a claim.
-
-``deploy/init_testnet_stack.py`` writes one file per witness. Missing files are
-skipped: a stack without witnesses still plays, it just cannot settle a timeout.
-"""
-
-EXTRA_MINER_DIRECTORY: Final = Path("/data/synthetic-miners")
-"""Where extra miners keep keyfiles. Inside the container on purpose: every
-identity comes from a published seed, so nothing here has to outlive a redeploy."""
-
-FLEET_STATUS_PATH: Final = Path("/stack/synthetic-fleet.json")
-"""Where the fleet publishes the seats it holds.
-
-``check_testnet_stack.py --fleet`` reads it after a deploy: the two extra miners
-run as children of this container, so the only way to prove they came up is the
-report they write here. ``/stack`` is already mounted, and the file is rewritten
-at the start of every cycle so it also shows a seat that died and was repaired.
-"""
 
 BRIDGE_COINS: Final = 1
 """Coins in one HTLC. Small: the bridge traffic exercises the path, not the float."""
@@ -805,8 +736,6 @@ class CycleReport:
     """The bridge leg's line, when this cycle attempted one."""
     dex: str = ""
     """The DEX action's line, when this cycle attempted one."""
-    miners: str = ""
-    """The churn's line, when this deployment seats extra miners."""
     burst: bool = False
     """This report is a burst, not an ordinary cycle."""
 
@@ -825,12 +754,6 @@ class Options:
     poll_seconds: float = POLL_SECONDS
     use_faucet_endpoint: bool = True
     node: str = "http://node:8645"
-    relay: str = "http://relay:8646"
-    extra_miners: int = EXTRA_MINERS
-    max_extra_online: int = MAX_EXTRA_ONLINE
-    extra_miner_churn: bool = EXTRA_MINER_CHURN
-    witness_key_files: tuple[Path, ...] = ()
-    witness_urls: tuple[str, ...] = ()
     bridge: bool = True
     dex: bool = True
     bridge_coins: int = BRIDGE_COINS
@@ -849,66 +772,6 @@ class Options:
 
 DEFAULT_OPTIONS: Final = Options()
 """The testnet defaults, shared so no function takes a constructed default argument."""
-
-
-@dataclass(frozen=True, slots=True)
-class Extras:
-    """The churn, when this deployment asks for it.
-
-    Held apart from :class:`Options` because it is a live object with
-    subprocesses behind it, not a value a caller can compare.
-    """
-
-    fleet: miners.ExtraMinerFleet | None = None
-    persistent: bool = False
-    """Seat the whole pool and keep it up instead of churning seats."""
-
-    def close(self) -> None:
-        """Stop the miners this process started."""
-        if self.fleet is not None:
-            self.fleet.close()
-
-
-NO_EXTRAS: Final = Extras()
-"""Wallet traffic only, shared so ``run_cycle`` needs no constructed default."""
-
-
-def extras_for(
-    client: httpx.Client,
-    *,
-    options: Options = DEFAULT_OPTIONS,
-    params: NetworkParams = TESTNET,
-    capacity: miners.HostCapacity | None = None,
-    status_path: Path | None = None,
-) -> Extras:
-    """Build the churn ``options`` asks for.
-
-    ``capacity`` is injectable so a test can decide the host's budget; when it is
-    omitted the host is measured. ``status_path`` is where the fleet publishes
-    what it seated; the generator passes it so a deploy can check the seats.
-    """
-    if options.extra_miners <= 0:
-        return NO_EXTRAS
-    budget = capacity
-    if budget is None:
-        budget = miners.host_capacity(max_extra=options.extra_miners)
-    witness_files = tuple(path for path in options.witness_key_files if path.is_file())
-    fleet = miners.ExtraMinerFleet(
-        client,
-        EXTRA_MINER_DIRECTORY,
-        params=params,
-        relay=options.relay,
-        node=options.node,
-        pool_size=options.extra_miners,
-        max_online=options.max_extra_online,
-        wait_seconds=options.wait_seconds,
-        poll_seconds=options.poll_seconds,
-        witness_key_files=witness_files,
-        witness_urls=options.witness_urls,
-        capacity=budget,
-        status_path=status_path,
-    )
-    return Extras(fleet=fleet, persistent=not options.extra_miner_churn)
 
 
 def _seat(pool: Sequence[Wallet], seats: int, rng: random.Random) -> list[Wallet]:
@@ -1511,7 +1374,6 @@ def run_cycle(
     params: NetworkParams = TESTNET,
     wallet_count: int | None = None,
     transfer_count: int | None = None,
-    extras: Extras = NO_EXTRAS,
 ) -> CycleReport:
     """Seat, fund, spend and confirm one cycle from a pre-seated ``pool``.
 
@@ -1522,9 +1384,6 @@ def run_cycle(
     cycle: the wallets funded before it hold coins right now, and sending between
     them is the point of the generator. Aborting here is what once left a chain
     with five funded wallets and no circulation at all.
-
-    ``extras`` churns miners before the grants, so a cycle's nonces are numbered
-    in the order the faucet spends them.
     """
     seats = wallet_count if wallet_count is not None else rng.randint(MIN_WALLETS, MAX_WALLETS)
     seats = max(MIN_WALLETS, min(seats, options.max_wallets, len(pool)))
@@ -1539,14 +1398,6 @@ def run_cycle(
         poll_seconds=options.poll_seconds,
     )
     gateway.start_cycle()
-    churn = ""
-    if extras.fleet is not None:
-        report = (
-            extras.fleet.start_all(grant=gateway.grant)
-            if extras.persistent
-            else extras.fleet.churn(rng, grant=gateway.grant)
-        )
-        churn = report.as_line()
     funding = _fund(
         client,
         targets,
@@ -1648,7 +1499,6 @@ def run_cycle(
         side_unconfirmed=len(side_txids) - len(side_confirmed),
         bridge=bridge.line,
         dex=dex.line,
-        miners=churn,
     )
 
 
@@ -1765,8 +1615,6 @@ def _summary(report: CycleReport) -> str:
         line += f" | {report.bridge}"
     if report.dex:
         line += f" | {report.dex}"
-    if report.miners:
-        line += f" | {report.miners}"
     return line
 
 
@@ -1778,14 +1626,8 @@ def run(
     rng: random.Random | None = None,
     cycles: int | None = None,
     sleep: Callable[[float], None] = time.sleep,
-    extras: Extras | None = None,
 ) -> list[CycleReport]:
-    """Run cycles until interrupted (or ``cycles`` times) and return the reports.
-
-    ``extras`` is built from ``options`` when the caller omits it, and always
-    closed on the way out: a churn that outlived the generator would leave miners
-    playing for a container that no longer reports on them.
-    """
+    """Run cycles until interrupted (or ``cycles`` times) and return the reports."""
     generator = random.Random() if rng is None else rng
     pool = [wallet(index, params) for index in range(options.max_wallets)]
     print(
@@ -1794,54 +1636,43 @@ def run(
         f"of up to {format_coins(coins_to_units(options.max_transfer_coins))} coins each",
         flush=True,
     )
-    if extras is None:
-        extras = extras_for(client, options=options, params=params, status_path=FLEET_STATUS_PATH)
-    if extras.fleet is not None:
-        # Announce before the first cycle: `/stack/synthetic-fleet.json` is what a
-        # deploy reads to tell a seated fleet from a missing one, and the first
-        # cycle only reaches `start_all` after it has started funding wallets.
-        extras.fleet.announce()
     reports: list[CycleReport] = []
     completed = 0
-    try:
-        while cycles is None or completed < cycles:
-            completed += 1
+    while cycles is None or completed < cycles:
+        completed += 1
+        try:
+            report = run_cycle(
+                client,
+                cycle=completed,
+                pool=pool,
+                rng=generator,
+                options=options,
+                params=params,
+            )
+        except (httpx.HTTPError, TrafficError, ValueError) as exc:
+            print(f"cycle {completed}: {exc}", file=sys.stderr, flush=True)
+        else:
+            reports.append(report)
+            print(_summary(report), flush=True)
+        if options.burst_every > 0 and completed % options.burst_every == 0:
             try:
-                report = run_cycle(
+                burst = run_burst(
                     client,
-                    cycle=completed,
+                    after_cycle=completed,
                     pool=pool,
                     rng=generator,
                     options=options,
                     params=params,
-                    extras=extras,
+                    sleep=sleep,
                 )
             except (httpx.HTTPError, TrafficError, ValueError) as exc:
-                print(f"cycle {completed}: {exc}", file=sys.stderr, flush=True)
+                print(f"burst after cycle {completed}: {exc}", file=sys.stderr, flush=True)
             else:
-                reports.append(report)
-                print(_summary(report), flush=True)
-            if options.burst_every > 0 and completed % options.burst_every == 0:
-                try:
-                    burst = run_burst(
-                        client,
-                        after_cycle=completed,
-                        pool=pool,
-                        rng=generator,
-                        options=options,
-                        params=params,
-                        sleep=sleep,
-                    )
-                except (httpx.HTTPError, TrafficError, ValueError) as exc:
-                    print(f"burst after cycle {completed}: {exc}", file=sys.stderr, flush=True)
-                else:
-                    reports.append(burst)
-                    print(_summary(burst), flush=True)
-            if cycles is not None and completed >= cycles:
-                break
-            sleep(generator.uniform(options.idle_min_seconds, options.idle_max_seconds))
-    finally:
-        extras.close()
+                reports.append(burst)
+                print(_summary(burst), flush=True)
+        if cycles is not None and completed >= cycles:
+            break
+        sleep(generator.uniform(options.idle_min_seconds, options.idle_max_seconds))
     return reports
 
 
@@ -1906,52 +1737,6 @@ def _parser() -> argparse.ArgumentParser:
         dest="use_faucet_endpoint",
         action="store_false",
         help="always sign grants with the published faucet key",
-    )
-    parser.add_argument(
-        "--relay",
-        default="http://relay:8646",
-        help="relay base URL the extra miners play against (default: %(default)s)",
-    )
-    parser.add_argument(
-        "--extra-miners",
-        type=int,
-        default=EXTRA_MINERS,
-        help="extra miners in the churn pool; 0 disables it (default: %(default)s)",
-    )
-    parser.add_argument(
-        "--max-extra-online",
-        type=int,
-        default=MAX_EXTRA_ONLINE,
-        help="how many extra miners may run at once (default: %(default)s)",
-    )
-    parser.add_argument(
-        "--extra-miner-churn",
-        dest="extra_miner_churn",
-        action="store_true",
-        default=EXTRA_MINER_CHURN,
-        help="swap pool members in and out instead of seating them permanently",
-    )
-    parser.add_argument(
-        "--no-extra-miner-churn",
-        dest="extra_miner_churn",
-        action="store_false",
-        help="keep every pool member seated (the testnet's fixed roles)",
-    )
-    parser.add_argument(
-        "--witness-key-file",
-        type=Path,
-        action="append",
-        default=None,
-        help=(
-            "clock witness public key file the extra miners trust "
-            "(repeatable; default: the stack's three)"
-        ),
-    )
-    parser.add_argument(
-        "--witness-url",
-        action="append",
-        default=None,
-        help="independent witness base URL the extra miners may ask for evidence",
     )
     parser.add_argument(
         "--no-bridge",
@@ -2034,7 +1819,7 @@ def _parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: Sequence[str] | None = None) -> int:  # noqa: C901  complexity 21
+def main(argv: Sequence[str] | None = None) -> int:
     """Parse the command line and run the generator."""
     parser = _parser()
     args = parser.parse_args(argv)
@@ -2052,10 +1837,6 @@ def main(argv: Sequence[str] | None = None) -> int:  # noqa: C901  complexity 21
         parser.error("--wait-seconds must be positive")
     if args.poll_seconds <= 0:
         parser.error("--poll-seconds must be positive")
-    if args.extra_miners < 0:
-        parser.error("--extra-miners cannot be negative")
-    if args.max_extra_online < 1:
-        parser.error("--max-extra-online must be at least 1")
     if args.bridge_coins < 1:
         parser.error("--bridge-coins must be at least 1")
     if args.dex_coins < 1:
@@ -2091,16 +1872,6 @@ def main(argv: Sequence[str] | None = None) -> int:  # noqa: C901  complexity 21
         poll_seconds=args.poll_seconds,
         use_faucet_endpoint=args.use_faucet_endpoint,
         node=args.node,
-        relay=args.relay,
-        extra_miners=args.extra_miners,
-        max_extra_online=args.max_extra_online,
-        extra_miner_churn=args.extra_miner_churn,
-        witness_key_files=(
-            EXTRA_WITNESS_KEY_FILES
-            if args.witness_key_file is None
-            else tuple(args.witness_key_file)
-        ),
-        witness_urls=tuple(args.witness_url or ()),
         bridge=args.bridge,
         dex=args.dex,
         bridge_coins=args.bridge_coins,

@@ -25,8 +25,8 @@ reward.
 > game hashing; commit/reveal beacons, deterministic pairing, signed match
 > certificates and the timed relay; the account ledger, block validation, fork
 > choice, difficulty, SQLite storage and block builder; the node API, gossip and
-> pull-sync; the unattended engine miner; and a funded six-miner testnet (four
-> fixed seats plus two traffic-owned role seats) with a public faucet, automated
+> pull-sync; the unattended engine miner; and a funded four-miner testnet (two
+> standard seats, two Chess960) with a public faucet, automated
 > deployment and operator runbooks. Normative formats
 > are in [`docs/design/PROTOCOL.md`](docs/design/PROTOCOL.md); next steps and
 > improvement areas are in
@@ -41,9 +41,10 @@ reward.
 
 > **The relay runs timed sessions.** Every session is a real clock game, on the
 > variant's own control — **10+0** on every network, testnet included: the
-> testnet chain ran twenty minutes a side for one release (0.80.5) to carry its
-> deliberate slow seat over a forty-ply proof floor, and with that floor back at
-> fifteen moves the clock is sudden-death ten minutes again. The second start
+> testnet chain ran twenty minutes a side for one release (0.80.5) to carry a
+> deliberately slow seat over a forty-ply proof floor, and with that floor back at
+> fifteen moves the clock is sudden-death ten minutes again. That seat is gone as
+> of 0.80.6. The second start
 > signature starts both clocks, the relay's monotonic clock is
 > authoritative (a move's `clock_ms` is display data, never trusted), each
 > accepted move is charged to the mover and answered with a signed receipt, and a
@@ -419,7 +420,7 @@ responsibility rather than a construction phase.
 ├── pyproject.toml                # packaging, deps, ruff/mypy/pytest config
 ├── Makefile                      # test / lint / typecheck / devnet / stack / dist
 ├── Dockerfile                    # image used by every stack service
-├── docker-compose.yml            # node + relay + bootstrap + witnesses + 4 fixed miners + traffic and role seats
+├── docker-compose.yml            # node + relay + bootstrap + witnesses + 4 miners + traffic
 ├── .github/workflows/ci.yml      # ruff + mypy + pytest (3.11–3.13); web (22, 24)
 ├── .github/workflows/deploy-testnet-miners.yml  # image + hosted testnet deploy
 ├── .github/workflows/deploy-explorer.yml        # hosted app + landing page
@@ -472,8 +473,7 @@ responsibility rather than a construction phase.
 │   ├── seed_testnet_demo.py      # genesis demo check
 │   ├── drip_testnet_traffic.py   # faucet and transfer traffic
 │   ├── check_testnet_stack.py    # stack health assertions
-│   ├── synthetic_miner_creation.py # extra role seats
-│   ├── synthetic_testnet_traffic.py # slow and GNU Chess traffic
+│   ├── synthetic_testnet_traffic.py # wallet, bridge and DEX traffic
 │   ├── setup_devnet_stack.py     # devnet keys + bootstrap chain + relay config
 │   ├── init_devnet_stack.py      # keyfile half, importable on its own
 │   └── bootstrap_devnet_stack.py # chain half, importable on its own
@@ -553,7 +553,7 @@ responsibility rather than a construction phase.
 Every step below is a thin wrapper over a library call, so the CLI, tests and
 services exercise the same code path.
 
-The hosted six-miner testnet is available at
+The hosted four-miner testnet is available at
 `http://app.proofofchess.com:8645`. The quickstart below starts
 local processes so you can change code without depending on it; use the hosted
 URL as `--node` or `SCCP_NODE` when you want the shared deployment instead.
@@ -646,7 +646,7 @@ sccp miner run --network testnet \
     --relay-witness-key <relay-witness-public-key-hex>
 
 # The whole testnet stack (node, relay, bootstrap, three clock witnesses,
-# four fixed Stockfish seats and two traffic-owned role seats)
+# four Stockfish seats and the traffic generators)
 docker compose up --build
 
 # Play a timed relay match yourself, by hand: solo mode builds the relay and one
@@ -708,7 +708,7 @@ The same user actions are available from the CLI under `sccp dex` and
 and the remaining work (the optional federated `wETH` asset, more bridge chains
 and an external audit of `contracts/EthHtlc.sol`).
 
-To put the six-miner testnet on a GCP VM and connect the deploy workflow, see
+To put the four-miner testnet on a GCP VM and connect the deploy workflow, see
 [`docs/setup/GCP_RESOURCE_SETUP.md`](docs/setup/GCP_RESOURCE_SETUP.md).
 The current deployment is published at `http://app.proofofchess.com:8645`; the
 workflow connects to the VM over SSH
@@ -775,7 +775,7 @@ stops after `N` relay polls, which is how the CLI tests drive it.
 Protocol v1 and the testnet release are complete. The reference implementation
 includes the wallet and keyfile tooling, the chess proof pipeline, the timed
 relay, the ledger and consensus rules, the node and gossip layer, the unattended
-miner, the funded six-miner testnet with an automated deploy path, and a web
+miner, the funded four-miner testnet with an automated deploy path, and a web
 explorer, in-tab wallet, DEX and bridge (`src/web`). The legacy `#/play`
 route remains reachable but is unsupported and is not advertised.
 
@@ -1049,8 +1049,8 @@ at the future and median-time bounds, replayed blocks/transactions/receipts, and
 the mempool, gossip-cache and peer-ban bounds.
 
 `docker-compose.yml` (with `Dockerfile` and `deploy/`) runs the same software as
-one node, one relay, a deterministic bootstrap, three clock witnesses, four fixed
-Stockfish seats and two traffic-owned role seats on testnet. `deploy/README.md`
+one node, one relay, a deterministic bootstrap, three clock witnesses, four
+Stockfish seats and the traffic generators on testnet. `deploy/README.md`
 explains the stack and its published keys,
 [`docs/operations/RUNBOOK.md`](docs/operations/RUNBOOK.md) covers operations and
 [`docs/setup/TESTNET_DEPLOYMENT.md`](docs/setup/TESTNET_DEPLOYMENT.md)

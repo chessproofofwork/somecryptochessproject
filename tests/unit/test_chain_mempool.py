@@ -252,7 +252,7 @@ def test_equal_fee_senders_rotate_with_height(live_chain: Any, protocol_accounts
 # --- selection rank: the roster comes before the fee market ------------------
 
 SEATS = 6
-"""Seats on the testnet stack: four fixed ones plus the two role miners."""
+"""Seats in one round: wider than the four-seat testnet, so an epoch has a surplus."""
 
 SEAT_EPOCH = 3
 """TESTNET epoch 3 (heights 15-19): the first epoch every window is open."""

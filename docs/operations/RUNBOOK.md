@@ -10,8 +10,8 @@
 
 This is the short, operational companion to the design docs. It covers the
 stack in `docker-compose.yml`: one node, one relay, the deterministic bootstrap,
-the relay's own witness key plus two independent witness services, four fixed
-Stockfish seats and the two traffic-owned role seats (slow and GNU Chess). For
+the relay's own witness key plus two independent witness services and four
+Stockfish seats. For
 deployment setup and cost, see
 [`../setup/TESTNET_DEPLOYMENT.md`](../setup/TESTNET_DEPLOYMENT.md). For the
 cloud-side resource checklist, see [`../setup/GCP_RESOURCE_SETUP.md`](../setup/GCP_RESOURCE_SETUP.md).
@@ -61,10 +61,9 @@ Healthy after a deploy means:
 - each witness `/v1/status` reports `audited` matches with no `refusals` once a
   game has been flagged, and `quorum` 1 on testnet;
 - `miner-1` through `miner-4` log an engine fingerprint (the Stockfish
-  SHA-256), not an engine crash; `synthetic-miner-2` logs GNU Chess's binary hash;
+  SHA-256), not an engine crash;
 - `drip` logs an occasional `dripped` line and `traffic` logs a `cycle N: ...`
-  line every few minutes, including the extra-miner line
-  (`miners: started ...; online: synthetic-miner-1, synthetic-miner-2`);
+  line every few minutes;
 - when a game is decisive, the node log contains `mined height 20: 1 proof(s) ...`
   (draws produce no proof).
 
@@ -76,8 +75,7 @@ keeps a fresh or reset chain complete: every 30 seconds it reads each fixed seat
 account and, when the key is not registered (`/v1/accounts/ADDRESS` reports no
 `public_key`, or `clock_witness: false` for a witness), it posts `register` /
 `register_witness` -- fee only, no bond (`docker compose logs keeper` shows one
-line per registration). The two `traffic` role seats register themselves when the
-fleet starts them.
+line per registration).
 
 A slash does not lock a seat out on a schedule: an equivocating signer forfeits
 its unvested coinbase, has its finality weight reset to zero and is excluded for
@@ -88,11 +86,8 @@ registration fee the keeper logs that too, and `/v1/status` reports
 `sccp witness register`).
 
 `deploy/check_testnet_stack.py` automates the first two checks. The deploy
-workflow runs it inside the node container, then runs it a second time inside the
-`traffic` container with `--fleet-only`, which waits for
-`/stack/synthetic-fleet.json` to report both extra seats
-(`--expect-seats 2 --expect-roles slow,gnuchess`). The generator's wallet
-traffic is still watched rather than gated on: it paces itself in minutes.
+workflow runs it inside the node container. The generator's wallet traffic is
+watched rather than gated on: it paces itself in minutes.
 
 For charts rather than raw JSON, `analysis/testnet_stats.ipynb` reads the same public
 API: throughput and block intervals, the token distribution, the ten traffic wallets'
@@ -106,8 +101,8 @@ Two containers keep the chain busy, so a testnet nobody is watching still
 exercises the paths a user takes:
 
 - `drip` (`deploy/drip_testnet_traffic.py`) signs one faucet transfer whenever the
-  pool is empty. An epoch is five blocks and the six-miner roster can supply up to
-  twelve availability/reveal transactions, but a restarted miner or a slow reveal
+  pool is empty. An epoch is five blocks and the four-miner roster can supply up to
+  eight availability/reveal transactions, but a restarted miner or a slow reveal
   can leave a boundary without enough ledger work; the drip closes that gap.
 - `traffic` (`deploy/synthetic_testnet_traffic.py`) is ordinary usage on top of
   that. It creates its whole pool of ten wallets on startup and funds them in the
@@ -134,11 +129,10 @@ generator is one container IP, so a wide cycle spends that budget and signs the
 rest with the published faucet key -- the bypass `sccp faucet send` already uses.
 That line is expected, not an error; the endpoint is retried on the next cycle.
 
-One more segment can appear on that same line, and it is on by default in
-`docker-compose.yml`:
+Two more segments can appear on that same line:
 
 ```
-cycle 7: 6 wallets, funded 6 (2 faucet, 4 key), 5 transfers, 11 confirmed | bridge: locked 1.00000000 ZQWX and claimed htlc 1a2b3c4d5e6f | dex: swapped 1.00000000 ZQWX for 0.99003187 C960 in pool 693fa9c228d7 | miners: started synthetic-miner-1; online: synthetic-miner-1
+cycle 7: 6 wallets, funded 6 (2 faucet, 4 key), 5 transfers, 11 confirmed | bridge: locked 1.00000000 ZQWX and claimed htlc 1a2b3c4d5e6f | dex: swapped 1.00000000 ZQWX for 0.99003187 C960 in pool 693fa9c228d7
 ```
 
 - `| bridge: ...` is an HTLC lock plus either a claim (odd cycles, revealing the
@@ -147,49 +141,13 @@ cycle 7: 6 wallets, funded 6 (2 faucet, 4 key), 5 transfers, 11 confirmed | brid
 - `| dex: ...` is a pool creation or a swap/add/remove against an existing pool.
   The generator needs a variant asset to seed the first pool, so an early chain
   with no C960 reports `dex: skipped (...)` without failing the cycle.
-- `| miners: ...` comes from `deploy/synthetic_miner_creation.py`. The generator
-  keeps the two extra seats derived from published seeds under
-  `/data/synthetic-miners`, with fixed roles rather than a churn
-  (`--no-extra-miner-churn`): `synthetic-miner-1` is deliberately **slow**
-  (36 s a move, no resignation) so a 10+0 game is really flagged and the
-  timeout path runs on live evidence, and `synthetic-miner-2` plays **GNU Chess**
-  (`--depth 5`) so the roster is not six copies of one engine. They are real
-  `sccp miner run` children: they register, commit availability, play what the
-  relay assigns and announce their proofs, and the generator funds them through
-  the same faucet gateway as the wallets. A seat that exits is repaired at the
-  start of the next cycle, and
-  `/stack/synthetic-fleet.json` is rewritten with what is seated.
-  Capacity is measured, not assumed: half a core and 256 MiB per miner, one core
-  reserved for the node, relay and witnesses, so an `e2-standard-2` (2 vCPU, 8 GB)
-  fits both seats. A host that
-  cannot fit one logs
-  `miners: no change; online: none (the host has ... leave room for 0)` and runs
-  wallet traffic only; `--extra-miners 0` removes the seats entirely.
 
-The deploy reads the same file. The workflow's "Verify the two extra seats" step
-runs `check_testnet_stack.py` inside the traffic container and prints the report
-as it changes:
-
-```bash
-docker compose exec -T traffic python /app/deploy/check_testnet_stack.py \
-    --fleet /stack/synthetic-fleet.json --fleet-only \
-    --expect-seats 2 --expect-roles slow,gnuchess --wait-seconds 1800
-```
-
-```text
-waiting up to 1800s for 2 extra seat(s) (roles: slow, gnuchess) in /stack/synthetic-fleet.json
-30s: seating, 0/2 seat(s) online (roles: none)
-90s: online, 2/2 seat(s) online (roles: slow, gnuchess)
-extra miners ready: 2 extra seat(s) online: ...
-```
-
-`phase` is `starting` before the first cycle, `seating` while the seats register,
-`online` once they run and `starved` when the budget refused them (`failed`
-carries what could not start, `updated` is when the file was written). A cause
-waiting cannot clear -- a budget below two seats, or a missing engine binary --
-ends the check at once instead of spending the whole wait, and a check that times
-out while still `seating` is telling you the registrations never confirmed, which
-is a chain problem and not a seat problem.
+The generator seats nothing. It used to start two role miners as children of the
+`traffic` container -- a deliberately slow one, whose clock really ran out so a
+flag could become a bonded `timeout_claim`, and a GNU Chess one -- and both were
+removed on 2026-12-27. The roster is the four Compose miners, so there is no
+`| miners: ...` segment, no `/data/synthetic-miners` and no
+`/stack/synthetic-fleet.json` any more.
 
 The loop cannot drain the faucet. Transfers run between the pool's own wallets, so
 the coins circulate; the faucet is tapped only for new wallets (at most
@@ -254,7 +212,7 @@ Every container is capped in memory and processes (`mem_limit`/`pids_limit` on
 the `x-sccp-service` anchor in `docker-compose.yml`, with larger caps for the
 node and the relay). The caps are backstops for a runaway, not reservations, and
 the anchor carries the reasoning; `tests/unit/test_deploy_compose.py` pins them
-against the 256 MiB per-seat budget in [Synthetic traffic](#synthetic-traffic). A
+against what a Stockfish seat needs. A
 container killed with status `137` is the cap doing its job — `docker compose
 logs` for the service shows what it was doing when it reached it. `docker stats`
 is the quickest read on how much room is left on the guest.
@@ -363,7 +321,7 @@ proofless heartbeat block. The stack's miners commit and reveal availability
 every epoch, so those transactions carry the chain forward even when a round ends
 in a draw; without them (a miner started without `--nonce-secret-file`) only a
 decisive game supplies work. The stack's `drip` service covers that gap: an epoch
-is five blocks and the six-miner roster generates up to twelve transactions, so
+is five blocks and the four-miner roster generates up to eight transactions, so
 `deploy/drip_testnet_traffic.py` submits one ordinary faucet transfer whenever the
 pool is empty, and height keeps moving even when no proof does.
 
@@ -377,7 +335,7 @@ pool is empty, and height keeps moving even when no proof does.
   confirm in that window: registrations, availability reveals and grants all wait
   in the pool. A bootstrap that walked forward from `now` produced exactly that
   gap (a full window, 9.5 minutes on testnet, which is what left a fresh deploy
-  sitting at height 19 with its traffic bot's seats unregistered); the bootstrap
+  sitting at height 19 with its registrations still in the pool); the bootstrap
   now backdates its window to end at the wall clock. Compare `date +%s` with the
   tip's `timestamp` in `GET /v1/blocks?limit=1`: the difference is how long the
   wait still has to run. The same symptom appears if the host clock is stepped
@@ -417,11 +375,14 @@ pool is empty, and height keeps moving even when no proof does.
   fresh bootstrap is quicker.
 - **Every game in the epoch finished as a draw:** a draw has no winner, so it
   yields no proof and leaves the pool with only the roster's own transactions.
-  Two engines of comparable strength draw long games, so give the miner
-  `--resign-after-plies 60`: the side to move resigns, both seats co-sign a
-  `resignation` result, and the winner's proof carries the epoch. Check with
-  `GET /v1/matches`: `"termination": "draw"` on every session is the symptom,
-  and `--resign-after-plies` on either miner is the fix.
+  The stack's four miners play to completion on purpose (no
+  `--resign-after-plies`), so this is what two equal engines do and not a fault:
+  check with `GET /v1/matches`, where `"termination": "draw"` on every session is
+  the symptom, and read it as the measurement the deploy exists to take. A seat
+  that needs a proof per epoch can pass `--resign-after-plies N` to its own
+  miner: the side to move resigns, both seats co-sign a `resignation` result, and
+  the winner's proof carries the epoch (with a fixed `N` the winner is always the
+  same colour).
 - **The relay keeps matching epoch N while the node is on a later epoch:** start
   the relay with `--node http://<node>:8645`. It logs
   `relay moved to epoch N+1 with 6 matchable miner(s)` and swaps in the chain's
@@ -529,16 +490,14 @@ Race and reporting:
 - **`refusals` mentioning `no registered public key`** means a witness was given
   the wrong `--relay-witness-key-file`.
 
-The deliberate time forfeit comes from the extra fleet: `synthetic-miner-1`
-waits 36 seconds before every move, so a 10+0 clock runs out after sixteen of
-its own moves, which puts the flag at ply 32 — two plies above the fifteen-move
-floor a proof has to clear. Do not expect a flag before ten minutes after the
-match starts. When it happens the opponent files a timeout claim and the node
-settles it; check with:
+No seat in the stack is deliberately slow any more: the four Stockfish seats
+resign a drawn game politely, so a live flag means a seat is wedged or starved
+rather than acting out a script (the stack used to seat a slow role miner for
+this; it was removed on 2026-12-27). When a game is flagged anyway, the opponent
+files a bonded `timeout_claim` and the node settles it; check with:
 
 ```bash
-docker compose logs --tail=50 traffic | grep -E 'claim|slow'
-docker compose logs --tail=50 miner-1 miner-2 | grep -i timeout
+docker compose logs --tail=50 miner-1 miner-2 | grep -i -E 'timeout|flagged'
 curl -fsS http://127.0.0.1:8645/v1/status | jq '.mempool'
 ```
 

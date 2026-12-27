@@ -81,26 +81,20 @@ a cooldown.
 ## The key inventory
 
 Every long-lived signing identity the stack stores is a keyfile in the `stack`
-volume, wrapped with the passphrase in `stack/passphrase`. The two
-traffic-owned role seats are the exception: their keyfiles live in the traffic
-container's own anonymous `/data` volume, separate from the node's `node-data`
-volume, and are rebuilt from published seeds if that volume is lost. The faucet
-key and the traffic wallets are derived from published seeds and held only in
-memory.
+volume, wrapped with the passphrase in `stack/passphrase`. The faucet key and the
+traffic wallets are derived from published seeds and held only in memory.
 
 | File | Identity | If it leaks |
 | --- | --- | --- |
-| `keys/miner-1..4.key` (plus `.nonce`) | the four fixed mining seats and their bonds | someone else can mine as them, and equivocate |
-| `/data/synthetic-miners/keys/synthetic-miner-*.key` (plus `.nonce`), in the `traffic` container's own volume | the two traffic-owned role seats (slow and GNU Chess) and their bonds | someone else can play those roles; the seeds are published, so remove the container's volume to reseat rather than rotate one file |
+| `keys/miner-1..4.key` (plus `.nonce`) | the four mining seats | someone else can mine as them, and equivocate |
 | `keys/witness-*.key` and `.pub` | matchmaking and clock attestation | forged receipts and forged timeout claims |
 | the faucet key | derived from the network's published seed, not stored in the volume | the whole faucet balance |
 | `passphrase` | unwraps every keyfile above | all of the above, at rest |
-| `stack.json`, `synthetic-fleet.json` | addresses and the fleet roster | nothing secret, everything confusing if edited |
+| `stack.json` | addresses and the roster | nothing secret, everything confusing if edited |
 
 On testnet the passphrase is `sccp-testnet-stack` in `docker-compose.yml` and the
-seeds are published in `deploy/init_testnet_stack.py` (fixed seats, relay and
-witnesses) and `deploy/synthetic_miner_creation.py` (the two traffic-owned role
-seats). That is the point: the stack is reproducible, and a leaked testnet key is
+seeds are published in `deploy/init_testnet_stack.py` (the four miners, the relay
+and the witnesses). That is the point: the stack is reproducible, and a leaked testnet key is
 worth exactly nothing. On a value-bearing network every one of those properties is
 a defect — generated keys, a secret passphrase, no published seeds — and the
 recovery for a leak is a new key, not a new passphrase.
