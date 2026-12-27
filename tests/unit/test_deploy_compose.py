@@ -362,3 +362,96 @@ def test_a_wedged_miner_is_restarted_by_its_heartbeat(tmp_path: Path) -> None:
     stale = time.time() - 301
     os.utime(heartbeat, (stale, stale))
     assert _run_healthcheck(payloads[0], heartbeat) == 1, "a silent loop must go unhealthy"
+
+
+def _service_names(text: str) -> list[str]:
+    """Every service under ``services:``, in file order."""
+    lines = text.splitlines()
+    start = lines.index("services:")
+    names: list[str] = []
+    for line in lines[start + 1 :]:
+        if line and not line.startswith(" "):
+            break
+        match = re.fullmatch(r"  ([a-z0-9-]+):", line)
+        if match is not None:
+            names.append(match.group(1))
+    return names
+
+
+def _anchor_block(text: str, name: str) -> str:
+    """The lines of one top-level ``x-`` anchor, from its header to the next key."""
+    lines = text.splitlines()
+    start = next(index for index, line in enumerate(lines) if line.startswith(f"{name}:"))
+    block: list[str] = []
+    for line in lines[start + 1 :]:
+        if line.strip() and not line.startswith(" "):
+            break
+        block.append(line)
+    return "\n".join(block)
+
+
+def _limit(block: str, key: str) -> int | None:
+    """One ``mem_limit`` (MiB) or ``pids_limit`` (processes) value, or ``None``."""
+    match = re.search(rf"^\s+{key}:\s*\"?(\d+)([mg]?)\"?\s*$", block, re.MULTILINE)
+    if match is None:
+        return None
+    value, unit = int(match.group(1)), match.group(2)
+    return value * 1024 if unit == "g" else value
+
+
+def _effective_limit(text: str, name: str, key: str) -> int:
+    """A service's cap: its own, or the shared anchor's when it inherits."""
+    own = _limit(_service_block(text, name), key)
+    if own is not None:
+        return own
+    anchor = _limit(_anchor_block(text, "x-sccp-service"), key)
+    assert anchor is not None, f"the x-sccp-service anchor has no {key}"
+    return anchor
+
+
+def test_every_service_is_bounded_in_memory_and_processes() -> None:
+    """A runaway must not take the whole 8 GB guest down with it.
+
+    Fifteen containers share an `e2-standard-2` (docs/operations/RUNBOOK.md) and
+    nothing in this file capped one of them. On 2026-12-27 the relay answered 13
+    366 requests a minute and the node a proof storm, the guest stopped
+    answering ssh, and no single container was to blame: each could grow until
+    the host thrashed, and the kernel's OOM killer picks the largest process on
+    the box, which here is the node. The caps are backstops sized above what a
+    healthy stack uses, so reaching one means a leak or a loop, not a busy epoch.
+    """
+    text = COMPOSE.read_text(encoding="utf-8")
+    names = _service_names(text)
+    assert "node" in names and "autoheal" in names, "the compose file lost its services"
+
+    anchor = _anchor_block(text, "x-sccp-service")
+    assert (_limit(anchor, "mem_limit") or 0) >= 256, "the anchor caps nothing worth capping"
+    assert (_limit(anchor, "pids_limit") or 0) >= 64
+
+    # Everything but the sidecar takes the anchor; a service that left it would
+    # silently opt out of both caps.
+    for name in names:
+        if name == "autoheal":
+            assert "<<: *sccp-service" not in _service_block(text, name)
+            continue
+        assert "<<: *sccp-service" in _service_block(text, name), (
+            f"{name} is off the shared anchor, and with it the memory and process caps"
+        )
+
+    sidecar = _service_block(text, "autoheal")
+    assert (_limit(sidecar, "mem_limit") or 0) >= 64, "autoheal needs its own cap"
+    assert (_limit(sidecar, "pids_limit") or 0) >= 32
+
+    # The node holds the chain in memory and replays chain.sqlite into it on
+    # start: a cap below 2 GiB turns a busy node into the OOM killer's first
+    # pick, and its thread pool plus a healthcheck is more than a few processes.
+    assert _effective_limit(text, "node", "mem_limit") >= 2048
+    assert _effective_limit(text, "node", "pids_limit") >= 256
+
+    # The traffic generator budgets 256 MiB for each `sccp miner run` seat it
+    # starts (`host_capacity`): a seat at or below that is a healthy miner the
+    # kernel kills, and `traffic` runs two of them as children.
+    for name in ("miner-1", "miner-2", "miner-3", "miner-4", "traffic"):
+        assert _effective_limit(text, name, "mem_limit") >= 512, (
+            f"{name} is capped below the 256 MiB per-seat budget plus its own work"
+        )

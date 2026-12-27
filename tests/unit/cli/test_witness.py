@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 from pathlib import Path
+from threading import Event
 from typing import Any
 
+import pytest
+
 from sccp.cli import app
+from sccp.cli.witness import _poll_forever
 from sccp.config import DEVNET
 
 from ._helpers import runner
@@ -88,3 +92,85 @@ def test_witness_register_refreshes_an_existing_seat(
     assert "registered" in result.stdout
     assert [tx.type for tx in recorded_node] == ["register_witness"]
     assert "bond" not in recorded_node[0].payload
+
+
+class _StubWitness:
+    """A witness service whose poll counts rounds and can fail or stop the loop."""
+
+    def __init__(self, stop: Event, *, rounds: int, fail: int = 0) -> None:
+        self.stop = stop
+        self.rounds = rounds
+        self.fail = fail
+        self.polls = 0
+        self.variants: dict[str, object] = {}
+
+    def poll(self) -> tuple[str, ...]:
+        self.polls += 1
+        if self.polls >= self.rounds:
+            self.stop.set()
+        if self.polls <= self.fail:
+            raise RuntimeError("a witness bug")
+        return ("m1",)
+
+
+def test_a_witness_poll_bug_does_not_end_the_witness(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """An exception in one round is logged and the next round still runs.
+
+    ``WitnessService.poll`` swallows relay trouble itself, so anything reaching
+    the loop is a bug; letting it end the thread leaves the API up and answering
+    ``/v1/status`` with nothing ever signed again. The first round also runs
+    before the first wait, so a 30 s poll period does not delay the bind.
+    """
+    stop = Event()
+    service = _StubWitness(stop, rounds=3, fail=1)
+
+    _poll_forever(service, stop, 30.0)  # type: ignore[arg-type]
+
+    assert service.polls == 3
+    captured = capsys.readouterr()
+    assert "witness poll failed: a witness bug" in captured.err
+    assert [line for line in captured.err.splitlines() if "signed receipts" in line] == [
+        "signed receipts for m1",
+        "signed receipts for m1",
+    ]
+
+
+def test_a_witness_retries_a_missing_token_registry_until_it_reads_one() -> None:
+    """A node that is replaying its chain is retried, not fatal.
+
+    The registry is what teaches the witness a custom token's time control. The
+    read used to run before the API bound its port, so a node that could not
+    answer ended the process and the container restarted in a loop -- reported
+    by its healthcheck as nothing but `connection refused`.
+    """
+    stop = Event()
+    service = _StubWitness(stop, rounds=4)
+    calls: list[int] = []
+
+    def learn() -> bool:
+        calls.append(len(calls))
+        service.variants = {"token-0960": object()}
+        return len(calls) > 2
+
+    _poll_forever(service, stop, 0.0, learn=learn, learn_seconds=0.0)  # type: ignore[arg-type]
+
+    assert service.polls == 4
+    assert len(calls) == 3, "the registry is read until it lands, and then not again"
+
+
+def test_a_witness_does_not_re_read_the_registry_on_every_poll() -> None:
+    """A node that is down for minutes is asked every 30 s, not every 2."""
+    stop = Event()
+    service = _StubWitness(stop, rounds=3)
+    calls: list[int] = []
+
+    def learn() -> bool:
+        calls.append(len(calls))
+        return False
+
+    _poll_forever(service, stop, 0.0, learn=learn, learn_seconds=3600.0)  # type: ignore[arg-type]
+
+    assert service.polls == 3
+    assert len(calls) == 1

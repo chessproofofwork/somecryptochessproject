@@ -25,6 +25,12 @@ transactions it has not submitted for the current epoch window yet. Each
 moves on, the entry is dropped and its nonce (if the transaction never landed)
 is handed out again. Re-submitting the same commitment after a restart is
 harmless: the chain only rejects a *different* commitment for the same epoch.
+
+A window the chain has answered for good is skipped rather than asked about
+again (see :data:`WINDOW_REFUSALS`). A miner that was re-registered in the
+middle of an epoch it had never committed availability for used to re-POST the
+same doomed reveal on every chain tick, one 400 every five seconds for the rest
+of the epoch.
 """
 
 from __future__ import annotations
@@ -41,6 +47,35 @@ from sccp.crypto.pq import HybridKeypair
 from sccp.errors import EpochPipelineError, RelayError, WalletServiceError
 from sccp.protocol.models import TimeoutClaim, Transaction, TxType
 from sccp.wallet.service import WalletService
+
+WINDOW_REFUSALS = (
+    "committed no availability",
+    "already committed different availability",
+    "reveal nonce does not match the published commitment",
+    "already revealed a different nonce",
+    "is not matchable",
+)
+"""Node refusals no later tick in the same window can change.
+
+An availability for epoch ``E`` has to be mined in a block of epoch
+``E - availability_lead`` or earlier (``_validate_availability``), and the
+network refuses a lead below two; this pipeline asks for a reveal of
+``epoch + 1``, so every block that could still carry that commitment is already
+mined by the time the question is asked. A reveal for ``E`` is likewise mineable
+only before ``E`` begins. So each of these answers is final for the epoch, and
+the ``(kind, epoch)`` pair is dropped instead of being re-POSTed on every chain
+tick until the window closes -- which is what miner-1 did after the 2026-12-27
+reset, one 400 every five seconds for the rest of an epoch it had never
+committed availability for.
+
+Anything outside this list is a live condition -- a nonce the node is still
+carrying, a fee the operator can fix -- and is retried on the next tick.
+"""
+
+
+def is_window_refusal(message: str) -> bool:
+    """Whether the node's refusal of a transaction is final for this window."""
+    return any(reason in message for reason in WINDOW_REFUSALS)
 
 
 class PipelineNode(Protocol):
@@ -109,6 +144,8 @@ class EpochPipeline:
     max_games: int = 1
     _pending: dict[tuple[str, int], int] = field(default_factory=dict, init=False)
     _claims: dict[str, TimeoutClaimAction] = field(default_factory=dict, init=False)
+    _refused: set[tuple[str, int]] = field(default_factory=set, init=False)
+    """``(kind, epoch)`` pairs the chain has refused for good in this window."""
 
     def __post_init__(self) -> None:
         self.params = get_network(self.params)
@@ -146,7 +183,9 @@ class EpochPipeline:
         Returns the transactions submitted by this call, which is empty when the
         miner has no availability secret or both windows are covered. Raises
         :class:`EpochPipelineError` when the miner cannot be matchable at all
-        (unregistered, or the node rejected a transaction).
+        (unregistered, or the node rejected a transaction). A rejection the
+        chain cannot revisit this epoch (:data:`WINDOW_REFUSALS`) is raised once
+        and the window is skipped until the chain moves on.
         """
         if self.nonce_secret is None:
             return ()
@@ -173,7 +212,7 @@ class EpochPipeline:
         self._forget(keep=desired)
         submitted: list[PipelineAction] = []
         for kind, target in desired:
-            if (kind, target) in self._pending:
+            if (kind, target) in self._pending or (kind, target) in self._refused:
                 continue
             nonce = self._next_nonce(chain_nonce)
             tx = self._build(kind, height, nonce)
@@ -185,6 +224,11 @@ class EpochPipeline:
             try:
                 document = self.node.submit_transaction(tx)
             except RelayError as exc:
+                if is_window_refusal(str(exc)):
+                    # Final for this epoch: the window cannot gain what the
+                    # chain says is missing. Report it once, then leave the
+                    # pair alone until the chain moves to the next epoch.
+                    self._refused.add((kind, target))
                 raise EpochPipelineError(f"the node rejected the {kind}: {exc}") from exc
             digest = document.get("txid")
             self._pending[(kind, target)] = nonce
@@ -324,10 +368,15 @@ class EpochPipeline:
         An entry outlives its confirmation on purpose: its nonce falls behind the
         chain's, so :meth:`_next_nonce` ignores it, but forgetting it while the
         window is still open would resubmit the same availability every tick.
+        A refused pair is forgotten the same way: it only exists to keep the
+        rest of *this* window quiet, and the next epoch's pair is a new attempt.
         """
         for key in list(self._pending):
             if key not in keep:
                 self._pending.pop(key, None)
+        for refused in list(self._refused):
+            if refused not in keep:
+                self._refused.discard(refused)
 
     def _next_nonce(self, chain_nonce: int) -> int:
         """The lowest nonce neither the chain nor a pending transaction has taken."""
@@ -364,4 +413,11 @@ def _int_field(document: Mapping[str, object], key: str, *, where: str) -> int:
     return value
 
 
-__all__ = ["EpochPipeline", "PipelineAction", "PipelineNode", "TimeoutClaimAction"]
+__all__ = [
+    "WINDOW_REFUSALS",
+    "EpochPipeline",
+    "PipelineAction",
+    "PipelineNode",
+    "TimeoutClaimAction",
+    "is_window_refusal",
+]

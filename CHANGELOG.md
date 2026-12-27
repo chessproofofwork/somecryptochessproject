@@ -54,6 +54,20 @@ every five seconds.
   between attempts doubles from the chain interval up to
   `PROOF_RETRY_MAX_BACKOFF_SECONDS`. The proof stays queued throughout: dropping
   it would leave the epoch it belongs to unable to close.
+- **A reveal the chain has no availability for is asked about once, not every
+  chain tick (`miner/epoch_pipeline.py`).** `miner-1` was re-registered in the
+  middle of an epoch it had never committed availability for, so every reveal it
+  built for that epoch was refused with `committed no availability for epoch N` —
+  and the pipeline rebuilt and re-POSTed the same reveal on its next step, five
+  seconds later, for the rest of the epoch: 400s in the node's log and a refusal
+  line in the miner's. The answer cannot change inside the window. Availability
+  for epoch `E` has to be mined in a block of epoch `E - availability_lead` or
+  earlier (and the network refuses a lead below two), and this pipeline reveals
+  `epoch + 1`, so every block that could still carry that commitment is already
+  mined when the question is asked. That refusal — and the other duplicates and
+  nonce mismatches in `WINDOW_REFUSALS` — now raises once and the `(kind, epoch)`
+  pair is dropped until the chain moves on; anything else, a nonce the node is
+  still carrying or a fee to fix, is still retried on the next tick.
 - **A 404 from the relay is its own error (`errors.py`, `miner/clients.py`).**
   `RelayNotFound` is raised on the first 404 answer, before any retry, and
   `is_gone()` recognises it by type — the old string test on the message is kept
@@ -68,7 +82,23 @@ every five seconds.
 - **A witness poll bug can no longer leave a witness that signs nothing
   (`cli/witness.py`).** The poll thread let an exception end it, which left the
   HTTP API up, `/v1/status` answering, and nothing ever signed again. The thread
-  now logs the failure and keeps polling.
+  now logs the failure and keeps polling. The interval moved into the same loop:
+  the first poll used to run *before* uvicorn bound the port, so a slow or failing
+  round kept the API unopened — a healthcheck reading `connection refused` — and
+  a first poll that raised took the process down before it ever listened. The
+  node's `/v1/tokens` read moved with it: a node replaying `chain.sqlite` cannot
+  answer that either, so it is retried every 30 s rather than ending the witness,
+  which is still a witness for standard chess in the meantime.
+- **Every container is capped in memory and processes
+  (`docker-compose.yml`).** Fifteen services share an `e2-standard-2` with 8 GB
+  and nothing in the file capped one of them, so a service in a loop could grow
+  until the guest thrashed, and the kernel's OOM killer picks the largest process
+  on the box — here, the node. `mem_limit`/`pids_limit` now sit on the
+  `x-sccp-service` anchor (512m/128) with larger caps where the work is: the node
+  3g/512, the relay and the traffic generator 1g/256, `autoheal` 128m/64. They are
+  backstops above what a healthy stack uses — the generator budgets 256 MiB per
+  mining seat — not reservations, and `tests/unit/test_deploy_compose.py` fails if
+  a service leaves the anchor or is capped below that budget.
 - **A witness reports each refusal once and stops at 200 (`witness/service.py`).**
   Refusals were appended per poll with no bound and no de-duplication, so a
   witness that had followed up 1 859 ids serialised 1 859 refusal strings on every
