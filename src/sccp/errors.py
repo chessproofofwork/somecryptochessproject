@@ -159,6 +159,19 @@ class RelayError(ProtocolError):
     """The match relay rejected a request (bad seat, illegal move, wrong state)."""
 
 
+class RelayNotFound(RelayError):
+    """The relay has no such resource: it answered 404.
+
+    Distinct from a plain :class:`RelayError` because it is the one refusal that
+    cannot change: a relay prunes closed sessions
+    (:data:`sccp.miner.relay_store.CLOSED_SESSION_HISTORY`) and forgets the rest
+    when its store is reset, so a 404 says the session is gone for good. Callers
+    that keep asking -- or that retry the id on every poll -- turn one forgotten
+    session into a request storm; the 2026-12-27 testnet outage was 1 859 of them
+    asked 13 366 times in a minute by two processes at once.
+    """
+
+
 class RelayUnavailable(RelayError):
     """No relay answered: the transport failed or every attempt returned 5xx.
 

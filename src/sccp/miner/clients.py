@@ -15,7 +15,7 @@ from urllib.parse import urlencode
 
 import httpx
 
-from sccp.errors import RelayError, RelayUnavailable
+from sccp.errors import RelayError, RelayNotFound, RelayUnavailable
 from sccp.protocol.match import ClockBundle, MatchView
 from sccp.protocol.models import FinalityAttestation, Transaction, Transcript, WinProof
 
@@ -24,6 +24,18 @@ RETRY_ATTEMPTS = 3
 
 RETRY_DELAY_SECONDS = 0.5
 """Base delay between retries; doubled each attempt."""
+
+
+def is_gone(exc: BaseException) -> bool:
+    """Whether ``exc`` says the relay has forgotten the resource (HTTP 404).
+
+    :class:`~sccp.errors.RelayNotFound` is what this module raises. The message
+    test is kept for relay clients that only raise a plain
+    :class:`~sccp.errors.RelayError` -- the tests' stubs do, and so would any
+    transport of a miner's own -- exactly as the string check used to work, but
+    a real 404 no longer depends on the relay's error text.
+    """
+    return isinstance(exc, RelayNotFound) or "404" in str(exc)
 
 
 def _sleep(attempt: int) -> None:
@@ -74,6 +86,8 @@ class _HttpClient:
             if response.status_code >= 500:
                 last_error = RelayError(f"{method} {path} failed with {response.status_code}")
                 continue
+            if response.status_code == 404:
+                raise RelayNotFound(f"{method} {path} -> 404: {response.text}")
             if response.status_code >= 400:
                 raise RelayError(f"{method} {path} -> {response.status_code}: {response.text}")
             return response.json()
@@ -180,7 +194,7 @@ class RelayClient:
         try:
             document = self._http.get(f"/v1/matches/{match_id}/receipts")
         except RelayError as exc:
-            if "404" in str(exc):
+            if is_gone(exc):
                 return None
             raise
         return ClockBundle.model_validate(document)

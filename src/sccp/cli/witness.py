@@ -153,7 +153,16 @@ def witness_run(
 
     def follow() -> None:  # pragma: no cover - runs in the uvicorn process
         while not stop.wait(poll_seconds):
-            for match_id in service.poll():
+            try:
+                signed = service.poll()
+            except Exception as exc:
+                # ``poll`` swallows relay trouble itself, so anything reaching
+                # here is a bug. Letting it end the thread would leave the API
+                # up and answering /v1/status while nothing was ever signed
+                # again -- a witness that looks healthy and attests to nothing.
+                typer.echo(f"witness poll failed: {exc}", err=True)
+                continue
+            for match_id in signed:
                 typer.echo(f"signed receipts for {match_id}", err=True)
 
     service.poll()

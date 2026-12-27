@@ -12,7 +12,8 @@ from fastapi.testclient import TestClient
 from sccp.chess.engines import ScriptedEngine
 from sccp.config import DEVNET
 from sccp.crypto.pq import hybrid_sign_domain
-from sccp.errors import RelayError, RelayUnavailable
+from sccp.errors import RelayError, RelayNotFound, RelayUnavailable
+from sccp.miner.clients import is_gone
 from sccp.miner.engine_miner import EngineMiner, MinerConfig, RelayClient, RelayPool
 from sccp.miner.matchmaker import MATCH_SEATS, Matchmaker, create_app
 from sccp.protocol.transcript import certificate_payload
@@ -198,6 +199,35 @@ def test_the_relay_client_requests_only_open_matches() -> None:
     assert relay.matches(status=("pending", "active")) == []
     assert seen[0].url.path == "/v1/matches"
     assert seen[0].url.query.decode() == "status=pending&status=active"
+
+
+def test_a_404_from_the_relay_is_final_and_not_retried() -> None:
+    """A pruned session answers 404 once: it is gone, and not worth retrying.
+
+    The client raised a plain ``RelayError`` for a 404, so a forgotten match
+    cost its retries before the miner could decide anything, and nothing but the
+    error's text told the caller the id would never answer again. It now raises
+    :class:`~sccp.errors.RelayNotFound` on the first answer, which is what the
+    miner and the witness key off to close the match.
+    """
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(404, json={"detail": "unknown match"})
+
+    relay = RelayClient(
+        "http://relay",
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+        retries=3,
+        backoff=lambda attempt: None,
+    )
+    with pytest.raises(RelayNotFound, match="unknown match") as raised:
+        relay.match("ab" * 32)
+    assert len(seen) == 1
+    assert is_gone(raised.value)
+    # A client of a miner's own that raises a plain RelayError still counts.
+    assert is_gone(RelayError("GET /v1/matches/ab -> 404: unknown match"))
 
 
 def test_a_miner_joins_and_plays_through_a_fallback_relay(signed_match: Any) -> None:
