@@ -92,6 +92,24 @@ def test_the_stack_runs_two_miners_per_variant() -> None:
     assert C960_VARIANT not in TESTNET.variant_names()
 
 
+def test_no_stack_miner_resigns_on_a_ply_count() -> None:
+    """The four seats play their games to completion.
+
+    All four ran with ``--resign-after-plies 60``, which made the side to move
+    resign at sixty plies so an epoch always had a decisive result -- and made
+    every game ``0-1``, because white moves on even plies and so resigned first.
+    A resignation is a proof the winner did not earn at the board, so the stack
+    measures how often its engines actually win only if no seat gives up: with
+    the flag gone a game ends on the board, on a rules draw, on a flag, or at the
+    network's ``max_plies``. ``--resign-after-plies`` stays available to an
+    operator who wants it (``sccp miner run``, off by default); this pins it out
+    of the deployment.
+    """
+    text = COMPOSE.read_text(encoding="utf-8")
+    limits = _option_arguments(text, "--resign-after-plies")
+    assert limits == [], f"the stack's miners resign at {limits} plies"
+
+
 def test_every_address_literal_in_the_compose_file_is_a_testnet_address() -> None:
     text = COMPOSE.read_text(encoding="utf-8")
     literals = ADDRESS.findall(text)

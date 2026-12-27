@@ -131,6 +131,23 @@ every five seconds.
   image. There is no `/stack/synthetic-fleet.json` and no `/data/synthetic-miners`
   any more. The stack check inside the node container is the deploy's only gate
   again.
+- **The stack's miners no longer resign at 60 plies.** All four fixed seats ran
+  with `--resign-after-plies 60`: on its own turn the side to move resigned once
+  a game reached sixty plies, both seats co-signed a `resignation` result and the
+  winner proved it, so an epoch was never left without a decisive result. That
+  also decided every game the same way — white moves on even ply counts, so sixty
+  plies is reached on white's turn and white resigned first, which is why a fresh
+  deploy's `GET /v1/matches` read `0-1` across the board. The flag is gone from
+  the four miner services: the seats play to completion, so a session ends on
+  checkmate, a rules draw (stalemate, insufficient material, the seventy-five-move
+  rule, fivefold repetition), a flag, or the network's 300-ply ceiling (which the
+  relay will not play past: the match sits until the side to move's clock runs
+  out and is finished as a `time_forfeit`), and a deployed run reports how often
+  two engines at `--nodes-per-move 5000` actually win. A draw still yields no
+  proof, so an epoch of drawn games settles nothing; `--resign-after-plies N` on
+  `sccp miner run` remains (off by default) for an operator who wants a proof per
+  epoch, and the devnet harness keeps its own 60-ply policy because two seeded
+  mock engines can shuffle past the ceiling.
 - **The timeout path no longer runs on live evidence.** The slow seat is what
   made a 10+0 clock really run out inside the deployed stack. Timeouts stay
   covered by the protocol tests; a flag on the live testnet now means a seat was

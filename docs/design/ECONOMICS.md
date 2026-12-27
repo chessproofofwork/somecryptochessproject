@@ -184,7 +184,8 @@ change the return by 4× and 5× respectively without touching the chess rules.
 
 A draw is a valid, provable result and pays nothing: both seats spent an epoch's
 quota and produced no proof. Two comparable engines shuffle into draws, which is
-why `sccp miner run --resign-after-plies` exists (the testnet stack sets 60): a
+why `sccp miner run --resign-after-plies` exists (the devnet harness sets 60, the
+deployed testnet stack passes none so its games reach a real result): a
 resignation is a decisive result both seats co-sign, so it converts a worthless
 draw into a proof for the stronger side. That is an operator policy, not a
 consensus rule; a miner that resigns too eagerly gives away its own income.

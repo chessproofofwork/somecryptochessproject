@@ -185,8 +185,9 @@ class MinerConfig:
     availability/reveal transactions are the only work left. Resigning is a
     consensus-valid decisive result (``Termination.RESIGNATION``) that both
     seats can co-sign and the winner can prove, so an operator can bound game
-    length instead of waiting for the board to become decisive. The testnet
-    stack sets it to 60 plies, mirroring the devnet's own policy.
+    length instead of waiting for the board to become decisive. The devnet
+    harness sets it to 60 plies, mirroring its own policy; the deployed testnet
+    stack passes no limit, so its games run to a result the engines produced.
     """
 
     witness_keys: tuple[tuple[str, str], ...] = ()

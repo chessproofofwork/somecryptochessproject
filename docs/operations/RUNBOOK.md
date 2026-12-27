@@ -375,11 +375,14 @@ pool is empty, and height keeps moving even when no proof does.
   fresh bootstrap is quicker.
 - **Every game in the epoch finished as a draw:** a draw has no winner, so it
   yields no proof and leaves the pool with only the roster's own transactions.
-  Two engines of comparable strength draw long games, so give the miner
-  `--resign-after-plies 60`: the side to move resigns, both seats co-sign a
-  `resignation` result, and the winner's proof carries the epoch. Check with
-  `GET /v1/matches`: `"termination": "draw"` on every session is the symptom,
-  and `--resign-after-plies` on either miner is the fix.
+  The stack's four miners play to completion on purpose (no
+  `--resign-after-plies`), so this is what two equal engines do and not a fault:
+  check with `GET /v1/matches`, where `"termination": "draw"` on every session is
+  the symptom, and read it as the measurement the deploy exists to take. A seat
+  that needs a proof per epoch can pass `--resign-after-plies N` to its own
+  miner: the side to move resigns, both seats co-sign a `resignation` result, and
+  the winner's proof carries the epoch (with a fixed `N` the winner is always the
+  same colour).
 - **The relay keeps matching epoch N while the node is on a later epoch:** start
   the relay with `--node http://<node>:8645`. It logs
   `relay moved to epoch N+1 with 6 matchable miner(s)` and swaps in the chain's

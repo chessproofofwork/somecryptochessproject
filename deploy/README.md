@@ -229,17 +229,26 @@ Two further settings make that arithmetic hold even when the games do not:
   could still advance height while transactions remained. At one block per
   target interval the retarget is neutral and `wins_required` stays `1`.
 
-Two equal Stockfish builds mostly draw, and a draw is not a proof, so all four
-fixed stack miners run with `--resign-after-plies 60`: on its own turn a miner resigns once
-the game reaches 60 plies and both seats co-sign a `resignation` result, which
-the winner proves like any other win. Without that policy `GET /v1/matches`
-shows `"termination": "draw"` on every session and the tip can sit mid-epoch.
+The four fixed stack miners play their games to completion: none carries
+`--resign-after-plies`, so a session ends on a result the board or the relay's
+clock produced -- checkmate, a rules draw (stalemate, insufficient material, the
+seventy-five-move rule, fivefold repetition), a flag, or the network's
+`max_plies` ceiling (300 plies, 150 moves, on testnet), which the relay will not
+play past: such a match sits until the side to move's clock runs out and is then
+finished as a `time_forfeit`. Two equal Stockfish builds mostly draw and a draw
+is not a proof, so an epoch whose games all draw settles nothing: that is the
+measurement this stack is for, how often two engines at `--nodes-per-move 5000`
+actually win. `GET /v1/matches` shows `"termination": "draw"` on such a session;
+a `1-0` or `0-1` that is neither a flag nor a timeout claim is a game the engines
+decided.
 
-The fixed limit also explains why a fresh deploy's games are all `0-1`. White
-moves on even ply counts, so 60 plies is reached on white's turn: white resigns
-first and black is the winner every time. The result is a consequence of the
-resignation policy, not of scoring or of the relay. An odd limit flips the
-winner to white; only a limit that varies per match produces a mix of results.
+The stack used to pass `--resign-after-plies 60`, which turned every game into a
+`0-1`: white moves on even ply counts, so sixty plies is reached on white's turn
+and white resigned first. The result was a consequence of that policy, not of
+scoring or of the relay. `sccp miner run --resign-after-plies N` still exists
+for an operator who needs a proof per epoch (off by default), and the devnet
+harness sets its own 60-ply policy because two seeded mock engines can shuffle
+forever; the deployment passes none.
 
 ## Testing the image itself
 

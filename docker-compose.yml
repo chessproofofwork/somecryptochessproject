@@ -466,11 +466,9 @@ services:
       # Testnet only: a 5k-node search keeps games fast enough for a demo.
       - --nodes-per-move
       - "5000"
-      # Testnet only: resign on our own turn after 60 plies. Two engines of equal
-      # strength draw long games, and a draw carries no proof, so without this
-      # policy an epoch with no decisive game has nothing to settle.
-      - --resign-after-plies
-      - "60"
+      # No --resign-after-plies: the four seats play to completion, so a run
+      # reports how often two engines actually win rather than how often the
+      # side to move gives up at a fixed ply count.
       - --relay
       - http://relay:8646
       - --node
@@ -548,9 +546,6 @@ services:
       - /usr/games/stockfish
       - --nodes-per-move
       - "5000"
-      # Testnet only: resign on our own turn after 60 plies (see miner-1).
-      - --resign-after-plies
-      - "60"
       - --relay
       - http://relay:8646
       - --node
@@ -632,8 +627,6 @@ services:
       - /usr/games/stockfish
       - --nodes-per-move
       - "5000"
-      - --resign-after-plies
-      - "60"
       - --relay
       - http://relay:8646
       - --node
@@ -711,8 +704,6 @@ services:
       - /usr/games/stockfish
       - --nodes-per-move
       - "5000"
-      - --resign-after-plies
-      - "60"
       - --relay
       - http://relay:8646
       - --node

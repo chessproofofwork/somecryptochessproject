@@ -2455,8 +2455,9 @@ same proof ids. Because two seeded engines can shuffle past the ply ceiling, the
 devnet resigns the side to move once a game reaches 60 plies; resignation is a
 consensus-valid termination, both seats co-sign it, and the winner's proof is
 verified like any other. The same policy is available to a live miner with
-`sccp miner run --resign-after-plies 60` (off by default), which is what keeps a
-testnet of equal-strength engines from drawing every game in an epoch.
+`sccp miner run --resign-after-plies 60` (off by default). The deployed testnet
+stack passes no such limit: its four seats play to completion, so an epoch's
+results are the engines' own rather than a fixed ply count's.
 
 Every network's genesis header also commits `rules_hash =
 H("sccp/v1/rules", params)`, a digest over every consensus-relevant

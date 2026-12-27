@@ -92,13 +92,14 @@ against the node's data directory before resetting, and treat `docker compose do
 -v` plus a fresh deploy as the last resort rather than the fix (see
 [`RUNBOOK.md`](RUNBOOK.md)).
 
-**2. Games end, but as draws.** Draws produce no proof, by consensus. If the
-seats are too weak or too evenly matched, `--nodes-per-move 5000` at 60 plies of
-resign tolerance can draw a run of games, so no proof settles for an hour; the
-drip's heartbeat blocks still advance height.
-This is the one case where the remedy is a parameter, not a repair: raise the
-search or lower `--resign-after-plies` so games resolve, and treat it as a
-capacity change rather than an incident.
+**2. Games end, but as draws.** Draws produce no proof, by consensus. The
+stack's four seats play to completion (no `--resign-after-plies`), so two
+engines at `--nodes-per-move 5000` can draw a run of games and no proof settles
+for an hour; the drip's heartbeat blocks still advance height.
+This is not a fault to repair: it is the measurement the stack exists to take.
+A seat that needs proofs of its own can raise the search, or pass
+`--resign-after-plies` so a game resolves decisively, and should treat that as a
+parameter rather than a repair.
 
 **3. Proofs are announced and rejected.** The node log carries the reason, and the
 reason is the diagnosis:

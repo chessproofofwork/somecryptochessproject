@@ -408,7 +408,9 @@ sccp --passphrase-file ./stack/passphrase miner run \
   draw, and a draw has no winner, so it yields no proof: the epoch then has
   only the availability/reveal transactions to settle. A resignation is a
   consensus-valid decisive result both seats co-sign, so the winner can prove
-  it like any other game. The stack's miners pass `60`.
+  it like any other game. The stack's own miners pass no limit: they play their
+  games to completion, so a deployed run reports how often two engines actually
+  win.
 - The fingerprint in the first line is the SHA-256 of the binary you passed. The
   relay records an engine label from its roster in the match certificate; a
   verifier sees both, so publish an honest label.
