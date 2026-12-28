@@ -104,6 +104,42 @@ describe("tokens", () => {
   });
 });
 
+describe("native ZQWX without a variant list", () => {
+  // What `GET /v1/params` serves from 0.80.7 on: one ZQWX schedule and no
+  // `variants`. The testnet node answered `subsidy: 5 000 000 000` while the
+  // explorer's ZQWX row read "0 ZQWX", because the row fell back to the
+  // pre-load placeholder (`subsidy: 0`) when `variants` was absent.
+  const live = {
+    network_id: "testnet",
+    subsidy: 5_000_000_000,
+    halving_interval: null,
+    max_supply: null,
+    min_plies: 30,
+    standard_time_control_initial_ms: 600_000,
+    standard_time_control_increment_ms: 0,
+    standard_time_control_delay_ms: 0,
+  } as unknown as NetworkParams;
+
+  it("takes ZQWX's subsidy, ply floor and clock from the top-level fields", () => {
+    const tokens = tokensFor(live);
+    expect(tokens.map((token) => token.symbol)).toStrictEqual(["ZQWX"]);
+    const zqwx = tokens[0] as NonNullable<ReturnType<typeof tokensFor>[0]>;
+    expect(zqwx.native).toBe(true);
+    expect(zqwx.subsidy).toBe(5_000_000_000);
+    expect(zqwx.decimals).toBe(8);
+    expect(zqwx.minPlies).toBe(30);
+    expect(zqwx.timeControlInitialMs).toBe(600_000);
+    expect(currentBlockReward(zqwx, 94, 0)).toBe(5_000_000_000);
+  });
+
+  it("applies the network's halving and cap to the same row", () => {
+    const capped: NetworkParams = { ...live, halving_interval: 210_000, max_supply: 21_000_000 };
+    const zqwx = tokensFor(capped)[0] as NonNullable<ReturnType<typeof tokensFor>[0]>;
+    expect(currentBlockReward(zqwx, 210_000, 0)).toBe(2_500_000_000);
+    expect(currentBlockReward(zqwx, 0, 21_000_000 * 100_000_000 - 1_000)).toBe(1_000);
+  });
+});
+
 describe("tokensWithRegistry", () => {
   const token = (overrides: Partial<TokenView>): TokenView =>
     ({
