@@ -35,6 +35,7 @@ per epoch. Two nodes with the same pool therefore build the same block body.
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from typing import Final
 
@@ -651,7 +652,15 @@ class Mempool:
                 self.params,
                 synthetic,
                 proof,
-                opponents=frozenset(item.loser for item in others),
+                # Distinct opponents is a *block* rule, not a pool rule: every
+                # pending proof is settled in a block of its own, so two of them
+                # may share a loser. Applying it across the pool refused the
+                # second proof against any seat already named as a loser, and on
+                # a two-seat standard roster one seat is always the loser: after
+                # one pending proof per seat the node took no proof at all
+                # (2026-12-27 testnet, three rounds an epoch with nothing to
+                # settle them).
+                opponents=frozenset(),
                 game_hashes=state.known_game_hashes()
                 | frozenset(item.game_hash for item in others),
                 proof_ids=state.known_proof_ids() | frozenset(item.proof_id for item in others),
@@ -814,10 +823,25 @@ class Mempool:
             and not _waiting_for_its_claim(proof, self.projection, height=height)
         ]
         live.sort(key=lambda proof: proof.proof_id)
-        return live[:count]
+        chosen: list[WinProof] = []
+        for proof in live:
+            if len(chosen) >= count:
+                break
+            if any(item.loser == proof.loser for item in chosen):
+                # A block carries one proof per opponent
+                # (:func:`sccp.chain.block.check_proof`), so a second win over
+                # the same loser cannot ride in this body: it waits for the next.
+                continue
+            chosen.append(proof)
+        return chosen
 
     def select_extras(
-        self, count: int, *, height: int, max_bytes: int | None = None
+        self,
+        count: int,
+        *,
+        height: int,
+        max_bytes: int | None = None,
+        opponents: Collection[str] = (),
     ) -> list[WinProof]:
         """Up to ``count`` pending custom-token proofs any miner can settle at ``height``.
 
@@ -832,7 +856,15 @@ class Mempool:
         1 MiB block beside the quota, so a proof that does not fit is skipped and
         a smaller one behind it may still be taken. ``None`` applies no byte
         bound.
+
+        ``opponents`` are the losers of the proofs the block already carries --
+        the quota's, in practice. A block's proofs need distinct opponents
+        (:func:`sccp.chain.block.check_proof`), and an extra is a stranger's win,
+        so one seat can be the loser of a weighed proof and of an extra: an
+        extra against a seat the quota already beat is skipped, as is a second
+        extra against the same one.
         """
+        taken = set(opponents)
         live = [
             proof
             for proof in self.proofs.values()
@@ -846,12 +878,15 @@ class Mempool:
         for proof in live:
             if len(chosen) >= count:
                 break
+            if proof.loser in taken:
+                continue
             size = self._proof_sizes.get(proof.proof_id)
             if size is None:
                 size = proof_size(proof)
             if max_bytes is not None and used + size > max_bytes:
                 continue
             chosen.append(proof)
+            taken.add(proof.loser)
             # Each entry is a JSON array element: its own bytes plus a separator.
             used += size + 2
         return chosen

@@ -13,7 +13,7 @@ lowering ``k``.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from sccp.chain.block import (
@@ -67,6 +67,27 @@ was somehow exceeded.
 
 _BODY_SIZE_ATTEMPTS: int = 8
 """How many times a builder may shrink the selection budget to fit the cap."""
+
+
+def ordered_proofs(*groups: Sequence[WinProof]) -> tuple[WinProof, ...]:
+    """One block body's proofs, in the order every validator requires.
+
+    ``sccp.chain.block._check_body`` refuses a body whose proofs are not sorted
+    by ``proof_id``, and the builder takes them in groups that know nothing
+    about each other: the weighed quota first, then the custom-token extras.
+    Each group is ordered only within itself, so their concatenation is not:
+    on 2026-12-27 every body the node's miner built for the testnet carried a
+    standard win beside a Chess960 extra whose proof id sorted first, the
+    validator refused the whole body, and the chain moved by heartbeats alone
+    until a token seat's proofless block won the race. Every body is assembled
+    through this one function so that cannot come back.
+    """
+    return tuple(
+        sorted(
+            (proof for group in groups for proof in group),
+            key=lambda proof: proof.proof_id,
+        )
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -300,8 +321,21 @@ class BlockBuilder:
             # fewer fee-paying transactions -- the sealer's settlement share
             # (``token_settlement_share_bps``) is what it is paid in return.
             room = self._selection_budget(provisional, quota)
-            extras = tuple(self.mempool.select_extras(len(quota), height=height, max_bytes=room))
-            proofs = quota + extras
+            extras = tuple(
+                self.mempool.select_extras(
+                    len(quota),
+                    height=height,
+                    max_bytes=room,
+                    # A block's proofs need distinct opponents, and an extra is a
+                    # stranger's win: the same seat can be the loser of a weighed
+                    # proof and of an extra, so the quota's losers are off limits.
+                    opponents=frozenset(proof.loser for proof in quota),
+                )
+            )
+            # One body, one proof order: the validator requires the list to be
+            # sorted by proof_id, and the quota and the extras are two separate
+            # selections (see :func:`ordered_proofs`).
+            proofs = ordered_proofs(quota, extras)
         transaction_budget = self._selection_budget(provisional, proofs)
 
         def select() -> tuple[Transaction, ...]:
@@ -458,4 +492,4 @@ class BlockBuilder:
         return block, self.chain.add_block(block)
 
 
-__all__ = ["MAX_SEAL_ATTEMPTS", "BlockBuilder", "DrandAttestation"]
+__all__ = ["MAX_SEAL_ATTEMPTS", "BlockBuilder", "DrandAttestation", "ordered_proofs"]

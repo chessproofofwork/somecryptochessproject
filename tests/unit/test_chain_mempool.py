@@ -20,6 +20,7 @@ from sccp.errors import MempoolError, PgnValidationError
 from sccp.protocol.beacon import commitment
 from sccp.protocol.models import Availability, Color, OpeningRef, Transaction, TxType, WinProof
 from sccp.protocol.transcript import (
+    build_win_proof,
     create_result,
     expected_from_certificate,
     opening_hash,
@@ -118,6 +119,39 @@ def _drawn_proof(match: Any, accounts: Any) -> WinProof:
         certificate=certificate,
         result_signatures=result.result_signatures,
     )
+
+
+SECOND_WIN_MOVES = ("Qh5", "Nc6", "Qxf7#")
+
+
+def _second_win(match: Any, accounts: Any) -> WinProof:
+    """A win for the same seat over the same opponent, from a *different* game.
+
+    The fixture plays the same finish every time, so a second proof naming the
+    same loser cannot be another copy of that match: it is the same certificate
+    and the same book opening with a different mate after it (2.Bc4 Bc5 3.Qh5
+    Nc6?? 4.Qxf7#). Only the moves after the opening are free -- the opening is
+    the line the beacon selected -- and that is enough for a distinct game.
+    """
+    by_address = {account.address: account for account in accounts.values()}
+    certificate = match.certificate
+    board = chess.Board()
+    for san in certificate.opening.moves:
+        board.push(board.parse_san(san))
+    for san in SECOND_WIN_MOVES:
+        board.push(board.parse_san(san))
+    pgn = render_transcript_pgn(certificate, board, result="1-0", termination="checkmate")
+    parsed = validate_pgn(
+        pgn,
+        params=match.params,
+        expected=expected_from_certificate(certificate),
+        require_win=True,
+    )
+    result = create_result(certificate, parsed)
+    for seat in ("white", "black"):
+        address = getattr(certificate, seat)
+        result = sign_result(result, certificate, seat, by_address[address].keypair)
+    return build_win_proof(certificate, pgn, result.result_signatures, params=match.params)
 
 
 def _transfer(chain: Any, to: str, amount: int = 10 * COINS, fee: int | None = None) -> Any:
@@ -685,6 +719,39 @@ def test_proof_selection_filters_by_winner_and_count(live_chain: Any, chain_matc
     assert pool.select_proofs("not-a-miner", 1, height=4) == []
     # A standard proof is weighed and never an extra, whoever won it.
     assert pool.select_extras(1, height=4) == []
+
+
+def test_two_proofs_against_one_loser_both_wait_in_the_pool(
+    live_chain: Any, chain_match: Any, protocol_accounts: Any
+) -> None:
+    """Distinct opponents is a block rule; the pool is not a block.
+
+    A two-seat roster loses every game as one seat or the other, so admission
+    that refused a proof naming an already-pending loser could hold one proof
+    per seat and nothing else. The node then took no further proof at all, and
+    the epoch's other games were refused one after another: on the 2026-12-27
+    testnet that was every finished match from epoch 6 on. The two proofs are
+    settled in different blocks, and :meth:`Mempool.select_proofs` -- not
+    admission -- is what keeps them out of the same one.
+    """
+    chain = live_chain.chain
+    match = chain_match(chain, epoch=3)
+    first = match.proof
+    second = _second_win(match, protocol_accounts)
+    assert second.winner == first.winner
+    assert second.loser == first.loser, "same seats, same colours, a different game"
+    assert second.game_hash != first.game_hash
+    pool = _pool(chain)
+    assert pool.add_proof(first) == first.proof_id
+    assert pool.add_proof(second) == second.proof_id
+    assert len(pool) == 2
+    # One block carries one win over that seat: the lower proof id goes first
+    # and the other waits for the next block.
+    settle_height = epoch_end_height(3, chain.params) + 1
+    ordered = sorted((first, second), key=lambda proof: proof.proof_id)
+    assert pool.select_proofs(first.winner, 2, height=settle_height) == [ordered[0]]
+    pool.remove_proof(ordered[0].proof_id)
+    assert pool.select_proofs(first.winner, 2, height=settle_height) == [ordered[1]]
 
 
 def test_proof_selection_opens_after_the_epochs_last_block(

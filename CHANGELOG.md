@@ -5,6 +5,60 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
+## [0.80.8] - 2026-12-28
+
+0.80.7 deployed and the testnet stopped settling proofs: the chain grew by
+heartbeats, a proofless block at a time, while every finished game's proof sat in
+the pool. Both ends of the pool/block line were wrong, in opposite directions --
+the node refused proofs its own miner would have built a valid body from, and
+built bodies its own `connect_block` refused. A weighed proof and a custom-token
+extra were selected separately and concatenated, so the body ignored the
+`proof_id` order validation demands; and admission applied the block rule that a
+body's proofs need distinct opponents across the whole pool, which on a two-seat
+roster is a pool that takes one proof per seat and then nothing. Ordering now
+happens in the builder (`block_builder.ordered_proofs`) and distinct opponents at
+selection (`Mempool.select_proofs`, `Mempool.select_extras`), which is where both
+rules were always meant to live.
+
+### Fixed
+
+- **The sealer's body carried its proofs out of `proof_id` order
+  (`miner/block_builder.py`).** `BlockBuilder.build` took the weighed quota and
+  the custom-token extras as two selections and concatenated them, and
+  `_check_body` refuses any body whose proofs are not sorted by `proof_id`. On
+  the 2026-12-27 testnet every body built for the node's settlement miner (a
+  standard seat) held one standard win and one Chess960 extra whose id sorted
+  first: `connect_block` refused it, the miner fell through its candidate list to
+  a Chess960 seat that could only build a *heartbeat* -- proofless, one
+  transaction, no subsidy -- and its own mempool refused the standard proofs it
+  might have used instead (next item). The chain advanced, nothing settled, and
+  every finished match's proof stayed pending. Bodies are now assembled through
+  `ordered_proofs`, which sorts across the groups
+  (`tests/unit/test_block_builder.py::test_a_body_carries_its_proofs_in_proof_id_order`).
+- **A pool that held proofs refused the next proof against any seat already named
+  as a loser (`chain/mempool.py`).** Admission passed the losers of the other
+  *pending* proofs to `check_proof`, which enforces the block rule that a body's
+  proofs need distinct opponents. Pending proofs land in different blocks, so that
+  was never the pool's rule, and on a two-seat standard roster one seat is always
+  the loser: after one pending proof per seat the node answered every further
+  proof with `opponent ... appears twice in one block` (four admitted, the epoch 6
+  and later games all refused). Admission now passes no opponents, and the rule is
+  enforced where it belongs -- `Mempool.select_proofs` and
+  `Mempool.select_extras(..., opponents=...)` keep one body to one proof per
+  opponent (`tests/unit/test_chain_mempool.py::test_two_proofs_against_one_loser_both_wait_in_the_pool`
+  pins the pool's answer and `select_extras`'s skip).
+- `tests/unit/test_registered_token.py::test_a_token_proof_rides_as_an_extra_beside_a_weighed_proof`
+  now asserts the built body is in `proof_id` order and that an extra against a
+  seat the quota already beat is skipped.
+
+### Operational
+
+- No consensus rule, parameter, genesis document or CLI changed: `rules_hash` and
+  the network pins are the ones 0.80.7 set, so a running chain needs no upgrade
+  step beyond the new build. The pool-side fix is what an existing node needs a
+  restart for -- its pending queue still holds only the proofs the old admission
+  let in.
+
 ## [0.80.7] - 2026-12-27
 
 A token registration costs one transaction's fee, and everything after it is the
