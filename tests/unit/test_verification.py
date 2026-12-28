@@ -189,7 +189,9 @@ def test_a_reformatted_header_block_fails(signed_match) -> None:
     assert original in proof.pgn
     shuffled = proof.model_copy(update={"pgn": proof.pgn.replace(original, swapped, 1)})
     assert shuffled.pgn != proof.pgn
-    _expect_failure(shuffled, signed_match.context, ProofFailure.PGN, "not the canonical transcript")
+    _expect_failure(
+        shuffled, signed_match.context, ProofFailure.PGN, "not the canonical transcript"
+    )
 
 
 def test_an_annotated_transcript_fails(signed_match) -> None:
@@ -197,7 +199,9 @@ def test_an_annotated_transcript_fails(signed_match) -> None:
     proof = signed_match.proof
     annotated = proof.model_copy(update={"pgn": proof.pgn.replace("e4 e5", "e4 $1 e5", 1)})
     assert annotated.pgn != proof.pgn
-    _expect_failure(annotated, signed_match.context, ProofFailure.PGN, "annotations are not allowed")
+    _expect_failure(
+        annotated, signed_match.context, ProofFailure.PGN, "annotations are not allowed"
+    )
 
 
 def test_timeout_claim_id_is_only_valid_for_a_time_forfeit(signed_match) -> None:
