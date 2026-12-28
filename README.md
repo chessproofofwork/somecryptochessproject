@@ -19,6 +19,8 @@ reward.
  - [Node API reference (ReDoc)](http://app.proofofchess.com:8645/redoc)
  - [Public testnet](http://app.proofofchess.com:8645/v1/status)
  - [Reddit](https://www.reddit.com/r/chessproofofwork/)
+ - [Telegram](https://t.me/+pAHmUqUJU2oyMWUx)
+ 
 
 > **Status: protocol v1 is implemented and deployed on testnet.** The repository
 > contains the complete path from wallet to block: PGN validation and canonical
