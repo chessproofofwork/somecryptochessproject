@@ -28,6 +28,8 @@ from sccp.crypto.pq import hybrid_keypair_from_seed
 from sccp.errors import BlockValidationError, ProofVerificationError, RelayError
 from sccp.miner.block_builder import BlockBuilder
 from sccp.miner.matchmaker import Matchmaker
+from sccp.node.miner import NodeMiner
+from sccp.node.service import NodeService
 from sccp.protocol.models import OpeningRef, RosterMember
 from sccp.protocol.pairing import RosterEntry, pair
 from sccp.protocol.transcript import (
@@ -722,15 +724,32 @@ def _proof_for(
     )
 
 
-def test_a_token_proof_rides_as_an_extra_beside_a_weighed_proof(live_chain: Any) -> None:
-    """A sealer carries a stranger's custom-token win, and both are paid.
+@dataclass(frozen=True, slots=True)
+class StagedVariants:
+    """One standard and one custom-token win of one epoch, pending in one pool."""
+
+    chain: Any
+    token: VariantParams
+    asset: str
+    standard_proof: Any
+    token_proof: Any
+    registration: Any
+    pool: Mempool
+    sealer: Any
+
+
+def _staged_variant_proofs(
+    live_chain: Any, *, token_seeds: tuple[int, int] = (9, 10)
+) -> StagedVariants:
+    """Stage a standard pair and a token pair in one epoch, proofed and pooled.
 
     The epoch roster holds two standard seats and two seats of a custom token, so
-    the epoch pairs once per variant. The sealer won the standard game and nothing
-    else: the token's proof rides as an unweighed extra, the header counts one
-    weighed proof, and the token's mint is divided between the sealer
-    (``token_settlement_share_bps``) and the winner who actually won it. The
-    winner's win is recorded as a win and carries no finality weight.
+    the epoch pairs once per variant. The token's registration is pending in the
+    pool, so the proof is admitted against it exactly as its block will carry it.
+
+    ``token_seeds`` picks the token seats' keys. Callers that care about address
+    order -- the node's candidate loop does -- move them: seeds 9 and 10 sort
+    between the two fixed standard seats, seeds 100 and 115 below both.
     """
     chain = live_chain.chain
     params = chain.params
@@ -744,7 +763,7 @@ def test_a_token_proof_rides_as_an_extra_beside_a_weighed_proof(live_chain: Any)
     standard_seats = [accounts[name].address for name in ("alice", "bob")]
     keypairs = {accounts[name].address: accounts[name].keypair for name in ("alice", "bob")}
     token_seats: list[str] = []
-    for seed in (9, 10):
+    for seed in token_seeds:
         keypair = hybrid_keypair_from_seed(bytes([seed]) * 32)
         address = encode_address(keypair.public_key_bytes, params)
         chain.state.ensure(address).public_key = keypair.public_key_hex
@@ -818,7 +837,36 @@ def test_a_token_proof_rides_as_an_extra_beside_a_weighed_proof(live_chain: Any)
     pool.add_transaction(registration)
     pool.add_proof(token_proof)
     pool.add_proof(standard_proof)
-    builder = BlockBuilder(params=params, chain=chain, mempool=pool, keypair=sealer)
+    return StagedVariants(
+        chain=chain,
+        token=token,
+        asset=asset,
+        standard_proof=standard_proof,
+        token_proof=token_proof,
+        registration=registration,
+        pool=pool,
+        sealer=sealer,
+    )
+
+
+def test_a_token_proof_rides_as_an_extra_beside_a_weighed_proof(live_chain: Any) -> None:
+    """A sealer carries a stranger's custom-token win, and both are paid.
+
+    The epoch roster holds two standard seats and two seats of a custom token, so
+    the epoch pairs once per variant. The sealer won the standard game and nothing
+    else: the token's proof rides as an unweighed extra, the header counts one
+    weighed proof, and the token's mint is divided between the sealer
+    (``token_settlement_share_bps``) and the winner who actually won it. The
+    winner's win is recorded as a win and carries no finality weight.
+    """
+    staged = _staged_variant_proofs(live_chain)
+    chain = staged.chain
+    params = chain.params
+    asset = staged.asset
+    standard_proof, token_proof = staged.standard_proof, staged.token_proof
+    registration, pool = staged.registration, staged.pool
+
+    builder = BlockBuilder(params=params, chain=chain, mempool=pool, keypair=staged.sealer)
     block = builder.build(timestamp=chain.state.timestamps[-1] + 1)
 
     assert block is not None
@@ -864,3 +912,51 @@ def test_a_token_proof_rides_as_an_extra_beside_a_weighed_proof(live_chain: Any)
     assert (sealer_stats.wins, sealer_stats.token_wins) == (1, 0)
     # The native subsidy is the sealer's and it paid for the standard proof only.
     assert state.minted - minted_before == params.subsidy + registration.fee
+
+
+def _node_address(params: NetworkParams) -> str:
+    """The node's own address: a key that holds no seat in this epoch's roster."""
+    return encode_address(hybrid_keypair_from_seed(bytes([5]) * 32).public_key_bytes, params)
+
+
+def test_a_token_seat_never_pre_empts_the_weighed_block_a_pool_can_fill(
+    live_chain: Any,
+) -> None:
+    """The node settles the weighed win, not the heartbeat a token seat offers.
+
+    ``NodeMiner._candidates`` tries every pending proof's winner and then the
+    node's own address, and ``mine_once`` stops at the first block the node
+    adopts. A winner whose only pending proof is a custom token's can build
+    nothing but a heartbeat -- always buildable while the pool holds a
+    transaction -- so sorted by address alone it starved every weighed proof
+    behind it: on the 2026-12-28 testnet one standard seat settled its own wins
+    while a Chess960 seat's heartbeats pre-empted the other seat's wins until
+    the pool climbed past thirty proofs, the oldest due to expire at height 177.
+    The token seats here are seeded to sort below the standard ones, which is
+    that same order.
+    """
+    staged = _staged_variant_proofs(live_chain, token_seeds=(100, 115))
+    chain = staged.chain
+    standard_proof, token_proof = staged.standard_proof, staged.token_proof
+    # The order the address sort alone would have produced: the token's winner
+    # first, and its candidate builds a heartbeat.
+    assert token_proof.winner < standard_proof.winner
+
+    service = NodeService(params=chain.params, chain=chain, mempool=staged.pool)
+    miner = NodeMiner(service, _node_address(chain.params))
+    settle_height = chain.height + 1
+    assert miner._candidates(settle_height) == (
+        standard_proof.winner,
+        token_proof.winner,
+        miner.address,
+    )
+    block = miner.mine_once()
+    assert block is not None
+    assert block.header.miner == standard_proof.winner
+    assert block.header.proofs_settled == 1
+    assert [proof.proof_id for proof in block.proofs] == sorted(
+        [standard_proof.proof_id, token_proof.proof_id]
+    )
+    assert service.height == settle_height, "the weighed block was this poll's block"
+    assert not service.mempool.proofs, "the weighed win and the token extra both settled"
+    service.close()

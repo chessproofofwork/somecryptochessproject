@@ -5,6 +5,34 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
+## [0.80.9] - 2026-12-28
+
+0.80.8 deployed and the testnet still let settled wins expire: the pending pool
+climbed past thirty proofs while the node mined heartbeats, one proofless block
+at a time. Body ordering and pool admission were not the last of it. The
+settlement miner tries every pending proof's winner by address and stops at the
+first block it adopts, and a winner whose only pending proof is a custom token's
+can build nothing but a heartbeat -- always buildable, because the pool holds a
+transaction. A Chess960 seat whose address sorts between the two standard ones
+took every poll it was offered, so the standard seat whose own node stopped
+sealing had none of its wins settled after that (22 pending at height 164, the
+oldest due to expire at 177) while the seat that sorts first settled 17 of 17.
+
+### Fixed
+
+- **A token-only winner in the candidate list pre-empted every weighed block
+  (`node/miner.py`).** `NodeMiner._candidates` sorted the pending proofs' winners
+  by address alone, and `mine_once` returns on the first block the node adopts,
+  so a candidate with no weighed proof of its own -- a custom token's win rides
+  as an unweighed extra and never fills the quota -- built its heartbeat and ended
+  the poll. Candidates are now ordered by how many settleable weighed proofs they
+  have, highest first, with the address order and the node's own address (the
+  heartbeat fallback) unchanged behind them
+  (`tests/unit/test_registered_token.py::test_a_token_seat_never_pre_empts_the_weighed_block_a_pool_can_fill`).
+- `tests/unit/test_registered_token.py`'s two-variant staging is now
+  `_staged_variant_proofs`, which the new test seeds with token seats that sort
+  below the standard ones -- the order that used to starve them.
+
 ## [0.80.8] - 2026-12-28
 
 0.80.7 deployed and the testnet stopped settling proofs: the chain grew by

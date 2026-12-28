@@ -111,18 +111,37 @@ class NodeMiner:
         """The addresses to try as the block's miner, in order.
 
         Past the bootstrap window a block may only carry proofs won by its own
-        miner (``check_proof``), so every announced winner is tried. The node's
-        own address comes last: when no usable proof is pending the builder can
-        still emit a heartbeat block, which carries transactions and mints
-        nothing.
+        miner (``check_proof``), so every announced winner is tried -- but the
+        winners with the most settleable weighed proofs first. :meth:`mine_once`
+        stops at the first block the node adopts, and a winner whose only
+        pending proofs are custom tokens' can build nothing but a *heartbeat*,
+        which is always buildable while the pool holds a transaction. Sort by
+        address alone and that seat pre-empts every block the pool's weighed
+        proofs could have filled: on the 2026-12-28 testnet one standard seat
+        settled its own wins and a Chess960 seat, whose address sorted between
+        the two standard ones, spent every other poll on heartbeats while the
+        other seat's wins climbed past thirty proofs, the oldest of them due to
+        expire at height 177.
+
+        Ordering by the count rather than by "can fill the quota" keeps this
+        free of ``wins_required``: a winner with all ``k`` proofs is strictly
+        ahead of one with fewer, ties (heartbeats, custom tokens' wins) keep
+        their address order, and the node's own address comes last so a
+        heartbeat still advances the chain when no weighed proof is pending.
         """
         if height > bootstrap_end_height(self.params):
-            winners = tuple(
-                dict.fromkeys(
-                    sorted(proof.winner for proof in self.service.mempool.proofs.values())
+            pool = self.service.mempool
+            winners = tuple(dict.fromkeys(sorted(proof.winner for proof in pool.proofs.values())))
+            # No winner can settle more proofs than the pool holds, and the
+            # sort is stable, so equal counts keep the address order above.
+            room = len(pool.proofs)
+            ordered = tuple(
+                sorted(
+                    winners,
+                    key=lambda winner: -len(pool.select_proofs(winner, room, height=height)),
                 )
             )
-            return (*winners, self.address)
+            return (*ordered, self.address)
         if not self.mine_bootstrap:
             return ()
         return (self.address,)
