@@ -210,7 +210,9 @@ punished. So:
 * **Pay the witness quorum from that block's subsidy.** When a block carries a
   `time_forfeit` proof, split a fixed slice of that block's minted subsidy to the
   witnesses named in `proof`'s `clock_evidence.final.witnesses`, and reduce the
-  miner's coinbase by exactly that slice. The value checks in
+  miner's coinbase by exactly that slice. A custom token's forfeit pays its
+  witnesses the same slice of **that token's** mint, in the token, so the ZQWX
+  slice funds standard-chess forfeits only. The value checks in
   `connect_block` change from `expected_value = subsidy + fees` to
   `subsidy - witness_slice(proofs) + fees` (`block.py:1147–1157`), with the
   witnesses credited during `_apply_proof` — the same place `apply_stall_slash`

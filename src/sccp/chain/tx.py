@@ -866,9 +866,7 @@ def _validate_register_token(
             TxFailure.TYPE,
             f"variant {token.name!r} is already known; a token's variant name must be new",
         )
-    if any(candidate.asset == token.asset for candidate in state.params.variants) or any(
-        existing.variant.asset == token.asset for existing in state.tokens.values()
-    ):
+    if any(existing.variant.asset == token.asset for existing in state.tokens.values()):
         _fail(TxFailure.TYPE, f"asset id {token.asset} is already registered")
     _require_balance(state, tx.sender, tx.fee, "the token registration fee")
 

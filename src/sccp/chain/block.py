@@ -97,6 +97,7 @@ from sccp.serialization import (
     merkle_leaf,
     merkle_node,
 )
+from sccp.variants import STANDARD_VARIANT
 
 HEADER_VERSION: Final = 1
 """The only block header version this implementation accepts."""
@@ -349,6 +350,32 @@ def required_proofs(params: NetworkParams, height: int, wins_required: int) -> i
     return wins_required
 
 
+def weighed_proofs(proofs: Sequence[WinProof], miner: str) -> int:
+    """How many of ``proofs`` are *weighed* at this block's miner.
+
+    There are two kinds of token on this chain. Native **ZQWX** is standard
+    chess: the trusted game, the asset the block subsidy is paid in, and the
+    only thing a block's proof quota is filled from. Everything else -- C960
+    included -- is a **custom token**, an ordinary chain-registered asset whose
+    proofs are unweighed extras: they settle a game, credit the winner and mint
+    their own token, and buy nothing ZQWX buys -- no quota slot, no chain work,
+    no finality weight.
+
+    A proof is weighed when it is a standard-chess win by the miner that seals
+    the block. A standard proof won by anyone else is not allowed at all
+    (:func:`check_proof`), and a custom token's proof is never weighed whoever
+    won it.
+
+    This is the number the header's ``proofs_settled`` commits, the count the
+    block's proof quota is checked against and the count the chess term of
+    chain work is credited for. Committing it (rather than ``len(block.proofs)``)
+    is what keeps the proof-count retarget a pure function of headers: a light
+    client that holds no bodies still replays the same schedule, and a token's
+    extra proofs cannot mask a starved roster's window.
+    """
+    return sum(1 for proof in proofs if proof.variant == STANDARD_VARIANT and proof.winner == miner)
+
+
 def proofless_allowed(params: NetworkParams, height: int) -> bool:
     """Whether a block at ``height`` may be a heartbeat: no proofs, no subsidy.
 
@@ -405,54 +432,34 @@ def minted_subsidy(
 ) -> int:
     """The **native** subsidy a block mints, given the proofs it carries.
 
-    Only a standard-chess proof mints ZQWX. A block that settled only variant
-    games mints that variant's asset instead (see :func:`minted_variant_rewards`)
-    and pays its block miner the fees.
+    Only a standard-chess proof mints ZQWX. A block whose proofs are all custom
+    tokens' mints those tokens instead (see :func:`minted_variant_rewards`) and
+    pays its block miner the fees.
     """
     if not proofs:
         # A proofless heartbeat mints nothing; a bootstrap block still earns the
         # native subsidy, which is the behaviour every pre-variant chain has.
         return 0 if proofless_allowed(params, height) else block_subsidy(params, height, minted)
-    if not any(proof.variant == "standard" for proof in proofs):
+    if not any(proof.variant == STANDARD_VARIANT for proof in proofs):
         return 0
     return block_subsidy(params, height, minted)
 
 
-def witness_forfeit_payouts(
-    work: State, params: NetworkParams, proofs: Sequence[WinProof], subsidy: int
-) -> dict[str, int]:
-    """Split the time-forfeit witness slice of ``subsidy`` across the witnesses.
+def _forfeit_witnesses(work: State, proofs: Sequence[WinProof]) -> tuple[str, ...]:
+    """The clock witnesses a block's time-forfeit proofs pay, sorted.
 
-    When a block carries at least one ``time_forfeit`` proof, the witnesses that
-    settled the claims it finalises share ``subsidy * witness_time_forfeit_share_bps
-    / 10000`` (docs/design/NO_BOND.md §6). The miner's coinbase is reduced by
-    exactly the returned total, so total issuance is unchanged, and the split is a
-    deterministic function of the block's proofs and the state they leave -- the
-    same reason the old stall slash was deterministic. Witnesses are read from
-    the finalised claim's ``clock_evidence.final.witnesses``; a proof that names no
-    claim (or a block with no time-forfeit) pays nobody.
-
-    A named address is paid only when it could have witnessed the epoch the
-    proof's certificate belongs to (:meth:`State.active_witnesses`, which applies
-    the age rule and the roster fold). Paying every address a claim names would
-    reimburse a seat bought inside that epoch for the very block it helped forge
+    Witnesses are read from the finalised claim's ``clock_evidence.final.witnesses``;
+    a proof that names no claim (or a block with no time-forfeit) names nobody. A
+    named address counts only when it could have witnessed the epoch the proof's
+    certificate belongs to (:meth:`State.active_witnesses`, which applies the age
+    rule and the roster fold). Paying every address a claim names would reimburse
+    a seat bought inside that epoch for the very block it helped forge
     (audit H-06).
     """
-    if subsidy <= 0:
-        return {}
-    forfeits = [
-        proof
-        for proof in proofs
-        if proof.termination == "time_forfeit" and proof.timeout_claim_id is not None
-    ]
-    if not forfeits:
-        return {}
-    slice_total = subsidy * params.witness_time_forfeit_share_bps // 10_000
-    if slice_total <= 0:
-        return {}
     witnesses: set[str] = set()
-    for proof in forfeits:
-        assert proof.timeout_claim_id is not None
+    for proof in proofs:
+        if proof.termination != "time_forfeit" or proof.timeout_claim_id is None:
+            continue
         claim = work.timeout_claims.get(proof.timeout_claim_id)
         evidence = claim.clock_evidence if claim is not None else proof.clock_evidence
         if evidence is None:
@@ -463,18 +470,53 @@ def witness_forfeit_payouts(
             for signature in evidence.final.witnesses
             if signature.witness in eligible
         )
-    if not witnesses:
+    return tuple(sorted(witnesses))
+
+
+def _split_slice(amount: int, addresses: Sequence[str]) -> dict[str, int]:
+    """``amount`` divided evenly over ``addresses``, remainder to the first.
+
+    The rounding remainder goes to the lowest address so the credits sum to
+    exactly ``amount`` and the coinbase arithmetic stays exact. An amount that
+    cannot give every address a positive share pays nobody: the slice is not
+    worth a unit per head, so it stays where it was rather than becoming dust.
+    """
+    if amount <= 0 or not addresses:
         return {}
-    ordered = sorted(witnesses)
-    each = slice_total // len(ordered)
+    ordered = sorted(set(addresses))
+    each = amount // len(ordered)
     if each <= 0:
         return {}
     payouts = {address: each for address in ordered}
-    # The rounding remainder goes to the first (lowest-address) witness so the
-    # credits sum to exactly ``slice_total`` and the miner's coinbase arithmetic
-    # is exact.
-    payouts[ordered[0]] += slice_total - each * len(ordered)
+    payouts[ordered[0]] += amount - each * len(ordered)
     return payouts
+
+
+def witness_forfeit_payouts(
+    work: State, params: NetworkParams, proofs: Sequence[WinProof], subsidy: int
+) -> dict[str, int]:
+    """Split the time-forfeit witness slice of ``subsidy`` across the witnesses.
+
+    When a block carries at least one **standard-chess** ``time_forfeit`` proof,
+    the witnesses that settled the claims it finalises share ``subsidy *
+    witness_time_forfeit_share_bps / 10000`` (docs/design/NO_BOND.md §6). The
+    miner's coinbase is reduced by exactly the returned total, so total issuance
+    is unchanged, and the split is a deterministic function of the block's proofs
+    and the state they leave -- the same reason the old stall slash was
+    deterministic.
+
+    The slice is a share of the *native* subsidy, so only a standard-chess forfeit
+    earns it. A custom token's forfeit pays its witnesses the same slice of that
+    token's own mint (:func:`token_reward_payouts`): a token's flag games never
+    reach into ZQWX accounting, and a ZQWX witness is never paid in a token.
+    """
+    if subsidy <= 0:
+        return {}
+    slice_total = subsidy * params.witness_time_forfeit_share_bps // 10_000
+    witnesses = _forfeit_witnesses(
+        work, [proof for proof in proofs if proof.variant == STANDARD_VARIANT]
+    )
+    return _split_slice(slice_total, witnesses)
 
 
 def minted_variant_rewards(
@@ -512,6 +554,85 @@ def minted_variant_rewards(
         if amount:
             rewards[selected.asset] = amount
     return rewards
+
+
+def token_reward_payouts(
+    work: State,
+    params: NetworkParams,
+    miner: str,
+    proofs: Sequence[WinProof],
+    minted: Mapping[str, int],
+    variants: Mapping[str, VariantParams],
+) -> tuple[dict[str, dict[str, int]], dict[str, dict[str, int]]]:
+    """Divide each custom token's block mint between sealer, witnesses and winners.
+
+    Returns ``(credits, witness_payouts)``, both keyed ``asset -> address ->
+    amount``. ``credits`` mature like the native coinbase -- the sealer's
+    settlement share and the shares of the proofs that earned the mint -- while
+    ``witness_payouts`` are spendable service income, exactly as the native
+    witness slice is.
+
+    A custom token's proofs are unweighed extras: any miner who filled the quota
+    may carry them, whoever won them. So the variant's minted subsidy for the
+    block (:func:`minted_variant_rewards`, minted once per variant) is divided by
+    a rule that does not depend on *whose* proof it is, which is what makes the
+    result a deterministic function of the block:
+
+    * the time-forfeit witness slice first, in the token itself, when the block
+      carries a forfeit proof of that variant --
+      :data:`~sccp.config.NetworkParams.witness_time_forfeit_share_bps` of that
+      variant's mint, across the same eligible witnesses as the native slice;
+    * then the sealer's settlement share
+      (:data:`~sccp.config.NetworkParams.token_settlement_share_bps`) to
+      ``miner``, for the block space and the settlement;
+    * then what is left, divided evenly across the proofs of that variant the
+      block carries, remainder to the lowest ``proof_id``, each share to its
+      winner.
+
+    A miner who won every proof of that variant in the block still receives the
+    whole mint (settlement share plus every winner share), so a self-mined token
+    pays exactly what it paid before custom tokens could be carried for someone
+    else. The shares sum to the minted amount to the unit, which is what keeps
+    :attr:`State.minted_assets` equal to the coinbase's ``variant_rewards``.
+    """
+    by_asset = {
+        candidate.asset: candidate for candidate in variants.values() if candidate.asset is not None
+    }
+    credits: dict[str, dict[str, int]] = {}
+    witness_payouts: dict[str, dict[str, int]] = {}
+    for asset, amount in minted.items():
+        if amount <= 0:
+            continue
+        selected = by_asset.get(asset)
+        variant = selected.name if selected is not None else None
+        earned = sorted(
+            (proof for proof in proofs if proof.variant == variant),
+            key=lambda proof: proof.proof_id,
+        )
+        if not earned:
+            # No proof names this variant, which ``minted_variant_rewards`` cannot
+            # produce; credit the whole amount to the sealer rather than drop a
+            # minted unit on the floor (issuance must match the coinbase).
+            credits[asset] = {miner: amount}
+            continue
+        slice_total = amount * params.witness_time_forfeit_share_bps // 10_000
+        paid_witnesses = _split_slice(slice_total, _forfeit_witnesses(work, earned))
+        remainder = amount - sum(paid_witnesses.values())
+        settlement = remainder * params.token_settlement_share_bps // 10_000
+        pool = remainder - settlement
+        shares: dict[str, int] = {}
+        if settlement > 0:
+            shares[miner] = shares.get(miner, 0) + settlement
+        each = pool // len(earned)
+        for index, proof in enumerate(earned):
+            share = each + (pool - each * len(earned) if index == 0 else 0)
+            if share > 0:
+                shares[proof.winner] = shares.get(proof.winner, 0) + share
+        if paid_witnesses:
+            witness_payouts[asset] = paid_witnesses
+        if shares:
+            credits[asset] = shares
+    return credits, witness_payouts
 
 
 @dataclass(frozen=True, slots=True)
@@ -825,10 +946,10 @@ def check_proof(  # noqa: C901  complexity 25
         _fail(BlockFailure.PROOFS, "certificate and proof name different variants")
     if proof.opening.variant != proof.variant:
         _fail(BlockFailure.PROOFS, "opening and proof name different variants")
-    if proof.winner != header.miner:
+    if proof.variant == STANDARD_VARIANT and proof.winner != header.miner:
         _fail(
             BlockFailure.PROOFS,
-            f"proof winner {proof.winner} is not the block miner {header.miner}",
+            f"weighed standard proof winner {proof.winner} is not the block miner {header.miner}",
         )
     if proof.epoch >= header.epoch:
         _fail(
@@ -933,6 +1054,11 @@ def _apply_proof(
         stats = work.stats(address)
         stats.games += 1
         stats.wins += delta
+    if proof.variant != STANDARD_VARIANT:
+        # A custom token's win is a win on the board and nothing more: no proof
+        # quota, no chain work, no finality weight (see weighed_proofs). It is
+        # still counted in ``wins`` so the ledger keeps one number per miner.
+        work.stats(proof.winner).token_wins += 1
     if proof.termination == "time_forfeit" and proof.timeout_claim_id is not None:
         try:
             timeout.finalise_claim(work, proof.timeout_claim_id, header.height)
@@ -953,11 +1079,22 @@ def _check_proof_count(params: NetworkParams, block: Block) -> None:
     miner could then leave the chain unable to reach the next boundary until
     another transaction arrived (PROTOCOL.md 12.2). This is a consensus rule,
     and the builder's limit is only a mirror of it.
+
+    The quota is filled by *weighed* proofs only: standard-chess wins by the
+    miner that seals the block (:func:`weighed_proofs`). A custom token's proofs
+    ride along as *extras* -- any winner's, at most as many as the block owes
+    weighed proofs, and none at all while the quota is zero -- so a token is
+    still mined, but a mate-in-one token cannot be what fills the block: without
+    the split one cheap registration would buy blocks, and with them chain work,
+    difficulty and finality votes for ZQWX. A standard proof won by someone else
+    is rejected outright (:func:`check_proof`), so an extra is always a custom
+    token's.
     """
     header = block.header
     required = required_proofs(params, header.height, header.wins_required)
     count = len(block.proofs)
-    if count == required:
+    weighed = weighed_proofs(block.proofs, header.miner)
+    if weighed == required and count - weighed <= required:
         return
     if count == 0 and proofless_allowed(params, header.height):
         if not block.transactions:
@@ -975,7 +1112,8 @@ def _check_proof_count(params: NetworkParams, block: Block) -> None:
         return
     _fail(
         BlockFailure.PROOFS,
-        f"block carries {count} proofs, height {header.height} requires {required}",
+        f"block carries {count} proofs, {weighed} weighed, "
+        f"height {header.height} requires {required}",
     )
 
 
@@ -1054,11 +1192,12 @@ def _check_body(work: State, params: NetworkParams, block: Block) -> None:
         _fail(BlockFailure.COINBASE, "the coinbase must pay the block miner")
     _coinbase_variant_rewards(block)
     _check_proof_count(params, block)
-    if header.proofs_settled != len(block.proofs):
+    weighed = weighed_proofs(block.proofs, header.miner)
+    if header.proofs_settled != weighed:
         _fail(
             BlockFailure.PROOFS,
             f"header declares {header.proofs_settled} settled proofs, "
-            f"the body carries {len(block.proofs)}",
+            f"the body carries {weighed} weighed",
         )
     try:
         size = block_size(block)
@@ -1230,7 +1369,16 @@ class BlockRewards:
     coinbase_value: int
     """What the coinbase transaction must pay (see :func:`settle_block_rewards`)."""
     variant_rewards: dict[str, int]
-    """Token rewards keyed by asset id, credited to the miner's immature queue."""
+    """Token rewards keyed by asset id: what the coinbase commits to minting."""
+    token_payouts: dict[str, dict[str, int]]
+    """``asset -> address -> amount`` credited to immature token balances.
+
+    The sealer's settlement share and the shares of the proofs that earned that
+    variant's mint (:func:`token_reward_payouts`). It sums, with
+    :attr:`token_witness_payouts`, to :attr:`variant_rewards` exactly.
+    """
+    token_witness_payouts: dict[str, dict[str, int]]
+    """``asset -> witness -> amount`` paid spendable, the token's time-forfeit slice."""
 
 
 def open_block_view(
@@ -1307,6 +1455,17 @@ def settle_block_rewards(
     # the reserve slice it only moves fees the block already collected -- minting
     # is unchanged (docs/design/ONBOARDING.md).
     burn_share = fees * params.fee_burn_bps // 10_000 if params.fee_burn_active(height) else 0
+    variants = work.variant_params()
+    token_rewards = minted_variant_rewards(
+        params,
+        height,
+        proofs=proofs,
+        minted_assets=work.minted_assets,
+        variants=variants,
+    )
+    token_payouts, token_witness_payouts = token_reward_payouts(
+        work, params, header.miner, proofs, token_rewards, variants
+    )
     return BlockRewards(
         subsidy=subsidy,
         witness_payouts=payouts,
@@ -1315,13 +1474,9 @@ def settle_block_rewards(
         burn_share=burn_share,
         fees=fees,
         coinbase_value=subsidy - witness_slice + fees - reserve_share - burn_share,
-        variant_rewards=minted_variant_rewards(
-            params,
-            height,
-            proofs=proofs,
-            minted_assets=work.minted_assets,
-            variants=work.variant_params(),
-        ),
+        variant_rewards=token_rewards,
+        token_payouts=token_payouts,
+        token_witness_payouts=token_witness_payouts,
     )
 
 
@@ -1333,8 +1488,10 @@ def apply_block_rewards(
     The miner's coinbase matures over ``coinbase_maturity``; the witness slice is
     paid as spendable service income *and* counted as minted, so total issuance is
     the subsidy plus the fees either way; the reserve slice is a balance the
-    reserve may spend; the burn slice is a counter and no balance; the token
-    rewards mature like the native coinbase.
+    reserve may spend; the burn slice is a counter and no balance. A custom
+    token's mint splits the same two ways: the sealer's settlement share and each
+    winning proof's share mature like the native coinbase, and the token's
+    time-forfeit witness slice is spendable service income counted as minted.
     """
     work.credit_coinbase(header.miner, rewards.coinbase_value, header.height)
     for address, amount in rewards.witness_payouts.items():
@@ -1344,8 +1501,13 @@ def apply_block_rewards(
         work.ensure(onboarding_reserve_address(params)).balance += rewards.reserve_share
     if rewards.burn_share:
         work.burned += rewards.burn_share
-    for asset, amount in rewards.variant_rewards.items():
-        work.credit_asset_coinbase(header.miner, asset, amount, header.height)
+    for asset, payouts in rewards.token_payouts.items():
+        for address, amount in payouts.items():
+            work.credit_asset_coinbase(address, asset, amount, header.height)
+    for asset, payouts in rewards.token_witness_payouts.items():
+        for address, amount in payouts.items():
+            work.credit_asset(address, asset, amount)
+            work.minted_assets[asset] = work.minted_assets.get(asset, 0) + amount
 
 
 def connect_block(
@@ -1471,10 +1633,17 @@ def connect_block(
         work.last_k_change_height = header.height
     work.difficulty = Difficulty(wins_required=header.wins_required, seal_bits=header.seal_bits)
     assert work.difficulty == expected_difficulty
+    # The chess term of chain work is credited for the block's *weighed* proofs
+    # only: a custom token's proofs ride along as extras and earn nothing, so a
+    # rigged token cannot inflate a branch's fork-choice weight.
     return ConnectedBlock(
         block=block,
         block_hash=hash_hex,
-        work=earned_block_work(header.seal_bits, header.wins_required, len(block.proofs)),
+        work=earned_block_work(
+            header.seal_bits,
+            header.wins_required,
+            weighed_proofs(block.proofs, header.miner),
+        ),
         state=work,
     )
 
@@ -1506,6 +1675,8 @@ __all__ = [
     "proofless_allowed",
     "required_proofs",
     "settle_block_rewards",
+    "token_reward_payouts",
     "verify_body_merkle_path",
+    "weighed_proofs",
     "witness_forfeit_payouts",
 ]

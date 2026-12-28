@@ -2,29 +2,33 @@
 
 A registration is ordinary consensus state: a certificate, a PGN and a win
 proof for a token that did not exist at the parent tip must verify exactly like
-a built-in variant's, and a block may carry the registration and the proof that
-depends on it in the same body.
+a standard one's. What a custom token's proofs cannot do is buy the network
+anything: they are *unweighed* extras -- no quota slot, no chain work, no ZQWX
+subsidy, no finality weight (see :func:`sccp.chain.block.weighed_proofs`).
 """
 
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from sccp.chain.block import BlockFailure, connect_block, weighed_proofs
 from sccp.chain.mempool import Mempool
-from sccp.chain.tx import txid
 from sccp.chess.openings import OpeningBook
 from sccp.chess.pgn import validate_pgn
 from sccp.chess.rulesets import ruleset_for
 from sccp.chess.variants import board_for_variant
 from sccp.config import NetworkParams, VariantParams, derive_token_asset_id, derive_variant_asset_id
-from sccp.errors import ProofVerificationError, RelayError
+from sccp.crypto.address import encode_address
+from sccp.crypto.pq import hybrid_keypair_from_seed
+from sccp.errors import BlockValidationError, ProofVerificationError, RelayError
 from sccp.miner.block_builder import BlockBuilder
 from sccp.miner.matchmaker import Matchmaker
-from sccp.protocol.models import OpeningRef
+from sccp.protocol.models import OpeningRef, RosterMember
 from sccp.protocol.pairing import RosterEntry, pair
 from sccp.protocol.transcript import (
     build_win_proof,
@@ -39,6 +43,7 @@ from sccp.protocol.transcript import (
     token_opening_ref,
 )
 from sccp.protocol.verification import ProofContext, ProofFailure, verify_win_proof
+from sccp.variants import STANDARD_VARIANT
 from sccp.wallet.service import WalletService
 
 TOKEN = "dragonchess"
@@ -485,18 +490,31 @@ def test_a_relay_store_cannot_shadow_a_built_in_variant(
         )
 
 
-def test_a_registration_and_its_proof_settle_in_the_same_block(
-    live_chain: Any,
-) -> None:
+@dataclass(frozen=True, slots=True)
+class StagedToken:
+    """A token registration and the mate-in-one proof that depends on it."""
+
+    token: VariantParams
+    asset: str
+    proof: Any
+    registration: Any
+    pool: Mempool
+    builder: BlockBuilder
+
+
+def _stage_a_token_proof(live_chain: Any) -> StagedToken:
+    """Stage a registration and its proof in one pool, as a body would carry them.
+
+    A token reaches an epoch roster in the epoch after its registration, so the
+    epoch record's roster is rewritten to the token here in order to exercise
+    the body-ordering rule: the block's transaction creates the token before its
+    proof is checked and its reward is validated. The synthetic part is the
+    roster's history, not the ordering the tests assert.
+    """
     chain = live_chain.chain
     record = chain.state.epochs[chain.state.current_epoch()]
     assert record is not None and record.beacon is not None
     token = _token(opening_book=chain.book.version)
-    # A token reaches an epoch roster in the epoch after its registration, so
-    # stage that roster here in order to exercise the body-ordering rule: the
-    # block's transaction creates the token before its proof is checked and its
-    # reward is validated. The synthetic part is the roster's history, not the
-    # ordering this test asserts.
     record.roster = {
         address: member.model_copy(update={"variant": token.name})
         for address, member in record.roster.items()
@@ -522,7 +540,6 @@ def test_a_registration_and_its_proof_settle_in_the_same_block(
     winner = by_address[proof.winner]
     asset = token.asset
     assert asset is not None
-
     registration = WalletService(chain.params, chain.state).build_register_token(
         winner.keypair,
         name=token.name,
@@ -538,31 +555,296 @@ def test_a_registration_and_its_proof_settle_in_the_same_block(
     assert token.name in pool.projection.tokens
     # The proof sees the pending registration, exactly as the block will.
     pool.add_proof(proof)
-
     builder = BlockBuilder(
         params=chain.params,
         chain=chain,
         mempool=pool,
         keypair=winner.keypair,
     )
-    block = builder.build(timestamp=chain.state.timestamps[-1] + 1)
+    return StagedToken(
+        token=token,
+        asset=asset,
+        proof=proof,
+        registration=registration,
+        pool=pool,
+        builder=builder,
+    )
+
+
+def test_a_token_proof_never_fills_the_quota(live_chain: Any) -> None:
+    """A custom token's win is an unweighed extra: it cannot buy a block.
+
+    The pool holds the registration and a mate-in-one proof of the token that
+    depends on it. The builder settles the registration in a heartbeat block --
+    no proofs, no subsidy -- and keeps the proof pending as an extra, because a
+    block's quota is filled by standard-chess wins by the miner that seals it and
+    nothing else. A mate-in-one token registered for one fee buys the chain
+    nothing.
+    """
+    chain = live_chain.chain
+    staged = _stage_a_token_proof(live_chain)
+    token, asset, proof, registration = (
+        staged.token,
+        staged.asset,
+        staged.proof,
+        staged.registration,
+    )
+
+    block = staged.builder.build(timestamp=chain.state.timestamps[-1] + 1)
+
     assert block is not None
     assert block.transactions == (registration,)
-    assert block.proofs == (proof,)
+    assert block.proofs == ()
+    assert block.header.proofs_settled == 0
     coinbase = block.coinbase
     assert coinbase is not None
-    assert coinbase.payload["variant_rewards"] == {asset: TOKEN_SUBSIDY}
-    assert coinbase.payload["to"] == proof.winner
-
-    # Dropping the registration invalidates the proof that depended on it, so a
-    # later block can never be offered a proof the chain could not settle.
-    pool.remove_transaction(txid(registration))
-    assert not pool.proofs
+    # A heartbeat mints nothing: the coinbase carries only the registration's
+    # fee (see make_coinbase, which omits an empty variant_rewards map).
+    assert coinbase.payload.get("variant_rewards", {}) == {}
+    minted_before = chain.state.minted
 
     chain.add_block(block)
     state = chain.state
+    # The registration is ordinary consensus state: the token exists and its
+    # games stay settlable.
     assert state.tokens[token.name].variant.asset == asset
-    assert state.variant(token.name).min_plies == TOKEN_MIN_PLIES
     assert state.variant_for_asset(asset) == token
+    assert state.minted - minted_before == registration.fee, "a heartbeat mints no subsidy"
+    assert state.minted_assets.get(asset, 0) == 0
+    assert proof.game_hash not in state.proofs
+    assert state.miner_stats.get(proof.winner) is None
+    # It is still pending, to ride along as an extra beside a later block's full
+    # quota of weighed proofs -- and in no other way.
+    assert proof.proof_id in staged.pool.proofs
+    next_height = chain.height + 1
+    assert staged.pool.select_proofs(proof.winner, 1, height=next_height) == []
+    assert staged.pool.select_extras(1, height=next_height) == [proof]
+    # Extras are chosen against the room the block has left: a proof that cannot
+    # fit is passed over, so a stranger's 256 KiB PGN cannot oversize the block.
+    assert staged.pool.select_extras(1, height=next_height, max_bytes=8) == []
+    # One predicate answers the quota, the chain work and ``proofs_settled``: a
+    # custom token's win is never weighed, whoever won it.
+    assert weighed_proofs((proof,), proof.winner) == 0
+    other = next(
+        account.address
+        for account in live_chain.accounts.values()
+        if account.address != proof.winner
+    )
+    assert weighed_proofs((proof,), other) == 0
+
+
+def test_a_block_of_token_proofs_alone_is_refused(live_chain: Any) -> None:
+    """The heartbeat body with the token proof in it fails the quota check.
+
+    Every block past the bootstrap window owes weighed proofs, and a custom
+    token's proof cannot be one of them: a body whose only proof is a token's is
+    refused as a proof-count failure rather than accepted as a cheap block.
+    """
+    chain = live_chain.chain
+    staged = _stage_a_token_proof(live_chain)
+    block = staged.builder.build(timestamp=chain.state.timestamps[-1] + 1)
+    assert block is not None
+    body = block.model_copy(update={"proofs": (staged.proof,)})
+
+    with pytest.raises(BlockValidationError) as refused:
+        connect_block(
+            body,
+            params=chain.params,
+            parent_state=chain.state,
+            parent_hash=chain.tip_hash,
+            book=chain.book,
+        )
+    assert refused.value.reason is BlockFailure.PROOFS
+    assert "0 weighed" in str(refused.value)
+    # Nothing was applied: the registration is still pending work, not state.
+    assert staged.token.name not in chain.state.tokens
+
+
+def _proof_for(
+    *,
+    params: NetworkParams,
+    keypairs: Any,
+    book: OpeningBook,
+    beacon: Any,
+    matchup: Any,
+    variant: VariantParams,
+) -> Any:
+    """Play a scholar's mate as ``variant`` in ``matchup`` and return its proof."""
+    beacon_bytes = bytes.fromhex(beacon.hash)
+    variants = {variant.name: variant}
+    rules = ruleset_for(variant.ruleset or variant.name)
+    opening = token_opening_ref(variant, beacon_bytes, matchup.match_id, rules=rules)
+    if opening is None:
+        line = book.select(beacon_bytes, matchup.match_id)
+        opening = OpeningRef(
+            book_version=line.book_version,
+            line_id=line.line_id,
+            hash=opening_hash(line.book_version, line.line_id, line.moves, variant=variant.name),
+            moves=line.moves,
+            variant=variant.name,
+        )
+    engines = {
+        address: f"mock-v1:{index:016d}" for index, address in enumerate(sorted(keypairs), start=1)
+    }
+    certificate = create_certificate(
+        matchup,
+        opening,
+        engine_white=engines[matchup.white],
+        engine_black=engines[matchup.black],
+        variants=variants,
+    )
+    certificate = sign_certificate(certificate, "white", keypairs[certificate.white])
+    certificate = sign_certificate(certificate, "black", keypairs[certificate.black])
+    board = board_for_variant(
+        variant.ruleset or variant.name,
+        certificate.opening.start_fen,
+        token_start_fen=variant.start_fen,
+    )
+    for san in certificate.opening.moves:
+        board.push(board.parse_san(san))
+    for san in ("Qh5", "Nf6", "Qxf7#"):
+        board.push(board.parse_san(san))
+    pgn = render_transcript_pgn(
+        certificate, board, result="1-0", termination="checkmate", variants=variants
+    )
+    parsed = validate_pgn(
+        pgn,
+        params=params,
+        expected=expected_from_certificate(certificate),
+        require_win=True,
+        variants=variants,
+    )
+    result = create_result(certificate, parsed)
+    for seat in ("white", "black"):
+        result = sign_result(result, certificate, seat, keypairs[getattr(certificate, seat)])
+    return build_win_proof(
+        certificate, pgn, result.result_signatures, params=params, variants=variants
+    )
+
+
+def test_a_token_proof_rides_as_an_extra_beside_a_weighed_proof(live_chain: Any) -> None:
+    """A sealer carries a stranger's custom-token win, and both are paid.
+
+    The epoch roster holds two standard seats and two seats of a custom token, so
+    the epoch pairs once per variant. The sealer won the standard game and nothing
+    else: the token's proof rides as an unweighed extra, the header counts one
+    weighed proof, and the token's mint is divided between the sealer
+    (``token_settlement_share_bps``) and the winner who actually won it. The
+    winner's win is recorded as a win and carries no finality weight.
+    """
+    chain = live_chain.chain
+    params = chain.params
+    record = chain.state.epochs[chain.state.current_epoch()]
+    assert record is not None and record.beacon is not None
+    token = _token(opening_book=chain.book.version)
+    accounts = live_chain.accounts
+
+    # Two extra seats, funded only in the ledger's key ring: a token seat needs
+    # no ZQWX to win a game, and this block's registration is paid by the sealer.
+    standard_seats = [accounts[name].address for name in ("alice", "bob")]
+    keypairs = {accounts[name].address: accounts[name].keypair for name in ("alice", "bob")}
+    token_seats: list[str] = []
+    for seed in (9, 10):
+        keypair = hybrid_keypair_from_seed(bytes([seed]) * 32)
+        address = encode_address(keypair.public_key_bytes, params)
+        chain.state.ensure(address).public_key = keypair.public_key_hex
+        keypairs[address] = keypair
+        token_seats.append(address)
+    assert len(token_seats) == 2
+    variants_by_seat = {
+        **{address: STANDARD_VARIANT for address in standard_seats},
+        **{address: token.name for address in token_seats},
+    }
+    record.roster = {
+        address: (
+            record.roster[address].model_copy(update={"variant": variant})
+            if address in record.roster
+            else RosterMember(
+                public_key=keypairs[address].public_key_hex,
+                engine=f"mock-v1:{index:016d}",
+                variant=variant,
+                max_games=3,
+            )
+        )
+        for index, (address, variant) in enumerate(variants_by_seat.items(), start=1)
+    }
+    record.quotas = {address: 3 for address in variants_by_seat}
+    roster = {
+        address: RosterEntry(address=address, max_games=3, variant=variant)
+        for address, variant in variants_by_seat.items()
+    }
+    matchups = pair(
+        list(roster.values()),
+        bytes.fromhex(record.beacon.hash),
+        network=params.network_id,
+        epoch=record.beacon.epoch,
+        round_number=0,
+        rounds_per_epoch=params.rounds_per_epoch,
+    )
+    assert len(matchups) == 2, "one match per variant"
+    by_variant = {matchup.variant: matchup for matchup in matchups}
+    standard_proof = _proof_for(
+        params=params,
+        keypairs=keypairs,
+        book=chain.book,
+        beacon=record.beacon,
+        matchup=by_variant[STANDARD_VARIANT],
+        variant=params.standard_variant,
+    )
+    token_proof = _proof_for(
+        params=params,
+        keypairs=keypairs,
+        book=chain.book,
+        beacon=record.beacon,
+        matchup=by_variant[token.name],
+        variant=token,
+    )
+    assert standard_proof.winner != token_proof.winner
+    asset = token.asset
+    assert asset is not None
+
+    sealer = keypairs[standard_proof.winner]
+    registration = WalletService(params, chain.state).build_register_token(
+        sealer,
+        name=token.name,
+        ruleset="standard",
+        symbol=token.symbol,
+        display_name=token.display_name,
+        subsidy=token.subsidy,
+        decimals=token.decimals,
+        min_plies=token.min_plies,
+    )
+    pool = Mempool(params=params, tip_state=chain.state, book=chain.book)
+    pool.add_transaction(registration)
+    pool.add_proof(token_proof)
+    pool.add_proof(standard_proof)
+    builder = BlockBuilder(params=params, chain=chain, mempool=pool, keypair=sealer)
+    block = builder.build(timestamp=chain.state.timestamps[-1] + 1)
+
+    assert block is not None
+    assert block.transactions == (registration,)
+    assert block.proofs == (standard_proof, token_proof)
+    assert block.header.proofs_settled == 1, "the extra is not weighed"
+    coinbase = block.coinbase
+    assert coinbase is not None
+    assert coinbase.payload["variant_rewards"] == {asset: TOKEN_SUBSIDY}
+    assert coinbase.payload["to"] == standard_proof.winner
+
+    minted_before = chain.state.minted
+    chain.add_block(block)
+    state = chain.state
+    settlement = TOKEN_SUBSIDY * params.token_settlement_share_bps // 10_000
+    assert 0 < settlement < TOKEN_SUBSIDY
     assert state.minted_assets[asset] == TOKEN_SUBSIDY
-    assert state.account(proof.winner).immature_assets[asset] == TOKEN_SUBSIDY
+    assert state.account(standard_proof.winner).immature_assets[asset] == settlement
+    assert state.account(token_proof.winner).immature_assets[asset] == TOKEN_SUBSIDY - settlement
+    # Both proofs settled, and the record names the sealer that carried them.
+    assert state.proofs[standard_proof.game_hash].miner == standard_proof.winner
+    assert state.proofs[token_proof.game_hash].miner == standard_proof.winner
+    # A token win counts as a win and nothing more: no finality weight.
+    token_stats = state.miner_stats[token_proof.winner]
+    assert (token_stats.wins, token_stats.token_wins) == (1, 1)
+    sealer_stats = state.miner_stats[standard_proof.winner]
+    assert (sealer_stats.wins, sealer_stats.token_wins) == (1, 0)
+    # The native subsidy is the sealer's and it paid for the standard proof only.
+    assert state.minted - minted_before == params.subsidy + registration.fee

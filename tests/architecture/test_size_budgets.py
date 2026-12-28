@@ -39,8 +39,13 @@ FILE_BUDGETS: dict[str, int] = {
     # entry point in the CLI is a failing test rather than a habit.
     "src/sccp/node/run.py": 320,
     # State owns nineteen committed mappings, the merkle tree, the dirty-set
-    # protocol, the snapshot format and the proof format.
-    "src/sccp/chain/state.py": 1_950,
+    # protocol, the snapshot format and the proof format. 0.80.7 moved the pin
+    # down by twenty lines and one method when the variant question collapsed to
+    # one predicate: only standard chess is the network's variant, every custom
+    # token's proof is an unweighed extra, and ``is_network_variant`` -- the
+    # ``params.variants`` list it answered from, and the isolation height that
+    # switched it on -- are gone.
+    "src/sccp/chain/state.py": 1_932,
     # -- the five modules the 2026-12-08 review found unbudgeted (audit P-01).
     # Each budget is the file's size at the commit that added it: a no-op ratchet,
     # because the point is not to shrink them today but to stop the next screenful
@@ -65,8 +70,15 @@ FILE_BUDGETS: dict[str, int] = {
     # out of the 2026-12-08 review; the next one is the body checks. 0.80.5 moved
     # the pin by 11 lines, all of them the memoised drand verifier the proof
     # checklist now shares with the header path (one pairing per round instead of
-    # one per block) and the comment saying why.
-    "src/sccp/chain/block.py": 1_511,
+    # one per block) and the comment saying why. 0.80.7 moved it by 54 lines for
+    # token isolation and then, when that rule collapsed into "weighed proofs are
+    # standard chess won by the sealer", by 117 more: the bound is now one
+    # predicate (``weighed_proofs``), and a custom token's mint splits between
+    # the sealer, its time-forfeit witnesses and the winning proofs
+    # (``token_reward_payouts``), which ``BlockRewards`` carries so the validator
+    # and the builder share one arithmetic. A new consensus rule in a validation
+    # module is not drift; the body checks named here are still the seam.
+    "src/sccp/chain/block.py": 1_682,
     # Wallet-side signing, DEX orders and hash locks: the client half of the same
     # protocol, and the file most likely to grow with a new order type.
     "src/sccp/wallet/service.py": 1_330,
@@ -74,6 +86,9 @@ FILE_BUDGETS: dict[str, int] = {
 
 METHOD_BUDGETS: dict[str, int] = {
     "NodeService": 82,
+    # 0.80.7 added `is_network_variant` and then removed it again when the rule
+    # collapsed into `weighed_proofs` in the block module, so the budget is back
+    # where it was.
     "State": 48,
     # The three classes audit P-01 named as unbudgeted. Counted the same way as
     # the two above: a method is a `def` in the class body, nested ones excluded.

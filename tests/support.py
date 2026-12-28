@@ -19,10 +19,10 @@ GENESIS_DIR = Path(__file__).resolve().parent.parent / "genesis"
 def default_params() -> NetworkParams:
     """Devnet with a one-ply proof threshold, as its own rule set (audit D-14).
 
-    ``model_copy`` would leave the embedded variant records at their production
-    thresholds, so the document is revalidated: every variant has to agree with
-    the one-ply schedule, or short test proofs built from a variant's own
-    ``min_plies`` would be refused.
+    ``model_copy`` would leave the standard variant's ``min_plies`` at its
+    production value, and standard chess is the only variant a network declares
+    (every other one is a chain-registered token, whose own record carries its
+    threshold), so the document is revalidated with the one-ply schedule.
 
     The genesis pin is cleared because a different ``min_plies`` is a different
     rule set: its genesis header -- and therefore its genesis hash -- differs
@@ -30,7 +30,6 @@ def default_params() -> NetworkParams:
     """
     document = DEVNET.model_dump()
     document["min_plies"] = 1
-    document["variants"] = [{**variant, "min_plies": 1} for variant in document["variants"]]
     document["genesis_hash"] = None
     return NetworkParams.model_validate(document)
 

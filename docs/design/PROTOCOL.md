@@ -1078,8 +1078,11 @@ hex characters (8 random bytes, a 2^64 namespace); the finite four-digit space i
 retained only for the shipped C960 token and pre-existing registrations. Name
 and ticker lookups are therefore convenience aliases that resolve only when one
 token uses the value; balances, pools and transfers always name the asset id.
-C960 follows the same rule: the shipped networks register it with ticket `0960`,
-internal variant `token-0960`, and no protocol privilege over any other token.
+C960 follows the same rule: the shipped networks register it with ticket `0960`
+and internal variant `token-0960`, and it has no privilege a later registration
+lacks. A custom token is never a consensus parameter: only standard chess is the
+network's own variant, and every other variant -- C960 included -- is consensus
+state whose proofs are unweighed extras (section 12.2).
 
 `htlc_id = H("sccp/v1/htlc", {from, nonce})`. A claimed or refunded record stays
 in state (and in `state_root`) for `HTLC_CLOSE_RETENTION_BLOCKS` (1,000) blocks,
@@ -1113,16 +1116,22 @@ ledger's.
 Every block above genesis carries exactly one coinbase: an *unsigned* `transfer`
 from the miner to itself with `nonce = 0`, `fee = 0` and
 `payload = {to: miner, amount: native_subsidy + fees}`. When the block settles a
-non-standard variant, the payload also carries
-`variant_rewards = {asset_id: amount}` and no native subsidy is minted for that
-proof. Its authorisation is the block seal, not a signature, so it is never
-applied as an ordinary transaction and consumes no nonce.
+custom token, the payload also carries `variant_rewards = {asset_id: amount}`,
+the token's scheduled subsidy for this block (minted once per variant per block,
+whatever the number of that variant's proofs), and that token's mint is divided
+as section 12.2 sets out: its time-forfeit witnesses first, then the sealer's
+settlement share, then the winning proofs. Its authorisation is the block seal,
+not a signature, so it is never applied as an ordinary transaction and consumes
+no nonce.
 `native_subsidy = params.subsidy >> (height // halving_interval)`, clamped so
-minted supply never exceeds `max_supply`. Each variant has the same schedule on
-its own asset, with `minted_assets[asset]` (which includes the registration's
-`initial_supply`) capped at `max_supply * 10**decimals` base units. The credited
-amounts mature after `coinbase_maturity` blocks
-(`immature` becomes spendable) and a body transaction may not imitate a coinbase.
+minted supply never exceeds `max_supply`, and it is minted only when the block
+carries at least one weighed (standard-chess) proof. Each custom token has the
+same schedule on its own asset, with `minted_assets[asset]` (which includes the
+registration's `initial_supply`) capped at `max_supply * 10**decimals` base
+units. The credited amounts mature after `coinbase_maturity` blocks
+(`immature` becomes spendable) and a body transaction may not imitate a
+coinbase; a token's time-forfeit witness slice is spendable at once, exactly as
+the native one is.
 
 ### 10.4 Timeout settlement
 
@@ -1179,7 +1188,10 @@ The lifecycle (implemented in `src/sccp/chain/timeout.py`) is:
    the block carries, with the integer-division remainder to the lowest-address
    witness so the credits sum to exactly the slice. Only addresses that could
    witness the proof's epoch are paid (the set in point 1), so the block a forged
-   claim settles cannot reimburse the seat it was bought for.
+   claim settles cannot reimburse the seat it was bought for. A custom token's
+   forfeit pays its witnesses the same slice of **that token's** mint, in the
+   token, by the same split (section 12.2): the native slice funds standard chess
+   only, and a token's flag games never reach into ZQWX accounting.
 
 `slash_evidence` covers clock-witness equivocation only: it carries
 `evidence = {witness, receipts}` with exactly two receipts of the same
@@ -1583,7 +1595,8 @@ sorted list of win proofs. The header commits, in wire order, to:
 | `finality` | optional `FinalitySet` for an earlier epoch-boundary checkpoint; omitted from the preimage when absent (section 12.6) |
 | `wins_required`, `seal_bits` | exactly the values the retarget schedule yields |
 | `seal_nonce` | the value the miner ground for the seal |
-| `miner` | the coinbase payee and the required winner of every proof |
+| `proofs_settled` | how many of the body's proofs are *weighed*: standard-chess wins by this header's `miner`, never a custom token's extra (section 12.2). Replayed by the proof-count retarget in place of the body's length, so the schedule stays a function of headers alone |
+| `miner` | the coinbase payee; the required winner of every weighed proof, and the only address a standard-chess proof may be won by |
 | `rules_hash` | present **only at height 0**: `H("sccp/v1/rules", params)` over every consensus-relevant `NetworkParams` field (section 15). Every later header omits it and a header that carries one is `BlockFailure.SCHEMA` |
 
 `block_hash = H("sccp/v1/header", header)`. The two drand keys enter the hashed
@@ -1599,8 +1612,9 @@ therefore has a zero body root and no coinbase.
 
 `block_work(seal_bits, k) = (1 << seal_bits) + k * 65536` is what a header
 *declares*. Fork choice credits `earned_work`: the same expression minus
-`k * 65536` when the block carries fewer than the `k` proofs it owes. A bootstrap
-block and a heartbeat block (section 12.2) carry none, so each earns its seal
+`k * 65536` when the block carries fewer than the `k` weighed proofs it owes
+(section 12.2: standard-chess wins by the sealing miner and nothing else). A
+bootstrap block and a heartbeat block (section 12.2) carry none, so each earns its seal
 work alone; crediting the chess term regardless would let a proofless branch
 claim work nobody performed. A chain's weight is the sum of earned work over its
 blocks, so depth plus work *actually performed* decide forks. Genesis is the
@@ -1652,7 +1666,9 @@ credited at height 1 and spendable at `1 + coinbase_maturity`, so mainnet's
 window ends at height 101 rather than at the epoch bound of 79; a window that
 stopped at 79 would owe three proofs at a height where no account on the chain
 could buy the transactions that produce one. Each
-proof must: name this network and this header's `miner` as winner; reference an
+proof must: name this network, and name this header's `miner` as its winner when
+it is a standard-chess proof (a custom token's proof may be won by anyone, and is
+an extra); reference an
 epoch that ended before this block's epoch and that has a matchable roster, with
 the winner on that roster; use a `game_hash` and `proof_id` not already on the
 chain and not repeated in the block; sit inside
@@ -1665,6 +1681,58 @@ and be at least that many plies long, whatever its termination (section 3.2);
 and carry `move_evidence` only for `checkmate` and `clock_evidence` for
 `time_forfeit`.
 Proofs are ordered by `proof_id`, which makes the body canonical.
+
+**Only weighed proofs fill the quota.** A proof is *weighed* when it is a
+standard-chess win by the miner that seals the block, and nothing else ever is.
+There are two kinds of token on this chain: native **ZQWX**, which is standard
+chess -- the trusted game, the asset the block subsidy is paid in, and the only
+thing a block's quota is filled from -- and **custom tokens**, every other
+variant, C960 included. A custom token is a permissionless registration
+(section 10): its registrant picks the ruleset, `min_plies`, the start position,
+the time control and the subsidy, so a single fee buys a variant whose games can
+be one ply long and won by construction. Counting such a proof like any other let
+one cheap registration fill every block, and with the quota filled it also earned
+chain work, set the proof-count retarget and minted finality weight -- the whole
+chain's accounting, for every other variant, bought with a mate in one.
+
+So a custom token's proof is never weighed: it fills no quota slot, earns no
+chain work and carries no finality weight. It still settles -- it is how that
+token mints -- and rides along as an *extra*: any winner's, the sealer's own
+custom-token wins included, at most as many extras as the block owes weighed
+proofs, and none at all while the quota is zero. A standard-chess proof won by
+anyone but the sealer is refused outright, so an extra is always a custom
+token's. The header's `proofs_settled` commits the weighed count, so the wins a
+block earns (`earned_work`, section 12.1), the count the retarget reads and the
+weight a seat carries at a checkpoint (section 12.6) are all weighed; a token's
+own rules settle its own games and reach nothing else. There is no activation
+height and no variant list: standard chess is the one variant the network
+declares, and every other variant is a token the ledger holds.
+
+**Who a custom token pays.** A sealer that carries someone else's token proof is
+paid for the block space and the settlement out of that variant's own mint, by a
+rule that never asks whose proof it is (so the split is a deterministic function
+of the block). The variant's scheduled subsidy for the block is minted once
+(section 10.3) and divided in this order:
+
+1. the time-forfeit witness slice, in the token itself, when the block carries a
+   `time_forfeit` proof of that variant: `witness_time_forfeit_share_bps` of the
+   mint across the witnesses that could have witnessed the proof's epoch, on the
+   same rule as the native slice (section 10.4 point 5). A token's witnesses are
+   paid in the token they certified and never out of ZQWX;
+2. the sealer's settlement share, `token_settlement_share_bps` (1,000 bps, 10%)
+   of what is left, to `header.miner`;
+3. what remains, divided evenly across the proofs of that variant the block
+   carries, remainder to the lowest `proof_id`, each share to its winner.
+
+A sealer that won every proof of that variant in the block receives the whole
+mint (its settlement share plus every winner share), so a token a miner mines for
+itself pays exactly what it always paid. The shares sum to the minted amount to
+the unit, which keeps `minted_assets` equal to the coinbase's `variant_rewards`.
+The settlement share is the sealer's only incentive to carry a stranger's proof,
+and extras are selected against the room the quota leaves in the block
+(`max_block_bytes`), so a stranger's 256 KiB PGN is passed over rather than
+oversizing the block. Neither share is a per-token setting: both are network
+parameters, like the clock standard chess is played under.
 
 The exception is the *heartbeat*: past the bootstrap window a block may instead
 carry **zero** proofs if it carries **exactly one** transaction, and such a block
@@ -1805,9 +1873,13 @@ window the epoch record the roster is read from may have been pruned, so an
 attestation that old is refused rather than checked against a record every node
 is entitled to have forgotten. The edge is inclusive, so the oldest attestable
 checkpoint is exactly `attestation_window_epochs` epochs back, and that record is
-the one the retention sweep keeps. Weight is `max(finality_min_weight, miner_stats.wins)` for
-each eligible roster seat -- settled wins read from consensus state
-(docs/design/NO_BOND.md §4), so buying finality means buying wins, not capital.
+the one the retention sweep keeps. Weight is
+`max(finality_min_weight, miner_stats.wins - miner_stats.token_wins)` for each
+eligible roster seat -- settled wins read from consensus state
+(docs/design/NO_BOND.md §4), so buying finality means buying wins, not capital,
+and a win in a custom token is not one of them (section 12.2): `token_wins`
+counts those separately so the weight, the resets below and the counters stay one
+number per miner while no quota, chain work or vote is bought with a mate in one.
 `finality_min_weight` is `0` on `MAINNET` and `TESTNET`, so weight *is* settled
 wins and a seat that has won nothing contributes to neither side of the fraction;
 a roster whose seats have no wins cannot finalise at all. A floor above zero is a
@@ -1831,8 +1903,9 @@ objects in `first` and `second`. They must name one signer and one height with
 different `block_hash` values, and both signatures must verify against that
 signer's registered key. The applier forfeits the account's unvested coinbase
 earnings (`Account.immature`, added to `burned`), resets its finality weight
-(`miner_stats.wins = 0`), removes any witness record on the account, clears
-unbonding, de-registers at the current epoch and bans the account until
+(`miner_stats.wins = miner_stats.token_wins = 0`), removes any witness record on
+the account, clears unbonding, de-registers at the current epoch and bans the
+account until
 `height + unbond_delay`. There is no bond to burn (docs/design/NO_BOND.md §5).
 
 **Node routes.** `GET /v1/finality` reports the finalised height, the lag and the
@@ -2360,7 +2433,10 @@ that against the header before it:
   replayed, not taken on faith. The client keeps
   `max(MTP_WINDOW, retarget_interval)` timestamps for exactly this reason, which
   is the same window a node's ledger keeps, so both sides compute one schedule
-  (section 12.1);
+  (section 12.1), and the proof-count window the retarget reads is replayed from
+  each header's `proofs_settled` -- the weighed count, so a header with a body
+  full of a token's extras feeds the schedule exactly what a node's ledger feeds
+  it (section 12.2);
 - `seal_valid` holds for the claimed miner, which is the whole of the work
   question a header can answer.
 

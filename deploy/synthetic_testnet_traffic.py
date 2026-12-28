@@ -883,27 +883,29 @@ def _send_transfers(
     return submitted
 
 
-def _asset_label(asset: str, params: NetworkParams) -> str:
-    """A pool side's ticker, falling back to a short asset id for unknown tokens."""
+def _asset_label(asset: str) -> str:
+    """A pool side's ticker, falling back to a short asset id for unknown tokens.
+
+    Standard chess is the only variant a network declares and it mints the native
+    coin, so the one non-native asset with a known ticker is C960 -- a
+    genesis-registered custom token, which is consensus state rather than a
+    parameter.
+    """
     if asset == dex.NATIVE_ASSET:
         return "ZQWX"
     if asset == C960_ASSET_ID:
         return "C960"
-    for variant in params.variants:
-        if variant.asset == asset:
-            return variant.symbol
     return asset[:8]
 
 
-def _dex_asset_id(params: NetworkParams, override: str | None) -> str | None:
-    """The variant token to pair with ZQWX, or ``None`` when the network has none."""
+def _dex_asset_id(override: str | None) -> str | None:
+    """The custom token to pair with ZQWX, or the override the operator named.
+
+    C960 is a genesis-registered custom token and the market the shipped networks
+    seed, so it is the default.
+    """
     if override is not None:
         return override
-    for variant in params.variants:
-        if variant.asset:
-            return variant.asset
-    # C960 is a genesis-registered custom token, not a NetworkParams variant.
-    # The shipped networks all seed its record, so it remains the default market.
     return C960_ASSET_ID
 
 
@@ -980,7 +982,7 @@ def _create_pool_action(
             params=params,
         )
         digest = submit_transaction(client, tx)
-        label = _asset_label(asset, params)
+        label = _asset_label(asset)
         return SideTraffic(
             line=(
                 f"dex: created ZQWX/{label} pool {_short(pool_id)} ({format_coins(amount)} each)"
@@ -1037,8 +1039,8 @@ def _swap_action(
             digest = submit_transaction(client, tx)
             return SideTraffic(
                 line=(
-                    f"dex: swapped {format_coins(amount_in)} {_asset_label(asset_in, params)} "
-                    f"for {format_coins(quote)} {_asset_label(asset_out, params)} "
+                    f"dex: swapped {format_coins(amount_in)} {_asset_label(asset_in)} "
+                    f"for {format_coins(quote)} {_asset_label(asset_out)} "
                     f"in pool {_short(pool_id)}"
                 ),
                 txids=(digest,),
@@ -1093,8 +1095,8 @@ def _add_liquidity_action(
         digest = submit_transaction(client, tx)
         return SideTraffic(
             line=(
-                f"dex: added {format_coins(amount_a)} {_asset_label(asset_a, params)} + "
-                f"{format_coins(amount_b)} {_asset_label(asset_b, params)} "
+                f"dex: added {format_coins(amount_a)} {_asset_label(asset_a)} + "
+                f"{format_coins(amount_b)} {_asset_label(asset_b)} "
                 f"to pool {_short(pool_id)}"
             ),
             txids=(digest,),
@@ -1142,8 +1144,8 @@ def _remove_liquidity_action(
             return SideTraffic(
                 line=(
                     f"dex: removed {shares} shares "
-                    f"({format_coins(amount_a)} {_asset_label(asset_a, params)} + "
-                    f"{format_coins(amount_b)} {_asset_label(asset_b, params)}) "
+                    f"({format_coins(amount_a)} {_asset_label(asset_a)} + "
+                    f"{format_coins(amount_b)} {_asset_label(asset_b)}) "
                     f"from pool {_short(pool_id)}"
                 ),
                 txids=(digest,),
@@ -1174,7 +1176,7 @@ def _dex_activity(
     candidates = [item for item in wallets if item.address not in excluded]
     if not candidates:
         return SideTraffic("dex: skipped (every wallet has a pending spend)")
-    asset = _dex_asset_id(params, options.dex_asset)
+    asset = _dex_asset_id(options.dex_asset)
     rows = pool_views(client)
     if not rows:
         if asset is None:
@@ -1188,9 +1190,7 @@ def _dex_activity(
         )
         if created is not None:
             return created
-        return SideTraffic(
-            f"dex: skipped (no wallet held ZQWX fees and {_asset_label(asset, params)})"
-        )
+        return SideTraffic(f"dex: skipped (no wallet held ZQWX fees and {_asset_label(asset)})")
     row = rng.choice(rows)
     offset = (cycle - 1) % len(DEX_ACTIONS)
     rotated = DEX_ACTIONS[offset:] + DEX_ACTIONS[:offset]

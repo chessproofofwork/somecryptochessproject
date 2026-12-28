@@ -1060,7 +1060,6 @@ def test_low_ply_forfeits_are_no_longer_provable(signed_match) -> None:
     _, result = _signed_result(signed_match, pgn)
     document = signed_match.params.model_dump()
     document["min_plies"] = 10
-    document["variants"] = [{**variant, "min_plies": 10} for variant in document["variants"]]
     params = NetworkParams.model_validate(document)
     with pytest.raises(PgnValidationError, match="needs at least 10"):
         build_win_proof(

@@ -22,13 +22,16 @@ two (or four) miners. For the Sepolia testnet version of the bridge — test ETH
 > 1. The devnet ZQWX faucet funds **ZQWX only**. C960 is not minted by the
 >    faucet: consensus creates C960 when a block settles a Chess960 proof, plus
 >    the fixed testnet genesis allocation (devnet has none). This guide uses devnet, so it
->    starts two Chess960 miners once, lets Alice's node miner collect the C960
->    coinbase, and only then creates the ZQWX/C960 pool. The hosted testnet needs
->    none of that: its genesis already seeds the pool and a bridge example.
-> 2. In this build the C960 coinbase is credited to the **block miner**
->    (`header.miner`, the node's `--miner-address`), not directly to the game
->    winner. The guide uses Alice as both the node miner and the LP, so the C960
->    lands in the wallet that will fund the pool.
+>    starts two Chess960 miners once, lets a Chess960 proof settle, and only then
+>    creates the ZQWX/C960 pool. The hosted testnet needs none of that: its
+>    genesis already seeds the pool and a bridge example.
+> 2. A Chess960 win is **unweighed**: it never fills a block's proof quota, so it
+>    settles only beside a weighed standard-chess win by the same node miner
+>    (`header.miner`), and the block's C960 mint is divided between the sealer and
+>    the winner. The winner's wallet receives 90 % (`token_settlement_share_bps`,
+>    1,000 bps to the sealer), the sealer 10 %, and a `time_forfeit` proof pays its
+>    clock witnesses 10 % of that mint first. That is why the guide has the winner
+>    send its C960 to Alice before she seeds the pool.
 
 ---
 
@@ -295,9 +298,11 @@ sccp --network devnet --data-dir "$CHAIN" node run \
 
 `--mine` is the settlement miner: it includes pending ledger transactions and
 settles announced proofs. `--no-mine-bootstrap` is required because the chain was
-bootstrapped by the script, not by this node. `--miner-address "$ALICE"` is
-important here: it is where this build credits the C960 coinbase when a
-Chess960 proof settles, so Alice is the wallet that will seed the DEX.
+bootstrapped by the script, not by this node. `--miner-address "$ALICE"` is the
+address that seals the blocks, so it is where the *weighed* standard-chess wins
+are credited and where the sealer's 10 % share of any C960 mint lands. The rest
+of the C960 goes to the game's winner, which is why section 4.4 has the winner
+send it to Alice before she seeds the pool.
 
 The output should include:
 
@@ -460,11 +465,13 @@ So the phrase "both tokens on a single account" means:
 
 - **ZQWX** comes from the faucet;
 - **C960** comes from a settled Chess960 proof (or from a transfer/swap after
-  someone else has some).
+  someone else has some), and 90 % of that block's mint goes to the game's
+  winner while the sealing miner keeps a 10 % settlement share.
 
-In this runbook Alice is the node's `--miner-address`, so Alice receives the C960
-coinbase when the Chess960 proof settles. That gives one account both tokens
-without a cross-wallet transfer.
+In this runbook Alice is the node's `--miner-address`, so she receives the
+settlement share as the sealer, and the winning Chess960 wallet receives the
+rest. Section 4.4 has that wallet send its C960 to Alice, which gives one account
+both tokens.
 
 ### 4.3 Seed C960 with two Chess960 miners
 
@@ -552,37 +559,48 @@ curl -s "$NODE/v1/status" | python -m json.tool
 
 A match certifies `"variant": "token-0960"` and a start position selected from
 the beacon. The winner's miner announces a proof; the node's `--mine` includes it
-in the next block. `/v1/status` then shows a non-zero entry in `minted_assets`
-keyed by the C960 asset id.
+in the next block **beside a weighed standard-chess win of its own** — the
+C960 proof is an unweighed extra and cannot fill the quota alone — so keep the
+two standard miners from terminal 3 running while you wait. `/v1/status` then
+shows a non-zero entry in `minted_assets` keyed by the C960 asset id.
 
-> **The reward is the block miner's.** In this build the coinbase pays
-> `header.miner`, which is the node's `--miner-address` (Alice), not
-> necessarily the game winner. That is why Alice's address was used for
-> `--miner-address` above.
+> **The C960 mint is shared.** The block's minted C960 goes 90 % to the game's
+> winner, 10 % (`token_settlement_share_bps`) to the sealing miner
+> (`header.miner`, Alice), and a `time_forfeit` proof pays its clock witnesses
+> 10 % of the mint first. The proof is never `proofs_settled`: that header field
+> counts weighed standard-chess wins only.
 
 ---
 
 
 ### 4.4 Wait for maturity and read both balances
 
-The C960 credit is a coinbase output, so it matures like native coinbase (20
+The C960 credits are coinbase outputs, so they mature like native coinbase (20
 blocks on devnet). `wallet balance` distinguishes spendable from immature:
 
 ```bash
 sccp --network devnet wallet balance --key "$ALICE_KEY" --node "$NODE"
 ```
 
-Expected shape after the proof settles:
+Expected shape after the proof settles, with the settlement share on Alice and
+the rest on the game's winner:
 
 ```text
 sccpt1... 250.00000000 (spendable ..., bonded ..., immature ...)
-  C960 spendable 0.00000000, immature 50.00000000
+  C960 spendable 0.00000000, immature 5.00000000
 ```
 
-The C960 subsidy is 50 C960 (the variant's subsidy), not 50 ZQWX; read the exact
-number from the output. While it is immature, keep blocks coming. One simple
-way is a short faucet loop; each grant is one transaction and therefore one
-heartbeat block:
+The C960 subsidy is 50 C960 (the token's subsidy), not 50 ZQWX; 10 %
+(`token_settlement_share_bps`) is Alice's settlement share as the sealer and 90 %
+lands on the winning Chess960 wallet. Read the exact numbers from both wallets:
+
+```bash
+sccp --network devnet wallet balance --key "$C960_A_KEY" --node "$NODE"
+sccp --network devnet wallet balance --key "$C960_B_KEY" --node "$NODE"
+```
+
+While it is immature, keep blocks coming. One simple way is a short faucet loop;
+each grant is one transaction and therefore one heartbeat block:
 
 ```bash
 for i in $(seq 1 24); do
@@ -591,11 +609,28 @@ for i in $(seq 1 24); do
 done
 ```
 
-Then repeat `wallet balance` until the `C960 spendable` line is positive. If the
-proof has not settled yet, keep the relay and both Chess960 miners running and
-check `GET /v1/games` for a `token-0960` match; rounds open every 60 seconds.
+Then repeat `wallet balance` until the winning wallet's `C960 spendable` line is
+positive. If the proof has not settled yet, keep the relay, the two Chess960
+miners and the two standard miners from terminal 3 running, and check
+`GET /v1/games` for a `token-0960` match; rounds open every 60 seconds. A C960
+proof settles only in a block that also carries a weighed standard-chess win by
+Alice's node, so with no standard games in flight it waits in the mempool as an
+extra.
 
-At this point Alice has **both** tokens in one account:
+When the winner's C960 is spendable, send it to Alice so one account holds both
+tokens. Read the asset id first, then send from the winning wallet:
+
+```bash
+export C960_ASSET=$(curl -s "$NODE/v1/tokens/0960" \
+  | python -c 'import json,sys; print(json.load(sys.stdin)["asset"])')
+
+sccp --network devnet wallet send --key "$C960_A_KEY" --to "$ALICE" \
+  --amount 45 --asset "$C960_ASSET" --node "$NODE"
+```
+
+Use whichever of `C960_A_KEY`/`C960_B_KEY` won the game (check `/v1/games`), and
+read the amount from that wallet's balance. Alice then has **both** tokens in one
+account:
 
 ```bash
 sccp --network devnet wallet balance --key "$ALICE_KEY" --node "$NODE"
@@ -1272,8 +1307,9 @@ sccp --network devnet --passphrase-file .devnet-stack/passphrase miner run \
   maker claim ETH;
 - pool creation, LP shares, swaps and both tokens are consensus state, not
   browser state;
-- Chess960 proofs settle a C960 coinbase, and C960 transfers pay their fee in
-  ZQWX.
+- Chess960 proofs settle beside a weighed standard-chess win, splitting the
+  block's C960 mint between the winner and the sealer, and C960 transfers pay
+  their fee in ZQWX.
 
 ---
 

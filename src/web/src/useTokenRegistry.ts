@@ -1,9 +1,11 @@
 /**
- * The token list every table shares: network variants plus trusted chain tokens.
+ * The token list every table shares: native ZQWX plus trusted chain tokens.
  *
  * `/v1/tokens` is polled with the chain head, and the browser's pinned ids are
  * read once per network. `approve` records a manually looked-up token so it
- * survives a reload; `unapprove` removes it again.
+ * survives a reload; `unapprove` removes it again. Only standard chess is the
+ * network's own variant, so every non-native asset -- C960 included -- comes
+ * from the chain's token registry rather than from the network parameters.
  */
 
 import { useCallback, useMemo, useState, type Dispatch, type SetStateAction } from "react";

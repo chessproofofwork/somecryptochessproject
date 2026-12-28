@@ -201,17 +201,13 @@ def test_pgn_time_control_must_match_the_token(
     make_pgn: Callable[[str, Mapping[str, str]], str],
     match_tags: dict[str, str],
 ) -> None:
-    standard = VariantParams(
-        name="standard",
-        rules="chess",
-        symbol="ZQWX",
-        display_name="ZQWX",
-        subsidy=TESTNET.subsidy,
-        min_plies=TESTNET.min_plies,
-        time_control_initial_ms=180_000,
-        time_control_increment_ms=2_000,
+    params = NetworkParams(
+        **{
+            **TESTNET.model_dump(),
+            "standard_time_control_initial_ms": 180_000,
+            "standard_time_control_increment_ms": 2_000,
+        }
     )
-    params = NetworkParams(**{**TESTNET.model_dump(), "variants": [standard.model_dump()]})
     tags = {**match_tags, "TimeControl": "180+2"}
     assert validate_pgn(make_pgn(FOOLS_MATE, tags), params=params).time_control == "180+2"
     with pytest.raises(PgnValidationError, match="declares"):
@@ -222,17 +218,13 @@ def test_pgn_time_control_accepts_a_token_delay(
     make_pgn: Callable[[str, Mapping[str, str]], str],
     match_tags: dict[str, str],
 ) -> None:
-    standard = VariantParams(
-        name="standard",
-        rules="chess",
-        symbol="ZQWX",
-        display_name="ZQWX",
-        subsidy=TESTNET.subsidy,
-        min_plies=TESTNET.min_plies,
-        time_control_initial_ms=180_000,
-        time_control_delay_ms=2_000,
+    params = NetworkParams(
+        **{
+            **TESTNET.model_dump(),
+            "standard_time_control_initial_ms": 180_000,
+            "standard_time_control_delay_ms": 2_000,
+        }
     )
-    params = NetworkParams(**{**TESTNET.model_dump(), "variants": [standard.model_dump()]})
     tags = {**match_tags, "TimeControl": "180+2d"}
     assert validate_pgn(make_pgn(FOOLS_MATE, tags), params=params).time_control == "180+2d"
     with pytest.raises(PgnValidationError, match="declares"):

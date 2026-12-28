@@ -60,7 +60,6 @@ FLAG_CHAIN: NetworkParams = NetworkParams.model_validate(
         # forfeit is a proof here and only here -- devnet's own twenty plies and
         # testnet's forty would refuse it, and the miner would queue nothing.
         "min_plies": 1,
-        "variants": [{**variant, "min_plies": 1} for variant in DEVNET.model_dump()["variants"]],
     }
 )
 
@@ -357,7 +356,6 @@ def test_a_flag_below_the_proof_floor_is_abandoned_not_won(signed_match: Any) ->
     time = FakeTime()
     document = signed_match.params.model_dump()
     document["min_plies"] = 10
-    document["variants"] = [{**variant, "min_plies": 10} for variant in document["variants"]]
     raised = replace(signed_match, params=NetworkParams.model_validate(document))
     state, client, view = _start(raised, time=time, witness=generate_hybrid_keypair())
     match_id = view["matchup"]["match_id"]

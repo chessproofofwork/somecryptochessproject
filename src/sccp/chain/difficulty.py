@@ -78,7 +78,7 @@ def block_work(seal_bits: int, wins_required: int) -> int:
     return (1 << seal_bits) + wins_required * WIN_UNIT
 
 
-def earned_block_work(seal_bits: int, wins_required: int, proof_count: int) -> int:
+def earned_block_work(seal_bits: int, wins_required: int, weighed: int) -> int:
     """Fork-choice credit for a block, counting only work it actually carries.
 
     :func:`block_work` is what a header *declares*; this is what the block
@@ -89,9 +89,14 @@ def earned_block_work(seal_bits: int, wins_required: int, proof_count: int) -> i
     Crediting the chess term regardless would let a branch of proofless blocks
     claim work nobody performed and outrun a branch of the same length that
     carries real proofs -- which is the whole cost of extending a fork.
+
+    ``weighed`` is the block's count of weighed proofs
+    (:func:`sccp.chain.block.weighed_proofs`): standard-chess wins by the miner
+    that sealed it, never a custom token's extras. A token with mate-in-one games
+    therefore cannot buy fork-choice weight for the branch that settles it.
     """
     declared = block_work(seal_bits, wins_required)
-    if proof_count < wins_required:
+    if weighed < wins_required:
         return declared - wins_required * WIN_UNIT
     return declared
 

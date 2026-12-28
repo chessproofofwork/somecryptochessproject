@@ -683,6 +683,8 @@ def test_proof_selection_filters_by_winner_and_count(live_chain: Any, chain_matc
     assert pool.select_proofs(winner, 1, height=4) == [match.proof]
     assert pool.select_proofs(winner, 0, height=4) == []
     assert pool.select_proofs("not-a-miner", 1, height=4) == []
+    # A standard proof is weighed and never an extra, whoever won it.
+    assert pool.select_extras(1, height=4) == []
 
 
 def test_proof_selection_opens_after_the_epochs_last_block(

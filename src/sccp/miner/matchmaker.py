@@ -463,7 +463,9 @@ class Matchmaker:
 
         self.beacon = beacon
         self.book = book if book is not None else book_for(params)
-        self._variants: dict[str, VariantParams] = {item.name: item for item in params.variants}
+        self._variants: dict[str, VariantParams] = {
+            STANDARD_VARIANT: params.standard_variant,
+        }
         if variants is not None:
             self._validate_token_variants(variants)
             self._variants.update(variants)

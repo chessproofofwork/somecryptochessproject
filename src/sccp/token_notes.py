@@ -38,10 +38,13 @@ TOKEN_NOTES_FORMAT_VERSION = 1
 C960_DESCRIPTION = (
     "Chess960 is chess with the back-rank pieces shuffled into one of 960 legal "
     "starting positions. ZQWX settles it as an ordinary chain-registered token: "
-    "each match starts from a beacon-selected Chess960 position, the winner's "
-    "proof pays C960 to the miner that seals the block, and every fee is still "
-    "paid in native ZQWX. The shipped token was registered at genesis with "
-    "ticket 0960 and no premine, so every C960 in existence has been mined."
+    "each match starts from a beacon-selected Chess960 position, and a win pays "
+    "C960 out of that block's C960 mint -- most of it to the winner, a share to "
+    "the miner that sealed the block for carrying the proof. A C960 win is not "
+    "weighed: it fills no proof quota and earns no chain work or finality "
+    "weight, so a block needs ZQWX wins to be mined at all, and every fee is "
+    "still paid in native ZQWX. The shipped token was registered at genesis "
+    "with ticket 0960 and no premine, so every C960 in existence has been mined."
 )
 """The editorial description of the shipped C960 token."""
 

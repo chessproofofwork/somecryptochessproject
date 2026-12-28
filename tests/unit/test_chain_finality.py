@@ -979,3 +979,43 @@ def test_equivocation_evidence_must_be_two_attestations_of_one_seat(
     assert "no registered public key" in refuses(
         {"first": {**first, "signer": nobody}, "second": {**second, "signer": nobody}}
     )
+
+
+def test_a_token_win_carries_no_finality_weight(live_chain: Any) -> None:
+    """Weight counts wins in the network's own variants, not in its tokens.
+
+    ``MinerStats.wins`` keeps one number per miner, so a settled token game is
+    counted there; ``token_wins`` marks the part of it that bought nothing, and
+    :func:`eligible_weights` subtracts it. Without that split a mate-in-one
+    token registered for one fee would mint a 2/3 quorum out of games nobody had
+    to play -- audit H-05's zero-cost identity hole, one registration later.
+
+    The roster runs under the public floor of zero, because that is where the
+    attack pays: under devnet's floor of one the rigged seat keeps its vote
+    whatever it won.
+    """
+    chain = live_chain.chain
+    state = chain.state.copy()
+    state.params = chain.params.model_copy(update={"finality_min_weight": 0})
+    params = state.params
+    epoch = state.current_epoch()
+    record = state.epochs[epoch]
+    assert record is not None and record.matchable
+    height = epoch_end_height(epoch, params)
+    honest, rigged = sorted(record.roster)[:2]
+
+    state.stats(honest).wins = 3
+    state.stats(rigged).wins = 9
+    state.stats(rigged).token_wins = 9
+
+    weights = eligible_weights(state, height)
+    assert weights[honest] == 3
+    assert weights[rigged] == 0
+    total = sum(weights.values())
+    assert not threshold_reached(weights[rigged], total)
+    assert threshold_reached(weights[honest], total)
+
+    # A win the network's own variant settled keeps its weight: the subtraction
+    # is the token's, not the roster's.
+    state.stats(rigged).token_wins = 0
+    assert eligible_weights(state, height)[rigged] == 9

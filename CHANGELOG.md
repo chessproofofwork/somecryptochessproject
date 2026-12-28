@@ -5,6 +5,167 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
+## [0.80.7] - 2026-12-27
+
+A token registration costs one transaction's fee, and everything after it is the
+registrant's rules: the ruleset (`register_token` names any existing python-chess
+variant), `min_plies`, the start position and the time control. Nothing stopped a
+registrant naming a position that is mate in one for the side to move and a
+one-ply floor, and every proof such a token then produced counted like any other.
+It filled the block's proof quota, so it earned the `k * WIN_UNIT` chess term of
+chain work; it was what the header's `proofs_settled` reported, so it was what the
+proof-count retarget read; and every one of its wins went into
+`miner_stats.wins`, which is the weight a seat carries at a finality checkpoint.
+One cheap registration bought blocks, difficulty and a two-thirds quorum for every
+other variant and for ZQWX.
+
+The rule now is that a custom token mints itself and nothing else. There are two
+kinds of token and no third: native **ZQWX**, which is standard chess -- the
+trusted game, the asset the block subsidy is paid in, and the only thing a block's
+quota is filled from -- and **custom tokens**, every other variant, C960 included.
+A custom token is never a consensus parameter: its record is consensus state,
+registered at genesis or by a transaction. Its proofs are *unweighed extras*: they
+settle a game, credit the winner and mint the token, and buy nothing ZQWX buys --
+no quota slot, no chain work, no proof-count retarget, no finality weight -- and
+its time-forfeit witnesses are paid out of the token rather than out of ZQWX. A
+sealer that carries a stranger's token proof is paid a settlement share of that
+token's mint for it, so token play is permissionless on both sides: a token's
+player needs no ZQWX miner of its own, and a sealer needs no token of its own. No
+rule inspects a token's material balance, opening or ply floor: an unbalanced
+position stays registrable, and its games stay valid proofs *of that token*. What
+changed is what they buy.
+
+### Changed
+
+- **A proof is weighed only when it is a standard-chess win by the sealer
+  (`chain/block.py: weighed_proofs`, replacing `qualifying_proofs`).** One
+  predicate answers the quota, the chain work and `proofs_settled`, and it no
+  longer asks the state anything: `proof.variant == "standard" and
+  proof.winner == header.miner`. `_check_proof_count` demands `weighed == required`
+  with `len(proofs) - weighed <= required`, so a custom token's proofs may ride
+  beside a full quota but can never be the quota, and none ride while the quota is
+  zero. A standard proof won by anyone else is refused outright (`check_proof`), so
+  an extra is always a custom token's.
+- **`proofs_settled` commits the weighed count (`protocol/models.py`,
+  `chain/block.py`).** The header already carried the field for the proof-count
+  retarget; it now records `weighed_proofs` rather than `len(block.proofs)`, and
+  the validator checks it against that. A light client needs no change --
+  `light/headers.py` already appends `header.proofs_settled` to its window -- so an
+  extra token proof can neither move the retarget nor mask a starved roster's
+  window.
+- **Chain work is credited for weighed proofs only
+  (`chain/difficulty.py: earned_block_work`).** The parameter is the weighed count,
+  so the chess term is earned by standard-chess wins alone and a branch that pads
+  itself with a rigged token's proofs cannot outrun a branch of equal length that
+  carries real ones.
+- **`MinerStats.token_wins` keeps a custom-token win out of finality weight
+  (`chain/state.py`, `chain/finality.py`, `chain/block.py`, `chain/timeout.py`).**
+  `_apply_proof` counts every settled win in `wins` -- one number per miner for the
+  ledger -- and every non-standard win in `token_wins`;
+  `eligible_weights` weighs `max(finality_min_weight, wins - token_wins)`;
+  equivocation (`finality.apply_equivocation`) and a witness slash
+  (`timeout.apply_slash`) reset both counters, so a burned seat stays burned. The
+  counter round-trips through the state root and the snapshot, and a snapshot
+  written before this build loads with `token_wins = 0`.
+- **A custom token's mint is divided by a rule that never asks whose proof it is
+  (`chain/block.py: token_reward_payouts`, `settle_block_rewards`,
+  `apply_block_rewards`).** The variant's scheduled subsidy is minted once per
+  variant per block as before; `BlockRewards` now carries `token_payouts` (sealer
+  and winners, matured like coinbase) and `token_witness_payouts` (spendable), and
+  the split is: the time-forfeit witness slice in the token, then
+  `token_settlement_share_bps` to the sealer, then equal shares across that
+  variant's proofs, remainder to the lowest `proof_id`. A sealer that won every
+  proof of the variant still receives the whole mint, and the shares sum to the
+  minted amount to the unit, so `minted_assets` stays equal to the coinbase's
+  `variant_rewards`.
+- **A custom token's time-forfeit pays its witnesses in the token
+  (`chain/block.py: witness_forfeit_payouts`, `_forfeit_witnesses`).** The native
+  slice now funds standard-chess forfeits only -- it is a share of the native
+  subsidy -- and a token's forfeit pays the same share of that token's own mint to
+  the same eligible witnesses. `witness_forfeit_payouts` no longer takes `height`.
+- **The mempool splits weighed proofs from extras, and sizes the extras
+  (`chain/mempool.py: select_proofs`, `select_extras`; `miner/block_builder.py`).**
+  `select_proofs` returns the sealer's own standard proofs. `select_extras`
+  returns any winner's custom-token proofs against the room the quota leaves in the
+  block (`max_bytes`), so a stranger's 256 KiB PGN is passed over rather than
+  oversizing the block.
+
+### Added
+
+- **`NetworkParams.token_settlement_share_bps` (`config.py`, 1 000 bps).** The
+  sealer's cut of a custom token's block mint, off the top. It is a network
+  parameter, like the clock standard chess is played under -- never a per-token
+  setting.
+- **`NetworkParams.standard_time_control_initial_ms` /
+  `standard_time_control_increment_ms` / `standard_time_control_delay_ms` and
+  `standard_variant` (`config.py`).** Standard chess's clock as three explicit
+  fields, with the variant built from the network's own schedule for `variant()`,
+  `variant_names()` and `variant_for_asset()`.
+
+### Removed
+
+- `NetworkParams.variants` (the variant list a network could declare) and
+  `State.is_network_variant`: standard chess is the one variant a network
+  declares, and every other variant is consensus state.
+- `NetworkParams.token_isolation_height` and `token_isolation_active(height)`: the
+  rule holds at every height because it is the rule, not an activation.
+- `qualifying_proofs`, and the `network_variants` filter on
+  `Mempool.select_proofs`.
+
+### Tests
+
+- `tests/unit/test_registered_token.py` (9 cases):
+  `test_a_token_proof_never_fills_the_quota` -- the registration settles in a
+  heartbeat block and the proof stays pending as an extra, with the weighed count
+  zero whoever won it; `test_a_block_of_token_proofs_alone_is_refused` -- the same
+  body with the proof in it fails the quota check ("0 weighed");
+  `test_a_token_proof_rides_as_an_extra_beside_a_weighed_proof` -- an end-to-end
+  block carrying one weighed standard win and one stranger's token proof, asserting
+  the header counts one, the mint splits between sealer and winner, and the
+  winner's win carries no finality weight.
+- `tests/unit/test_chain_block.py::test_token_reward_payouts_split_the_mint_between_sealer_and_winners`
+  -- the split, the self-mined case, the remainder, and a token forfeit paying its
+  witnesses in the token.
+- `tests/unit/test_chain_finality.py::test_a_token_win_carries_no_finality_weight`
+  -- `wins` 9 with `token_wins` 9 weighs nothing; a network win still weighs 9.
+- `tests/unit/test_chain_mempool.py`: a standard proof is never an extra;
+  `tests/unit/test_chess960.py`, `test_config.py`, `test_chain_state.py`,
+  `test_epoch_follower.py`, `test_gameplay.py`, `test_pgn_valid.py`,
+  `test_verification.py` and `test_clocks.py` follow the collapsed model.
+
+### Documentation
+
+- `PROTOCOL.md` 12.2 now says "Only weighed proofs fill the quota" and sets out
+  who a custom token pays (witness slice, sealer share, winners); the header table
+  describes `proofs_settled` as the weighed count and `miner` as the required
+  winner of a weighed proof; 10.3 (the coinbase's `variant_rewards` and the split),
+  10.4 point 5 (a token's witnesses are paid in the token), 10.2 (C960 is a custom
+  token with no privilege), 12.1 (earned work), 12.6 (finality weight) and 14.7
+  (light-client replay) say the same. `WHITEPAPER.md` 11.7, 12.4, 13.6, 14.5, 14.6
+  and 16.5 follow; `THREAT_MODEL.md` rewrites the attack row and its tests;
+  `BIG_PICTURE.md` 3.1 and `MAINNET_BLOCKERS.md` 4.1 are updated, and
+  `ONBOARDING.md` 3 and 8 say the proof-count retarget reads the weighed count and
+  list `token_settlement_share_bps` among the parameters.
+- `tests/architecture/test_size_budgets.py`: `chain/state.py` 1 932 lines,
+  `chain/block.py` 1 682 lines and `State` 48 methods, each with the reason in the
+  comment -- a new consensus rule in a validation module is not drift.
+
+### Operational
+
+- **`rules_hash` moved, so the genesis documents were regenerated and every
+  network's pin moved:** devnet
+  `4345031a8872e536e9ea959249b3d65b88a3fa7579d893b1a4cf50496498dc31`, mainnet
+  `0908ac957b87fda75d868e3c22c52eb460867b49b32278c7e234bb7883e036c9`, testnet
+  `7ed4bdab46b4dda55ec97acb39584210920d3cf550b42e1fd5989f63d2912347`.
+  `scripts/make_genesis.py --check` passes, and the `NetworkParams` pins in
+  `config.py` agree with `genesis/*.json`.
+- A fresh devnet or testnet chain needs no flag: the rule holds from height 0,
+  because it is the rule rather than an activation. A running chain would need its
+  coordinated upgrade before this change (mainnet is pre-genesis).
+- No CLI, relay or wallet change is needed: a token's games are settled, its asset
+  minted and its proofs submitted exactly as before. What changed is what they
+  buy, and that any miner who filled the quota may carry a token's proof.
+
 ## [0.80.6] - 2026-12-27
 
 `sccp-testnet-1` stopped answering its players. The relay's log for the minute

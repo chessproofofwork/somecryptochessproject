@@ -19,6 +19,8 @@ reward.
  - [Node API reference (ReDoc)](http://app.proofofchess.com:8645/redoc)
  - [Public testnet](http://app.proofofchess.com:8645/v1/status)
  - [Reddit](https://www.reddit.com/r/chessproofofwork/)
+ - [Telegram](https://t.me/+pAHmUqUJU2oyMWUx)
+ 
 
 > **Status: protocol v1 is implemented and deployed on testnet.** The repository
 > contains the complete path from wallet to block: PGN validation and canonical
@@ -410,7 +412,7 @@ Anvil (chain id `31337`), testnet to Sepolia (`11155111`) and mainnet to Ethereu
 
 ## 5. Repository layout
 
-Every module below ships in the 0.80.6 tree. Comments name the module's main
+Every module below ships in the 0.80.7 tree. Comments name the module's main
 responsibility rather than a construction phase.
 
 ```text
