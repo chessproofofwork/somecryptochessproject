@@ -51,8 +51,8 @@ real games; and no parameter set may ship whose quota does not fit its block.
   `PROOF_ENVELOPE_BYTES` is 4 × 2 × `HYBRID_SIGNATURE_SIZE` hex-encoded plus 4,096
   for the certificate (31,088 B, measured at 28,822 B on the devnet fixture) and
   `BLOCK_ENVELOPE_BYTES` is a sealed header and bare coinbase, measured at 995 B
-  and budgeted at 2,048 B. Mainnet's quota of ten largest proofs is 476,768 B,
-  45.5% of a block.
+  and budgeted at 2,048 B. Mainnet's quota of ten largest proofs is 474,720 B --
+  476,768 B with the block envelope budgeted, 45.5% of a block.
 - `tests/unit/test_config.py`: a cap the quota cannot carry is rejected, and every
   shipped `NETWORKS` entry fits its own quota of largest proofs.
 - `tests/unit/test_tx_budget.py`: measures the proof envelope, asserts the quota

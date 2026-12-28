@@ -1845,9 +1845,10 @@ k_max * (max_pgn_bytes + PROOF_ENVELOPE_BYTES) + BLOCK_ENVELOPE_BYTES
 signatures (26 992 B) plus the certificate's fields, 31 088 B in total, measured
 at 28 822 B on the devnet fixture by `tests/unit/test_tx_budget.py` — and
 `BLOCK_ENVELOPE_BYTES` is a sealed header and a bare coinbase, measured at 995 B
-and budgeted at 2 048 B. On mainnet that puts ten largest proofs at 476 768 B, 45%
-of the block: the other half is room for custom-token extras and fee-paying
-transactions. The old 262 144-byte cap needed 2 934 368 B, 2.8 blocks, for one
+and budgeted at 2 048 B. On mainnet the quota of ten largest proofs is 474 720 B
+-- 476 768 B with the header and coinbase budgeted, 45.5% of a block: the other
+half is room for custom-token extras and fee-paying transactions. The old
+262 144-byte cap needed 2 934 368 B, 2.8 blocks, for one
 quota — and because a proof's comments are not hashed, a padded transcript
 reached it while its game hash stayed put. The canonical-transcript rule (section
 3.4) closes the padding route; the invariant closes the arithmetic one.

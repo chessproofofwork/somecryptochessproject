@@ -83,8 +83,8 @@ Both ends are closed now:
   max_block_bytes`, where `BLOCK_ENVELOPE_BYTES` is a sealed header and bare
   coinbase, measured at 995 B and budgeted at 2,048 B
   (`tests/unit/test_tx_budget.py`). Mainnet's quota of ten largest proofs is
-  476,768 B, 45% of a block; the rest is room for custom-token extras and
-  fee-paying transactions.
+  474,720 B (476,768 B with the block envelope budgeted), 45.5% of a block; the
+  rest is room for custom-token extras and fee-paying transactions.
 
 That is why `MAINNET.k_max` is left at 10: the measurement does not justify a cap,
 and capping `k` would remove the retarget's only lever for a chain that is
