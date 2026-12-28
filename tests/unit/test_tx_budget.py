@@ -229,9 +229,10 @@ def test_the_shipped_networks_can_settle_a_full_quota() -> None:
 def test_a_padded_transcript_is_refused_rather_than_paid_for(signed_match) -> None:
     """The PGN cap alone could not bound a proof: comments are unhashed.
 
-    A comment fits under any cap the quota allows and validates as a PGN, so the
-    canonical-transcript rule is what stops a proof from growing without changing
-    a single hash. Without it, k_max proofs of the old cap were 2.8 MB.
+    A comment fits under any cap the quota allows and ``chess.pgn`` parses it, so
+    the grammar refuses one outright and the canonical-transcript rule stops
+    anything else (whitespace, header order) from growing a proof without
+    changing a single hash. Without them, k_max proofs of the old cap were 2.8 MB.
     """
     proof = signed_match.proof
     padding = "{" + "x" * 4_000 + "} "
@@ -241,4 +242,4 @@ def test_a_padded_transcript_is_refused_rather_than_paid_for(signed_match) -> No
     with pytest.raises(ProofVerificationError) as caught:
         verify_win_proof(padded, signed_match.context)
     assert caught.value.reason is ProofFailure.PGN
-    assert "canonical transcript" in str(caught.value)
+    assert "comments are not allowed" in str(caught.value)

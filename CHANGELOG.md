@@ -5,6 +5,51 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
+## [0.80.11] - 2026-12-28
+
+A PGN comment was a notes field on a public ledger. `chess.pgn` parses `{...}`
+and `;` comments, `!`/`?` glyphs, `$1` numeric glyphs and variations, and
+silently drops a token it cannot read -- `1. e4 hello e5` replays as `1. e4 e5`
+-- while `game_hash` covers only the moves and the result. The
+canonical-transcript rule from 0.80.10 made a proof carry one exact render, but
+the grammar still accepted the text: `sccp verify pgn` took a commented PGN, and
+anything that parsed a PGN outside the proof builder kept it.
+
+The grammar has no such text now. `validate_pgn` refuses comments, annotations,
+variations, `%` escape lines and stray tokens before a PGN can become a game, a
+proof or a block, offline as well as on chain; the canonical render stays as the
+second belt for header order and whitespace.
+
+### Changed
+
+- **PGN comments, annotations and variations are refused**
+  (`src/sccp/chess/pgn.py`): `_require_plain_pgn` requires the movetext to be
+  exactly the transcript the parsed game replays to, in canonical SAN, with its
+  move numbers as the only other tokens.
+  - Comments: `{ ... }`, an unterminated `{`, `;` to end of line, and a `%`
+    escape line (skipped entirely by the parser) raise `PgnValidationError`.
+  - Annotations: `$n` numeric glyphs and the `!`/`?` glyphs.
+  - Variations: `( ... )`, which the offline verifier used to accept and ignore
+    for hashing.
+  - Stray tokens: anything `chess.pgn` would have dropped, e.g. `1. e4 hello e5`.
+    A move number glued to its move (`1.e4`) is still accepted; canonical SAN is
+    required, so a missing check or mate marker is a different token.
+- `validate_pgn` runs the text check after the replay and the outcome check, so a
+  game that cannot be replayed still reports its replay error first. Its recorded
+  complexity is 27 (was 28: the proof-only variation check it replaces is gone).
+- `tests/unit/test_pgn_invalid.py`: a parametrised set of decorations (a comment,
+  a clock comment, an unterminated comment, `;`, `$1`, `!`, `??`, stray words, a
+  trailing token), an escape-line test, and variations refused offline as well as
+  with a certificate.
+- `tests/unit/test_transcript.py`, `tests/unit/test_verification.py`,
+  `tests/unit/test_tx_budget.py`: a commented transcript is refused by the
+  validator (`ProofFailure.PGN`, "comments are not allowed"), while whitespace
+  and header order are still refused by the canonical render.
+- `tests/unit/test_game_hash.py`: the hash test covers headers only; a commented
+  PGN no longer parses to a hash at all.
+- `docs/design/PROTOCOL.md` 2.5, 3.2, 3.4 ("A PGN is its transcript") and 12.5;
+  `docs/design/CAPACITY.md` 3; `docs/design/WHITEPAPER.md` 8.3.
+
 ## [0.80.10] - 2026-12-28
 
 A proof could be padded past the block it had to fit in. `game_hash` covers the

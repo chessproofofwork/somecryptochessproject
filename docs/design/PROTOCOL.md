@@ -91,7 +91,9 @@ Rules:
    is rejected.
 5. PGN headers, comments, clock annotations, move numbers and whitespace are
    **not** hashed. The same moves with different metadata hash identically; a
-   different move order or result hashes differently.
+   different move order or result hashes differently. Nothing that is not hashed
+   is carried either: comments, annotations and variations are refused by the
+   PGN validator (3.2), so the hash and the text agree on what a game is.
 6. The hash commits to uniqueness only. Certificates commit to identity,
    pairing and engine metadata; transcript hashes are a separate construction.
 
@@ -147,10 +149,16 @@ single-period tag may not carry a move count.
 - The game may not exceed `max_plies`; a proof also requires at least the
   settled variant's `min_plies` half-moves. No termination is exempt: a flag
   below that floor is a no-show, not a win (8.4).
-- Variations are ignored for hashing. When a certificate is supplied (the proof
-  path) a PGN containing any variation is rejected; the offline verifier
-  (`sccp verify pgn`) accepts them.
-- Comments and clocks are preserved in the stored PGN and ignored for hashing.
+- **A PGN is its transcript: the headers, the moves and the result, nothing
+  else.** `validate_pgn` rejects comments (`{...}` and `;`), annotation glyphs
+  (`!`, `?`) and numeric glyphs (`$1`), variations (`(...)`), `%` escape lines,
+  and any token that is not a move number, a move or the result. `chess.pgn`
+  accepts every one of them and silently drops what it cannot read -- `1. e4
+  hello e5` replays as `1. e4 e5` -- and none of it is covered by `game_hash`
+  (2.5), so a comment is a notes field on a public ledger. Offline verification
+  is no exception: `sccp verify pgn` refuses them exactly as a node does. Move
+  numbers may be attached to their move (`1.e4`); SAN is the canonical form of
+  2.5, so a missing check or mate marker is still a different token.
 
 ### 3.3 Result and termination derivation
 
@@ -190,22 +198,28 @@ Notes:
 - Draws are valid PGNs but earn nothing; a win proof requires a decisive
   result.
 
-### 3.4 A proof's transcript is canonical
+### 3.4 A PGN is its transcript
 
-`game_hash` covers the moves, not the text, so a PGN can carry comments,
-annotations, a reordered header block or extra whitespace under an unchanged
-hash. A **proof** therefore carries exactly one rendering of its game: the text
-`render_transcript_pgn` (`src/sccp/protocol/transcript.py`) produces from the
-certificate, the final position and the result, byte for byte. The relay renders
-it, the miner builds the proof from it, and `verify_win_proof` re-renders it and
-compares; anything else is `ProofFailure.PGN`. Comments stay valid in an
-**offline** PGN (`sccp verify pgn`) and in stored transcripts, because those are
-not block data.
+`game_hash` covers the moves, not the text, so any text a PGN can carry is
+content no hash covers -- a comment is a notes field on a public ledger. Two
+rules close that, one at each layer.
 
-The rule is a budget rule as much as a canonicalisation rule: unhashed text in a
-proof is unhashed bytes in a block, and no cap on the PGN can bound that while the
-game itself is a few kilobytes. With the rule in place `max_pgn_bytes` is again a
-cap on real games, not on padding (section 12.5).
+**The grammar has no such text** (3.2). `validate_pgn` refuses comments,
+annotations, variations, escape lines and stray tokens before any relay, miner
+or block builder sees the game, offline as well as on chain: `sccp verify pgn`
+accepts exactly what a node accepts.
+
+**A proof is one exact rendering.** `render_transcript_pgn`
+(`src/sccp/protocol/transcript.py`) produces the text from the certificate, the
+final position and the result; the relay renders it, the miner builds the proof
+from it, and `verify_win_proof` re-renders it and compares, byte for byte. That
+covers what the grammar cannot: header order and whitespace. Anything else is
+`ProofFailure.PGN`.
+
+The second rule is a budget rule as much as a canonicalisation rule: unhashed text
+in a proof is unhashed bytes in a block, and no cap on the PGN can bound that while
+the game itself is a few kilobytes. With both rules in place `max_pgn_bytes` is
+again a cap on real games, not on padding (section 12.5).
 
 
 ## 4. Opening book
@@ -1849,9 +1863,10 @@ and budgeted at 2 048 B. On mainnet the quota of ten largest proofs is 474 720 B
 -- 476 768 B with the header and coinbase budgeted, 45.5% of a block: the other
 half is room for custom-token extras and fee-paying transactions. The old
 262 144-byte cap needed 2 934 368 B, 2.8 blocks, for one
-quota — and because a proof's comments are not hashed, a padded transcript
-reached it while its game hash stayed put. The canonical-transcript rule (section
-3.4) closes the padding route; the invariant closes the arithmetic one.
+quota — and because nothing outside the moves is hashed, a padded transcript
+reached it while its game hash stayed put. Section 3.4 closes the padding route:
+the grammar refuses comments, the canonical render refuses everything else. The
+invariant closes the arithmetic one.
 
 A legal game never approaches the cap: the longest transcript the ply ceiling
 allows is under 3 300 bytes, so a 16 KiB cap is five games of headroom for a

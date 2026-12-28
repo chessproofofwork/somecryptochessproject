@@ -478,12 +478,14 @@ def _verify_canonical_transcript(
 ) -> None:
     """Require ``proof.pgn`` to be exactly the transcript its certificate renders.
 
-    A PGN's comments, annotations, header order and whitespace are outside
-    ``game_hash`` by design (PROTOCOL.md section 2.5), and the PGN validator
-    accepts arbitrary comments. Without this check a winner could pad a valid
-    proof with megabytes of comments under an unchanged game hash: at
-    ``k_max = 10`` and the old 256 KiB PGN cap, ten such proofs were 2.9 MB of a
-    1 MiB block, and a miner holding them could build nothing.
+    Header order and whitespace are outside ``game_hash`` by design (PROTOCOL.md
+    section 2.5), and no grammar rule reaches them: ``validate_pgn`` refuses
+    comments, annotations and variations (section 3.2), but a reordered header
+    block or a reflowed movetext still replays to the same game. Without this
+    check a winner could pad a valid proof to the full ``max_pgn_bytes`` under an
+    unchanged game hash: at ``k_max = 10`` and the old 256 KiB PGN cap, ten such
+    proofs were 2.9 MB of a 1 MiB block, and a miner holding them could build
+    nothing.
 
     The rule is exact equality with
     :func:`sccp.protocol.transcript.render_transcript_pgn`, which is the one

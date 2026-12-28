@@ -68,16 +68,17 @@ around them, measured at 28,822 B on the devnet fixture). `max_pgn_bytes` used t
 be 262,144, 26× the longest game a proof can hold, and ten of those proofs needed
 2,934,368 B -- 2.8 blocks -- for the quota a miner may have to settle. The quota
 is selected without a size check, so that was not a limit but a halt, and because
-a proof's comments are not hashed, a padded transcript reached the cap with its
+nothing outside the moves is hashed, a padded transcript reached the cap with its
 game hash unchanged.
 
 Both ends are closed now:
 
 * **The cap is a cap on games again.** `max_pgn_bytes` is 16,384 on every network
-  (five times the under-3,300-byte longest transcript `max_plies` allows), and
-  `verify_win_proof` plus `build_win_proof` require a proof's PGN to be exactly
-  what `render_transcript_pgn` writes — `ProofFailure.PGN` for anything padded
-  (PROTOCOL.md 3.4).
+  (five times the under-3,300-byte longest transcript `max_plies` allows).
+  `validate_pgn` refuses comments, annotations, variations and stray tokens
+  outright, and `verify_win_proof` plus `build_win_proof` require a proof's PGN to
+  be exactly what `render_transcript_pgn` writes — `ProofFailure.PGN` for
+  anything else (PROTOCOL.md 3.4).
 * **The parameter set must carry its own quota.** `NetworkParams` refuses
   `k_max * (max_pgn_bytes + PROOF_ENVELOPE_BYTES) + BLOCK_ENVELOPE_BYTES >
   max_block_bytes`, where `BLOCK_ENVELOPE_BYTES` is a sealed header and bare
