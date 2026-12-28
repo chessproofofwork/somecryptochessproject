@@ -65,6 +65,8 @@ const ZQWX: Token = {
   name: "Standard chess",
   decimals: 8,
   native: true,
+  // A placeholder until `GET /v1/params` answers: `nativeTokenFor` carries the
+  // network's own issuance, so nothing renders this zero once params load.
   subsidy: 0,
   halvingInterval: null,
   maxSupply: null,
@@ -138,11 +140,38 @@ export function tokenForTokenView(view: TokenView): Token {
   };
 }
 
+/**
+ * The native ZQWX token, read from the network's own parameters.
+ *
+ * `GET /v1/params` carries one issuance schedule and it is standard chess's:
+ * `subsidy`, `halving_interval` and `max_supply` are ZQWX's, and
+ * `standard_time_control_*` is the clock a ZQWX game runs on. A node from 0.80.7
+ * on lists no `variants` at all -- standard chess is the one variant a network
+ * declares and every other token, C960 included, is a chain registration
+ * `GET /v1/tokens` reports -- so the native row is projected from these fields
+ * rather than from a variant entry that is no longer there. Before that, the
+ * node still declared `standard` in `variants`, and {@link tokensFor} prefers it.
+ */
+export function nativeTokenFor(params: NetworkParams): Token {
+  return {
+    ...ZQWX,
+    subsidy: params.subsidy,
+    halvingInterval: params.halving_interval,
+    maxSupply: params.max_supply,
+    minPlies: params.min_plies,
+    timeControlInitialMs:
+      params.standard_time_control_initial_ms ?? DEFAULT_TIME_CONTROL_INITIAL_MS,
+    timeControlIncrementMs:
+      params.standard_time_control_increment_ms ?? DEFAULT_TIME_CONTROL_INCREMENT_MS,
+    timeControlDelayMs: params.standard_time_control_delay_ms ?? DEFAULT_TIME_CONTROL_DELAY_MS,
+  };
+}
+
 /** The network's static tokens, native ZQWX first. */
 export function tokensFor(params: NetworkParams | undefined): Token[] {
   if (params === undefined) return [ZQWX];
   const tokens = (params.variants ?? []).map(tokenForVariantParams);
-  if (!tokens.some((token) => token.native)) tokens.unshift(ZQWX);
+  if (!tokens.some((token) => token.native)) tokens.unshift(nativeTokenFor(params));
   return tokens.sort((left, right) => Number(right.native) - Number(left.native));
 }
 

@@ -209,11 +209,21 @@ export interface NetworkParams {
   /** Constant-product swap fee in basis points, paid to liquidity providers. */
   dex_fee_bps: number;
   min_plies: number;
+  /** Standard (native ZQWX) time control: main time each seat starts with. */
+  standard_time_control_initial_ms: number;
+  /** Standard (native ZQWX) time control: time added after every move. */
+  standard_time_control_increment_ms: number;
+  /** Standard (native ZQWX) time control: free time at the start of a move. */
+  standard_time_control_delay_ms: number;
   max_plies: number;
   nodes_per_move: number;
   book_version: string;
-  /** Every settled variant, standard first; non-native entries mint assets. */
-  variants: VariantParams[];
+  /**
+   * The variant list a node declared before 0.80.7. Current nodes omit it:
+   * standard chess is the one variant a network declares, and every other token
+   * -- C960 included -- is a chain registration `GET /v1/tokens` reports.
+   */
+  variants?: VariantParams[];
   max_block_bytes: number;
   max_pgn_bytes: number;
   max_tx_bytes: number;

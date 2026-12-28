@@ -50,6 +50,19 @@ rules were always meant to live.
 - `tests/unit/test_registered_token.py::test_a_token_proof_rides_as_an_extra_beside_a_weighed_proof`
   now asserts the built body is in `proof_id` order and that an extra against a
   seat the quota already beat is skipped.
+- **The explorer's ZQWX row read "0 ZQWX" as its block reward
+  (`src/web/src/lib/assets.ts`).** 0.80.7 removed `variants` from
+  `GET /v1/params`, and the explorer still built its token rows from that list:
+  with none it fell back to the pre-load placeholder, whose `subsidy` is 0, so the
+  Tokens table's BLOCK REWARD column showed `0 ZQWX` while the "Block reward"
+  stat card above it read the document's real 50 ZQWX -- and the same row would
+  have hidden a halving or a supply cap. The native row is now
+  `nativeTokenFor(params)`, projected from the document's own issuance fields
+  (`subsidy`, `halving_interval`, `max_supply`, `min_plies`,
+  `standard_time_control_*`), with an older node's `variants` list still
+  honoured when it is present; C960 and every other token keep arriving from
+  `GET /v1/tokens`. `src/web/src/lib/assets.test.ts` pins the no-`variants` case
+  and the halving/cap arithmetic.
 
 ### Operational
 
@@ -58,6 +71,9 @@ rules were always meant to live.
   step beyond the new build. The pool-side fix is what an existing node needs a
   restart for -- its pending queue still holds only the proofs the old admission
   let in.
+- The explorer fix is a bundle rebuild with no node restart: `deploy-explorer`
+  triggers on `src/web/**` and switches the symlink, so a push of this fix to
+  `main` redeploys the UI on its own.
 
 ## [0.80.7] - 2026-12-27
 
