@@ -626,6 +626,18 @@ class MinerStats:
 
     wins: int = 0
     games: int = 0
+    token_wins: int = 0
+    """How much of :attr:`wins` was won in a chain-registered token.
+
+    A token registered by a transaction settles its games like any other
+    variant, so its wins belong in :attr:`wins` -- a leaderboard keeps one
+    number. They buy nothing the network's own variants buy, though: from
+    ``token_isolation_height`` a win in a token fills no proof quota, earns no
+    chain work and carries no finality weight, and
+    :func:`sccp.chain.finality.eligible_weights` therefore reads
+    ``wins - token_wins``. Without the split a rigged token's free wins were
+    finality votes and fork-choice credit for every other variant.
+    """
 
 
 @dataclass(slots=True)
@@ -1033,6 +1045,24 @@ class State:
         return self.params.variant_names() + tuple(
             name for name in sorted(self.tokens) if name not in self.params.variant_names()
         )
+
+    def is_network_variant(self, name: str) -> bool:
+        """Whether ``name`` is a variant the network itself installs.
+
+        The network's own variants are its built-in ones (standard chess and
+        :attr:`NetworkParams.variants`) and the tokens its genesis document
+        installs -- ``registered_at_height`` 0, in a document the pinned
+        genesis hash commits. A token registered by a transaction is its
+        registrant's rules, not the network's: it settles its own games, but
+        from ``token_isolation_height`` its proofs fill no proof quota, earn no
+        chain work and carry no finality weight. ``False`` for a variant this
+        chain does not know at all, which is what a token registered later in
+        the same block is.
+        """
+        if name in self.params.variant_names():
+            return True
+        token = self.tokens.get(name)
+        return token is not None and token.registered_at_height == 0
 
     def token_tickets(self) -> frozenset[str]:
         """Every ticket already claimed on this chain."""
@@ -1586,6 +1616,7 @@ class State:
                 address: {
                     "wins": stats.wins,
                     "games": stats.games,
+                    "token_wins": stats.token_wins,
                 }
                 for address, stats in sorted(self.miner_stats.items())
             },
@@ -1719,6 +1750,9 @@ class State:
             stats[str(address)] = MinerStats(
                 wins=_as_int(item.get("wins"), "wins"),
                 games=_as_int(item.get("games"), "games"),
+                # A snapshot written before token isolation has no counter, and
+                # its wins are all the network's own by construction.
+                token_wins=_as_int(item.get("token_wins", 0), "token_wins"),
             )
         epochs = {
             _as_int(key, "epoch"): EpochRecord.from_dict(_as_mapping(entry, "epoch record"))

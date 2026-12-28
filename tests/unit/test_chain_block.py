@@ -736,10 +736,13 @@ def test_witness_forfeit_payouts_split_the_subsidy_slice() -> None:
         timeout_claim_id="claim",
         clock_evidence=None,
         certificate=SimpleNamespace(epoch=10),
+        variant="standard",
     )
     subsidy = params.subsidy
+    # The block that settles the claim sits one above the state it was built on.
+    height = state.height + 1
 
-    payouts = witness_forfeit_payouts(state, params, [proof], subsidy)
+    payouts = witness_forfeit_payouts(state, params, [proof], subsidy, height=height)
 
     slice_total = subsidy * params.witness_time_forfeit_share_bps // 10_000
     assert sum(payouts.values()) == slice_total
@@ -751,8 +754,8 @@ def test_witness_forfeit_payouts_split_the_subsidy_slice() -> None:
         assert payouts[address] == each
 
     # No time-forfeit proof, or no subsidy, pays nobody.
-    assert witness_forfeit_payouts(state, params, [], subsidy) == {}
-    assert witness_forfeit_payouts(state, params, [proof], 0) == {}
+    assert witness_forfeit_payouts(state, params, [], subsidy, height=height) == {}
+    assert witness_forfeit_payouts(state, params, [proof], 0, height=height) == {}
 
 
 def _check(

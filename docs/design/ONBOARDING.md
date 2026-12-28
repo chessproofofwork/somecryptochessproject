@@ -72,6 +72,12 @@ be stranded even after the window. When a whole retarget window settles fewer
 proofs than one block owes, `k` now drops toward `k_min` even at the target
 cadence. It retimes the schedule; it credits no work and mints nothing.
 
+The window counts **qualifying** proofs -- `BlockHeader.proofs_settled`, which
+from `token_isolation_height` is the block's proofs of the network's own variants
+only -- so a chain-registered token's extra proofs cannot mask a starved roster's
+window and hold `k` up (PROTOCOL.md 12.2). A heartbeat block reports none, as
+before.
+
 ## 4. Softer availability windows
 
 `availability_grace_epochs`. An `availability` commit may target an epoch up to
@@ -167,6 +173,7 @@ and [`NO_BOND.md`](NO_BOND.md) §3-§6 the design behind it.
 | `onboarding_rebate_height` | `None` | `None` = every block, which is what a fresh genesis gets; a running chain pins its upgrade height |
 | `fee_burn_bps` | `1_000` | fee slice destroyed, recorded in `State.burned` |
 | `fee_burn_height` | `None` | as above |
+| `token_isolation_height` | `None` | first height at which only the network's own variants fill a block's quota; `None` = every block, as a fresh genesis gets, and a running chain pins its upgrade height. A registered token's proofs then ride along as extras and earn no chain work, no witness slice and no finality weight |
 | `min_fee` | `1_000` units | also the per-identity cap on a sponsored fee |
 
 All of these are `NetworkParams` fields and part of `rules_hash`, so changing

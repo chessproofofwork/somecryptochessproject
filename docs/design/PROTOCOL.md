@@ -1078,8 +1078,12 @@ hex characters (8 random bytes, a 2^64 namespace); the finite four-digit space i
 retained only for the shipped C960 token and pre-existing registrations. Name
 and ticker lookups are therefore convenience aliases that resolve only when one
 token uses the value; balances, pools and transfers always name the asset id.
-C960 follows the same rule: the shipped networks register it with ticket `0960`,
-internal variant `token-0960`, and no protocol privilege over any other token.
+C960 follows the same rule: the shipped networks register it with ticket `0960`
+and internal variant `token-0960`, and it has no privilege a later registration
+lacks with one exception -- what a genesis document installs is the network's own
+variant because the pinned genesis hash commits it, so its proofs fill a block's
+quota where a token registered by a transaction rides along as an extra
+(section 12.2).
 
 `htlc_id = H("sccp/v1/htlc", {from, nonce})`. A claimed or refunded record stays
 in state (and in `state_root`) for `HTLC_CLOSE_RETENTION_BLOCKS` (1,000) blocks,
@@ -1583,6 +1587,7 @@ sorted list of win proofs. The header commits, in wire order, to:
 | `finality` | optional `FinalitySet` for an earlier epoch-boundary checkpoint; omitted from the preimage when absent (section 12.6) |
 | `wins_required`, `seal_bits` | exactly the values the retarget schedule yields |
 | `seal_nonce` | the value the miner ground for the seal |
+| `proofs_settled` | how many of the body's proofs count toward this block's quota: every proof before `token_isolation_height`, only the network's own variants from it (section 12.2). Replayed by the proof-count retarget in place of the body's length, so the schedule stays a function of headers alone |
 | `miner` | the coinbase payee and the required winner of every proof |
 | `rules_hash` | present **only at height 0**: `H("sccp/v1/rules", params)` over every consensus-relevant `NetworkParams` field (section 15). Every later header omits it and a header that carries one is `BlockFailure.SCHEMA` |
 
@@ -1599,8 +1604,9 @@ therefore has a zero body root and no coinbase.
 
 `block_work(seal_bits, k) = (1 << seal_bits) + k * 65536` is what a header
 *declares*. Fork choice credits `earned_work`: the same expression minus
-`k * 65536` when the block carries fewer than the `k` proofs it owes. A bootstrap
-block and a heartbeat block (section 12.2) carry none, so each earns its seal
+`k * 65536` when the block carries fewer than the `k` qualifying proofs it owes
+(section 12.2: the network's own variants only, from `token_isolation_height`). A
+bootstrap block and a heartbeat block (section 12.2) carry none, so each earns its seal
 work alone; crediting the chess term regardless would let a proofless branch
 claim work nobody performed. A chain's weight is the sum of earned work over its
 blocks, so depth plus work *actually performed* decide forks. Genesis is the
@@ -1665,6 +1671,27 @@ and be at least that many plies long, whatever its termination (section 3.2);
 and carry `move_evidence` only for `checkmate` and `clock_evidence` for
 `time_forfeit`.
 Proofs are ordered by `proof_id`, which makes the body canonical.
+
+**Only the network's own proofs fill the quota** (from `token_isolation_height`).
+A chain-registered token is a permissionless registration (section 10): its
+registrant picks the ruleset, `min_plies`, the start position, the time control
+and the subsidy, so a single fee buys a variant whose games can be one ply long
+and won by construction. Counting such a proof like any other let one cheap
+registration fill every block, and with the quota filled it also earned chain
+work, set the proof-count retarget and minted finality weight -- the whole chain's
+accounting, for every other variant, bought with a mate in one. From
+`token_isolation_height` the quota is filled by the network's own variants only:
+the built-in ones (standard chess and `NetworkParams.variants`) and the tokens a
+genesis document installs, which the pinned genesis hash commits. A registered
+token's proofs still settle -- they are how that token mints -- and ride along as
+*extras*: at most as many as the block owes qualifying proofs, and none at all
+while the quota is zero. The header's `proofs_settled` commits the qualifying
+count, so the wins a block earns (`earned_work`, section 12.1), the count the
+retarget reads and the weight a witness carries at a checkpoint (section 12.6)
+are all the network's own; a token's own rules settle its own games and reach
+nothing else. A chain launched by this tree sets no isolation height (the rule
+runs from height 0); a running chain pins the height of its coordinated upgrade
+and replays the blocks before it under the old rule.
 
 The exception is the *heartbeat*: past the bootstrap window a block may instead
 carry **zero** proofs if it carries **exactly one** transaction, and such a block
@@ -1805,9 +1832,14 @@ window the epoch record the roster is read from may have been pruned, so an
 attestation that old is refused rather than checked against a record every node
 is entitled to have forgotten. The edge is inclusive, so the oldest attestable
 checkpoint is exactly `attestation_window_epochs` epochs back, and that record is
-the one the retention sweep keeps. Weight is `max(finality_min_weight, miner_stats.wins)` for
-each eligible roster seat -- settled wins read from consensus state
-(docs/design/NO_BOND.md §4), so buying finality means buying wins, not capital.
+the one the retention sweep keeps. Weight is
+`max(finality_min_weight, miner_stats.wins - miner_stats.token_wins)` for each
+eligible roster seat -- settled wins read from consensus state
+(docs/design/NO_BOND.md §4), so buying finality means buying wins, not capital,
+and from `token_isolation_height` a win in a chain-registered token is not one of
+them (section 12.2): `token_wins` counts those separately so the weight, the
+resets below and the counters stay one number per miner while no quota, chain work
+or vote is bought with a mate in one.
 `finality_min_weight` is `0` on `MAINNET` and `TESTNET`, so weight *is* settled
 wins and a seat that has won nothing contributes to neither side of the fraction;
 a roster whose seats have no wins cannot finalise at all. A floor above zero is a
@@ -1831,8 +1863,9 @@ objects in `first` and `second`. They must name one signer and one height with
 different `block_hash` values, and both signatures must verify against that
 signer's registered key. The applier forfeits the account's unvested coinbase
 earnings (`Account.immature`, added to `burned`), resets its finality weight
-(`miner_stats.wins = 0`), removes any witness record on the account, clears
-unbonding, de-registers at the current epoch and bans the account until
+(`miner_stats.wins = miner_stats.token_wins = 0`), removes any witness record on
+the account, clears unbonding, de-registers at the current epoch and bans the
+account until
 `height + unbond_delay`. There is no bond to burn (docs/design/NO_BOND.md §5).
 
 **Node routes.** `GET /v1/finality` reports the finalised height, the lag and the
@@ -2360,7 +2393,10 @@ that against the header before it:
   replayed, not taken on faith. The client keeps
   `max(MTP_WINDOW, retarget_interval)` timestamps for exactly this reason, which
   is the same window a node's ledger keeps, so both sides compute one schedule
-  (section 12.1);
+  (section 12.1), and the proof-count window the retarget reads is replayed from
+  each header's `proofs_settled` -- the qualifying count, so a header with a body
+  full of a token's extras feeds the schedule exactly what a node's ledger feeds
+  it (section 12.2);
 - `seal_valid` holds for the claimed miner, which is the whole of the work
   question a header can answer.
 

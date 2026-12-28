@@ -349,6 +349,28 @@ def required_proofs(params: NetworkParams, height: int, wins_required: int) -> i
     return wins_required
 
 
+def qualifying_proofs(
+    work: State, params: NetworkParams, proofs: Sequence[WinProof], height: int
+) -> int:
+    """How many of ``proofs`` count toward the block's quota at ``height``.
+
+    Before ``token_isolation_height`` every proof counts. From it, only proofs of
+    the network's own variants do (``State.is_network_variant``): a
+    chain-registered token's proofs ride along as extras that mint the token and
+    nothing else, so a mate-in-one token registered for one fee cannot be what
+    fills a block.
+
+    This is the number the header's ``proofs_settled`` commits and the number
+    the chess term of chain work is credited for. Committing it (rather than
+    ``len(block.proofs)``) is what keeps the proof-count retarget a pure
+    function of headers: a light client that holds no bodies still replays the
+    same schedule, and extra token proofs cannot mask a starved roster's window.
+    """
+    if not params.token_isolation_active(height):
+        return len(proofs)
+    return sum(1 for proof in proofs if work.is_network_variant(proof.variant))
+
+
 def proofless_allowed(params: NetworkParams, height: int) -> bool:
     """Whether a block at ``height`` may be a heartbeat: no proofs, no subsidy.
 
@@ -419,7 +441,7 @@ def minted_subsidy(
 
 
 def witness_forfeit_payouts(
-    work: State, params: NetworkParams, proofs: Sequence[WinProof], subsidy: int
+    work: State, params: NetworkParams, proofs: Sequence[WinProof], subsidy: int, *, height: int
 ) -> dict[str, int]:
     """Split the time-forfeit witness slice of ``subsidy`` across the witnesses.
 
@@ -437,13 +459,20 @@ def witness_forfeit_payouts(
     the age rule and the roster fold). Paying every address a claim names would
     reimburse a seat bought inside that epoch for the very block it helped forge
     (audit H-06).
+
+    The slice is a share of the *native* subsidy, so under
+    ``token_isolation_height`` only a forfeit of one of the network's own
+    variants earns it: a token's flag games cannot reach into ZQWX accounting.
     """
     if subsidy <= 0:
         return {}
+    isolated = params.token_isolation_active(height)
     forfeits = [
         proof
         for proof in proofs
-        if proof.termination == "time_forfeit" and proof.timeout_claim_id is not None
+        if proof.termination == "time_forfeit"
+        and proof.timeout_claim_id is not None
+        and (not isolated or work.is_network_variant(proof.variant))
     ]
     if not forfeits:
         return {}
@@ -933,6 +962,11 @@ def _apply_proof(
         stats = work.stats(address)
         stats.games += 1
         stats.wins += delta
+    if params.token_isolation_active(header.height) and not work.is_network_variant(proof.variant):
+        # A token win is a win on the board and nothing more: no proof quota, no
+        # chain work, no finality weight (see State.is_network_variant). It is
+        # still counted in ``wins`` so the ledger keeps one number per miner.
+        work.stats(proof.winner).token_wins += 1
     if proof.termination == "time_forfeit" and proof.timeout_claim_id is not None:
         try:
             timeout.finalise_claim(work, proof.timeout_claim_id, header.height)
@@ -944,7 +978,7 @@ def _apply_proof(
             _fail(BlockFailure.PROOFS, f"timeout claim cannot finalise: {exc}")
 
 
-def _check_proof_count(params: NetworkParams, block: Block) -> None:
+def _check_proof_count(work: State, params: NetworkParams, block: Block) -> None:
     """Enforce the scheduled proof count, and the heartbeat exemption for zero.
 
     A proofless block must carry exactly one transaction. Blocks are the chain's
@@ -953,11 +987,20 @@ def _check_proof_count(params: NetworkParams, block: Block) -> None:
     miner could then leave the chain unable to reach the next boundary until
     another transaction arrived (PROTOCOL.md 12.2). This is a consensus rule,
     and the builder's limit is only a mirror of it.
+
+    From ``token_isolation_height`` the quota is filled by the network's own
+    variants only (:meth:`State.is_network_variant`). A chain-registered
+    token's proofs may ride along as *extras* -- at most as many as the block
+    owes qualifying proofs, and none at all while the quota is zero -- so a
+    token is still mined, but a mate-in-one token cannot be what fills the
+    block: without the split one cheap registration bought blocks, and with
+    them chain work, difficulty and finality votes for every other variant.
     """
     header = block.header
     required = required_proofs(params, header.height, header.wins_required)
     count = len(block.proofs)
-    if count == required:
+    qualifying = qualifying_proofs(work, params, block.proofs, header.height)
+    if qualifying == required and count - qualifying <= required:
         return
     if count == 0 and proofless_allowed(params, header.height):
         if not block.transactions:
@@ -975,7 +1018,8 @@ def _check_proof_count(params: NetworkParams, block: Block) -> None:
         return
     _fail(
         BlockFailure.PROOFS,
-        f"block carries {count} proofs, height {header.height} requires {required}",
+        f"block carries {count} proofs, {qualifying} of the network's own variants, "
+        f"height {header.height} requires {required}",
     )
 
 
@@ -1053,12 +1097,13 @@ def _check_body(work: State, params: NetworkParams, block: Block) -> None:
     if block.coinbase.payload.get("to") != header.miner:
         _fail(BlockFailure.COINBASE, "the coinbase must pay the block miner")
     _coinbase_variant_rewards(block)
-    _check_proof_count(params, block)
-    if header.proofs_settled != len(block.proofs):
+    _check_proof_count(work, params, block)
+    qualifying = qualifying_proofs(work, params, block.proofs, header.height)
+    if header.proofs_settled != qualifying:
         _fail(
             BlockFailure.PROOFS,
             f"header declares {header.proofs_settled} settled proofs, "
-            f"the body carries {len(block.proofs)}",
+            f"the body carries {qualifying} of the network's own variants",
         )
     try:
         size = block_size(block)
@@ -1291,7 +1336,7 @@ def settle_block_rewards(
     """
     height = header.height
     subsidy = minted_subsidy(params, height, proofs=proofs, minted=minted)
-    payouts = witness_forfeit_payouts(work, params, proofs, subsidy)
+    payouts = witness_forfeit_payouts(work, params, proofs, subsidy, height=height)
     witness_slice = sum(payouts.values())
     # A slice of the fees funds the onboarding reserve instead of the miner, so a
     # zero-balance newcomer's first transactions can be paid from recycled fees
@@ -1471,10 +1516,18 @@ def connect_block(
         work.last_k_change_height = header.height
     work.difficulty = Difficulty(wins_required=header.wins_required, seal_bits=header.seal_bits)
     assert work.difficulty == expected_difficulty
+    # The chess term of chain work is credited for the block's *qualifying*
+    # proofs: under ``token_isolation_height`` a chain-registered token's proofs
+    # ride along as extras and earn nothing, so a rigged token cannot inflate a
+    # branch's fork-choice weight.
     return ConnectedBlock(
         block=block,
         block_hash=hash_hex,
-        work=earned_block_work(header.seal_bits, header.wins_required, len(block.proofs)),
+        work=earned_block_work(
+            header.seal_bits,
+            header.wins_required,
+            qualifying_proofs(work, params, block.proofs, header.height),
+        ),
         state=work,
     )
 
@@ -1504,6 +1557,7 @@ __all__ = [
     "minted_subsidy",
     "open_block_view",
     "proofless_allowed",
+    "qualifying_proofs",
     "required_proofs",
     "settle_block_rewards",
     "verify_body_merkle_path",

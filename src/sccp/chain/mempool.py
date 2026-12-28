@@ -793,7 +793,9 @@ class Mempool:
             progressed = True
         return chosen
 
-    def select_proofs(self, miner: str, count: int, *, height: int) -> list[WinProof]:
+    def select_proofs(
+        self, miner: str, count: int, *, height: int, network_variants: bool | None = None
+    ) -> list[WinProof]:
         """Up to ``count`` pending proofs ``miner`` could settle at ``height``.
 
         Eligibility is the block checklist's, not a stricter rule of the pool's
@@ -801,13 +803,26 @@ class Mempool:
         ``height`` is that epoch's last block (:func:`_settleable`), and a
         ``time_forfeit`` proof also waits until a block at ``height`` could
         finalise the claim it names (:func:`_waiting_for_its_claim`).
+
+        ``network_variants`` is the token-isolation filter
+        (:meth:`State.is_network_variant`): ``True`` returns only the network's
+        own variants -- the proofs that fill a block's quota -- and ``False``
+        only a chain-registered token's, which ride along beside the quota and
+        mint the token and nothing else. ``None`` filters nothing, which is what
+        a block before ``token_isolation_height`` gets.
         """
+        isolated = self.params.token_isolation_active(height)
         live = [
             proof
             for proof in self.proofs.values()
             if proof.winner == miner
             and _settleable(proof, height=height, params=self.params)
             and not _waiting_for_its_claim(proof, self.projection, height=height)
+            and (
+                not isolated
+                or network_variants is None
+                or self.projection.is_network_variant(proof.variant) is network_variants
+            )
         ]
         live.sort(key=lambda proof: proof.proof_id)
         return live[:count]

@@ -766,6 +766,31 @@ class NetworkParams(BaseModel):
     of that upgrade).
     """
 
+    token_isolation_height: int | None = Field(default=None, ge=1)
+    """First height at which a chain-registered token's proofs stop counting as work.
+
+    A token registered by a transaction is its registrant's rules, not the
+    network's: the position may be unbalanced, the games may be trivial, and
+    every one of them is still a valid proof *of that token*. What it must not
+    buy is anything the rest of the chain depends on -- a slot in a block's
+    proof quota, the chess term of chain work, the time-forfeit witness slice or
+    finality weight -- because a mate-in-one token registered for one fee would
+    otherwise mint blocks, votes and difficulty for every other variant and for
+    ZQWX. From this height a block's quota is filled only by the network's own
+    variants (standard chess, the built-in ``variants``, and the tokens its
+    genesis document installs), and a token's proofs may ride along as extras
+    that mint the token and nothing else (see
+    :meth:`sccp.chain.state.State.is_network_variant`). A token's own ruleset
+    is still the registrant's: an unbalanced position stays registrable, and
+    its unbalanced games stay valid proofs *of that token* -- they simply buy
+    nothing the network depends on.
+
+    ``None`` means every block, which is what a fresh launch gets. A running
+    chain pins this to its coordinated-upgrade height so its history replays
+    exactly as it was validated (the same pattern as
+    ``balance_invariant_height``).
+    """
+
     @property
     def drand_required(self) -> bool:
         """Whether every epoch beacon on this network must carry a drand signature.
@@ -813,6 +838,17 @@ class NetworkParams(BaseModel):
         if self.fee_burn_bps <= 0:
             return False
         return self.fee_burn_height is None or height >= self.fee_burn_height
+
+    def token_isolation_active(self, height: int) -> bool:
+        """Whether a proof's variant has to be the network's own at ``height``.
+
+        One predicate the block's proof-quota check, the win counters, the
+        chain-work credit and the witness slice all read, so a coordinated
+        upgrade cannot half-apply: a block either counts its proofs per variant
+        or it does not, and every node answers the same way. Finality weight
+        reads the same split through ``MinerStats.token_wins``.
+        """
+        return self.token_isolation_height is None or height >= self.token_isolation_height
 
     @property
     def rules_hash(self) -> str:
@@ -1039,7 +1075,7 @@ TESTNET: Final = NetworkParams(
             min_plies=30,
         ),
     ),
-    genesis_hash="90603ee11e63f7c6105022063ef7b41343f4184720b6f879f4b0e98c8633cd02",
+    genesis_hash="d1e5d6f75f11f7bd42bacf95f8527743afd18f220fa5f91a9b6422874e880da1",
 )
 
 MAINNET: Final = NetworkParams(
@@ -1083,7 +1119,7 @@ MAINNET: Final = NetworkParams(
     max_block_bytes=1_048_576,
     max_pgn_bytes=262_144,
     max_tx_bytes=131_072,
-    genesis_hash="3624d3b8853d4ec9685236f47b938d5d49c9fa38a4cc8b2ae6cf175fdf0101e9",
+    genesis_hash="9a629fce57052bcdc418f958d8d62221342c061ec8c54bfc0410ba846e2d19fb",
 )
 
 DEVNET: Final = NetworkParams.model_validate(
@@ -1142,7 +1178,7 @@ DEVNET: Final = NetworkParams.model_validate(
         "drand_period_seconds": None,
         "drand_genesis_time": None,
         "genesis_timestamp": 1_700_000_000,
-        "genesis_hash": "381b6ba34fbb7bdc60ddc273b880077052d224358c608f157c47c85c84edcf93",
+        "genesis_hash": "d563f1339c810fa74e2caaf706c43c150258333a49ef5953c7ef7a01f53e5ddc",
     }
 )
 """In-process network for tests and CI: mock engines, zero seal difficulty."""

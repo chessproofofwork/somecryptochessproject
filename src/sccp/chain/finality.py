@@ -139,6 +139,12 @@ def eligible_weights(state: State, height: int) -> dict[str, int]:
     :func:`threshold_reached` refuses a zero total. A zero-weight seat stays in
     the map, so an attestation from one is a valid but worthless signature rather
     than a distinct error class.
+
+    Weight is wins in the network's own variants. A win in a chain-registered
+    token is counted in :attr:`MinerStats.wins` and subtracted here
+    (``wins - token_wins``): a mate-in-one token registered for one fee would
+    otherwise mint a 2/3 quorum out of games no one had to play, which is the
+    same zero-cost identity hole audit H-05 closed, one registration later.
     """
     epoch, roster = _checkpoint_roster(state, height)
     weights: dict[str, int] = {}
@@ -149,7 +155,8 @@ def eligible_weights(state: State, height: int) -> dict[str, int]:
         if address not in state.accounts:
             continue
         stats = state.miner_stats.get(address)
-        weights[address] = max(floor, stats.wins if stats is not None else 0)
+        wins = max(0, stats.wins - stats.token_wins) if stats is not None else 0
+        weights[address] = max(floor, wins)
     return weights
 
 
@@ -334,9 +341,10 @@ def apply_equivocation(state: State, tx: Transaction, height: int) -> None:
     There is no bond to burn (docs/design/NO_BOND.md §5), so the cost is what a
     seat accrues by playing: its unvested coinbase earnings -- native *and*
     every variant-token coinbase (audit M-08) -- are forfeited, and its finality
-    weight -- ``miner_stats.wins`` -- is reset to zero. It is then banned for
-    ``ban_blocks``. A seat only has weight worth attacking after it has won many
-    games, and this destroys exactly that.
+    weight -- ``miner_stats.wins`` less the token wins that never carried weight
+    -- is reset to zero. It is then banned for ``ban_blocks``. A seat only has
+    weight worth attacking after it has won many games, and this destroys
+    exactly that.
     """
     signer, _, _, _ = validate_equivocation(state, tx, height)
     forfeit_pending_rewards(state, signer)
@@ -344,6 +352,7 @@ def apply_equivocation(state: State, tx: Transaction, height: int) -> None:
     stats = state.miner_stats.get(signer)
     if stats is not None:
         stats.wins = 0
+        stats.token_wins = 0
     account.banned_until = max(account.banned_until, height + state.params.ban_blocks)
     # A witness record left behind would keep the seat in the clock-witness set
     # after it has been shown to equivocate, so it leaves with the ban.

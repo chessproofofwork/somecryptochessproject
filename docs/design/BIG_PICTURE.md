@@ -1,6 +1,6 @@
 # The big picture: a wallet, a bridge and a DEX
 
-> **Status (tree at 0.80.6).** Implemented except for the optional `wETH`
+> **Status (tree at 0.80.7).** Implemented except for the optional `wETH`
 > federation and the items marked **not built**. The browser wallet (section 4),
 > variant assets (section 5), the native DEX (section 6) and the trustless
 > ETH<->SCCP HTLC bridge (section 7) are in the tree; the bridge contract is
@@ -92,7 +92,11 @@ What this document set out to add, and where it landed:
   an existing ruleset (`standard`, `chess960`, or one of the
   python-chess variants: `antichess`, `atomic`, `crazyhouse`, `giveaway`,
   `horde`, `kingofthehill`, `racingkings`, `suicide`, `threecheck`; §5.4), so it
-  adds a token without adding executable code.
+  adds a token without adding executable code. A chain-registered token mints
+  only itself: from `token_isolation_height` (0.80.7, every block on a fresh
+  chain) its proofs fill no part of the network's proof quota, earn no chain
+  work, no witness slice and no finality weight, so a mate-in-one token
+  registered for one fee buys the network nothing (`PROTOCOL.md` 12.2).
 - **Assets are consensus objects, not contracts.** An asset has an id, a supply
   counter and a minting rule. It has no bytecode, no issuer privileges and no
   upgrade path, so there is nothing for an issuer to rug and nothing for a
@@ -920,7 +924,7 @@ mainnet rather than testnet. Page-reload recovery is manual, not Playwright.
 ## 8. Release train
 
 The train below is history through 0.30.0, plus the milestones still open.
-`CHANGELOG.md` carries the itemised history from 0.31.0 to 0.80.6, where the
+`CHANGELOG.md` carries the itemised history from 0.31.0 to 0.80.7, where the
 patch cadence outgrew this table; the rows here remain the plan's original
 checkpoints.
 

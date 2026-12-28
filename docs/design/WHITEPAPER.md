@@ -2,7 +2,7 @@
 
 ## Chess as proof of work
 
-**Whitepaper for protocol v1 · reference implementation 0.80.6 · December 2026**
+**Whitepaper for protocol v1 · reference implementation 0.80.7 · December 2026**
 
 > **Scope.** This document explains how the current reference implementation
 > works end to end: identity, chess proofs, matchmaking, the ledger, consensus,
@@ -1177,7 +1177,8 @@ flag. The pieces are:
    earns nothing, so there is **no separate slash** and no bond to seize.
 6. **Witness equivocation.** Two conflicting signed receipts from the same witness
    are `slash_evidence`. The equivocator forfeits its unvested coinbase earnings
-   (`Account.immature`) and its finality weight (`miner_stats.wins`) resets to
+   (`Account.immature`) and its finality weight (`miner_stats.wins`, with
+   `miner_stats.token_wins` alongside it) resets to
    zero; it is banned for `unbond_delay`. There is no witness bond to burn.
 
 The ledger validators and appliers for claims, disputes and witness slashing are
@@ -1295,7 +1296,11 @@ height `h` inside epoch `E`, the block builder and validators require:
   other;
 - `low_ply` exactly matches `plies < min_plies`;
 - the proof's game hash and proof id are not already on the chain;
-- the block has exactly `wins_required` proofs (or zero during bootstrap).
+- the block carries `wins_required` qualifying proofs, or zero during bootstrap.
+  A qualifying proof is one of the network's own variants — its built-in ones and
+  the tokens its genesis document installs; from `token_isolation_height`, a
+  proof of a chain-registered token does not fill a slot and rides along as an
+  extra, at most as many as the block owes (section 13.6).
 
 The distinct-opponent rule within a block, and the uniqueness of game hashes and
 proof ids, stop a miner from recycling one finished game. They do not stop a
@@ -1500,7 +1505,14 @@ name and ticker are display metadata, so two tokens may share them and only the
 token id identifies which one a balance or pool means. The token's games settle
 as proofs of that variant, and a block pays its `subsidy` (halved on its own
 `halving_interval`, capped by `max_supply * 10^decimals` base units) at most once
-per block. The payload fixes `ruleset`, `decimals`, `initial_supply`, `min_plies`,
+per block. A token's proofs mint that token and nothing else: from
+`token_isolation_height` they fill no proof quota, earn no chain work, move no
+difficulty schedule and carry no finality weight, because a registration is
+permissionless and its rules — `min_plies`, the start position, the clock, the
+ruleset — are its registrant's, not the network's. That is why the network's own
+variants are exactly its built-in ones plus the tokens a genesis document
+installs, which the pinned genesis hash commits (section 12.4). The payload
+fixes `ruleset`, `decimals`, `initial_supply`, `min_plies`,
 an optional pinned `start_fen`, `opening_book`, its
 optional SAN `openings`, the initial/increment/delay clock and any later
 `time_control_periods`; an omitted `opening_book` is `token-<ticket>` when the
@@ -1719,7 +1731,8 @@ chess wins.
 Two values are scheduled together:
 
 - **`wins_required` (`k`)** is the number of proofs a block must carry after
-  bootstrap. It is the coarse lever and moves in integer steps.
+  bootstrap — of the network's own variants, from `token_isolation_height`. It is
+  the coarse lever and moves in integer steps.
 - **`seal_bits`** is the hash target. It moves in single-bit steps and absorbs
   variance the chess results cannot.
 
@@ -1752,7 +1765,8 @@ block_work = (1 << seal_bits) + wins_required * 65536
 ```
 
 Fork choice credits the same expression minus the chess term when the block
-carries fewer than `wins_required` proofs. A bootstrap block and a heartbeat
+carries fewer than `wins_required` qualifying proofs (section 12.4: the network's
+own variants, from `token_isolation_height`). A bootstrap block and a heartbeat
 block (section 5.2) carry none, so each earns its seal work alone. The chess
 term is paid for proofs the block actually carries; crediting it for a proofless
 block would let that block claim work nobody performed.
@@ -2161,7 +2175,11 @@ final by attestation. A roster seat signs
 epoch end, where `block_hash` excludes the header's finality set. The
 attestations ride in a later block header; when the set reaches 2/3 of the
 eligible win weight, `State.finalized_height` advances and a node refuses to
-adopt a heavier branch whose block at that height is different. Below the
+adopt a heavier branch whose block at that height is different. That weight is
+the seat's settled wins in the network's own variants: from
+`token_isolation_height` a chain-registered token's wins are counted in
+`miner_stats.token_wins` and carry none of it, so a mate-in-one token cannot sign
+a chain final. Below the
 finalised checkpoint a deep reorg is still possible in principle if an attacker
 can produce more cumulative work, and a checkpoint with insufficient live win
 weight simply lags. `slash_equivocation` forfeits the seat's unvested rewards and

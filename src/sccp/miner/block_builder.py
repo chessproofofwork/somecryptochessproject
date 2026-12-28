@@ -27,6 +27,7 @@ from sccp.chain.block import (
     merkle_root_of,
     open_block_view,
     proofless_allowed,
+    qualifying_proofs,
     required_proofs,
     settle_block_rewards,
 )
@@ -240,8 +241,25 @@ class BlockBuilder:
         difficulty = self.next_difficulty(height)
 
         needed = required_proofs(params, height, difficulty.wins_required)
-        proofs = tuple(self.mempool.select_proofs(miner, needed, height=height))
-        heartbeat = len(proofs) < needed
+        isolated = params.token_isolation_active(height)
+        # The quota is the network's own variants once token isolation is
+        # active; a chain-registered token's proofs ride along beside it, at
+        # most as many as the block owes, and mint the token and nothing else
+        # (see sccp.chain.block.qualifying_proofs).
+        quota = tuple(
+            self.mempool.select_proofs(
+                miner, needed, height=height, network_variants=True if isolated else None
+            )
+        )
+        extras = (
+            tuple(
+                self.mempool.select_proofs(miner, len(quota), height=height, network_variants=False)
+            )
+            if isolated and needed > 0
+            else ()
+        )
+        proofs = quota + extras
+        heartbeat = len(quota) < needed
         if heartbeat:
             # No eligible proof for this miner. A heartbeat block carries one
             # pending transaction and mints no subsidy (PROTOCOL.md 12.2); it is
@@ -278,7 +296,10 @@ class BlockBuilder:
             wins_required=difficulty.wins_required,
             seal_bits=difficulty.seal_bits,
             seal_nonce=0,
-            proofs_settled=len(proofs),
+            # The quota count, not the whole proof list: the validator checks
+            # this against ``qualifying_proofs`` and the proof-count retarget
+            # reads the header, so extra token proofs earn nothing.
+            proofs_settled=qualifying_proofs(self.mempool.projection, params, proofs, height),
             miner=miner,
         )
         transaction_budget = self._selection_budget(provisional, proofs)

@@ -211,11 +211,18 @@ class SignedMatch:
 
 
 @pytest.fixture()
-def protocol_params() -> NetworkParams:
-    """Devnet parameters with a one-ply proof threshold (its own rule set)."""
+def protocol_params(request: pytest.FixtureRequest) -> NetworkParams:
+    """Devnet parameters with a one-ply proof threshold (its own rule set).
+
+    A test that needs the whole fixture stack -- genesis, chain, builder -- to
+    run under a different rule set parametrizes this fixture indirectly with the
+    parameters it wants (``indirect=True``). A coordinated upgrade's activation
+    height is pinned that way, so the history below it replays as it was built.
+    """
     from tests.support import default_params
 
-    return default_params()
+    pinned: NetworkParams | None = getattr(request, "param", None)
+    return pinned if pinned is not None else default_params()
 
 
 @pytest.fixture()

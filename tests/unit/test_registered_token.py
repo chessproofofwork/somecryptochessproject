@@ -4,16 +4,23 @@ A registration is ordinary consensus state: a certificate, a PGN and a win
 proof for a token that did not exist at the parent tip must verify exactly like
 a built-in variant's, and a block may carry the registration and the proof that
 depends on it in the same body.
+
+What a token's proofs cannot do, from ``token_isolation_height``, is buy the
+network anything: no quota slot, no chain work, no subsidy, no finality weight
+(see :meth:`sccp.chain.state.State.is_network_variant`).
 """
 
 from __future__ import annotations
 
 import json
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import pytest
+from tests.support import default_params
 
+from sccp.chain.block import BlockFailure, connect_block, qualifying_proofs
 from sccp.chain.mempool import Mempool
 from sccp.chain.tx import txid
 from sccp.chess.openings import OpeningBook
@@ -21,7 +28,7 @@ from sccp.chess.pgn import validate_pgn
 from sccp.chess.rulesets import ruleset_for
 from sccp.chess.variants import board_for_variant
 from sccp.config import NetworkParams, VariantParams, derive_token_asset_id, derive_variant_asset_id
-from sccp.errors import ProofVerificationError, RelayError
+from sccp.errors import BlockValidationError, ProofVerificationError, RelayError
 from sccp.miner.block_builder import BlockBuilder
 from sccp.miner.matchmaker import Matchmaker
 from sccp.protocol.models import OpeningRef
@@ -46,6 +53,12 @@ SYMBOL = "DRG"
 DISPLAY_NAME = "Dragon Chess"
 TOKEN_MIN_PLIES = 4
 TOKEN_SUBSIDY = 40
+
+#: The rule set of a chain whose token-isolation upgrade is still ahead of it.
+#: Every block below ``token_isolation_height`` was built and validated under
+#: the pre-isolation rule, where a token's proofs filled quota slots; pinning
+#: the height above anything these tests reach is how that history replays.
+PRE_ISOLATION = default_params().model_copy(update={"token_isolation_height": 10**6})
 
 
 def _token(*, min_plies: int = TOKEN_MIN_PLIES, opening_book: str = "v1") -> VariantParams:
@@ -485,18 +498,31 @@ def test_a_relay_store_cannot_shadow_a_built_in_variant(
         )
 
 
-def test_a_registration_and_its_proof_settle_in_the_same_block(
-    live_chain: Any,
-) -> None:
+@dataclass(frozen=True, slots=True)
+class StagedToken:
+    """A token registration and the mate-in-one proof that depends on it."""
+
+    token: VariantParams
+    asset: str
+    proof: Any
+    registration: Any
+    pool: Mempool
+    builder: BlockBuilder
+
+
+def _stage_a_token_proof(live_chain: Any) -> StagedToken:
+    """Stage a registration and its proof in one pool, as a body would carry them.
+
+    A token reaches an epoch roster in the epoch after its registration, so the
+    epoch record's roster is rewritten to the token here in order to exercise
+    the body-ordering rule: the block's transaction creates the token before its
+    proof is checked and its reward is validated. The synthetic part is the
+    roster's history, not the ordering the tests assert.
+    """
     chain = live_chain.chain
     record = chain.state.epochs[chain.state.current_epoch()]
     assert record is not None and record.beacon is not None
     token = _token(opening_book=chain.book.version)
-    # A token reaches an epoch roster in the epoch after its registration, so
-    # stage that roster here in order to exercise the body-ordering rule: the
-    # block's transaction creates the token before its proof is checked and its
-    # reward is validated. The synthetic part is the roster's history, not the
-    # ordering this test asserts.
     record.roster = {
         address: member.model_copy(update={"variant": token.name})
         for address, member in record.roster.items()
@@ -522,7 +548,6 @@ def test_a_registration_and_its_proof_settle_in_the_same_block(
     winner = by_address[proof.winner]
     asset = token.asset
     assert asset is not None
-
     registration = WalletService(chain.params, chain.state).build_register_token(
         winner.keypair,
         name=token.name,
@@ -538,17 +563,46 @@ def test_a_registration_and_its_proof_settle_in_the_same_block(
     assert token.name in pool.projection.tokens
     # The proof sees the pending registration, exactly as the block will.
     pool.add_proof(proof)
-
     builder = BlockBuilder(
         params=chain.params,
         chain=chain,
         mempool=pool,
         keypair=winner.keypair,
     )
-    block = builder.build(timestamp=chain.state.timestamps[-1] + 1)
+    return StagedToken(
+        token=token,
+        asset=asset,
+        proof=proof,
+        registration=registration,
+        pool=pool,
+        builder=builder,
+    )
+
+
+@pytest.mark.parametrize("protocol_params", [PRE_ISOLATION], indirect=True)
+def test_a_registration_and_its_proof_settle_in_the_same_block(
+    live_chain: Any,
+) -> None:
+    """A chain whose upgrade is still ahead of the block: the old rule replays.
+
+    ``PRE_ISOLATION`` pins ``token_isolation_height`` above every height this
+    test reaches, which is what a running chain's own history looks like: every
+    block below the upgrade height was built and validated with a token's proofs
+    filling quota slots.
+    """
+    chain = live_chain.chain
+    staged = _stage_a_token_proof(live_chain)
+    token, asset, proof, registration = (
+        staged.token,
+        staged.asset,
+        staged.proof,
+        staged.registration,
+    )
+    block = staged.builder.build(timestamp=chain.state.timestamps[-1] + 1)
     assert block is not None
     assert block.transactions == (registration,)
     assert block.proofs == (proof,)
+    assert block.header.proofs_settled == 1
     coinbase = block.coinbase
     assert coinbase is not None
     assert coinbase.payload["variant_rewards"] == {asset: TOKEN_SUBSIDY}
@@ -556,8 +610,8 @@ def test_a_registration_and_its_proof_settle_in_the_same_block(
 
     # Dropping the registration invalidates the proof that depended on it, so a
     # later block can never be offered a proof the chain could not settle.
-    pool.remove_transaction(txid(registration))
-    assert not pool.proofs
+    staged.pool.remove_transaction(txid(registration))
+    assert not staged.pool.proofs
 
     chain.add_block(block)
     state = chain.state
@@ -566,3 +620,94 @@ def test_a_registration_and_its_proof_settle_in_the_same_block(
     assert state.variant_for_asset(asset) == token
     assert state.minted_assets[asset] == TOKEN_SUBSIDY
     assert state.account(proof.winner).immature_assets[asset] == TOKEN_SUBSIDY
+
+
+@pytest.mark.parametrize("protocol_params", [PRE_ISOLATION], indirect=True)
+def test_the_upgrade_height_rejects_the_body_it_inherited(live_chain: Any) -> None:
+    """The activation height is a rule change, not a re-reading of the past.
+
+    The body built for the chain below the upgrade settles a token's proof as
+    its whole quota, which is exactly what that chain's rule says it is. The
+    same body offered to a node that has activated isolation is refused: the
+    token proof fills no slot and the header's ``proofs_settled`` overstates
+    what the block settled. Nothing is retroactive -- the history below the
+    height replays as validated, from it the rule is different.
+    """
+    chain = live_chain.chain
+    staged = _stage_a_token_proof(live_chain)
+    block = staged.builder.build(timestamp=chain.state.timestamps[-1] + 1)
+    assert block is not None
+    assert len(block.proofs) == 1 and block.header.proofs_settled == 1
+
+    with pytest.raises(BlockValidationError) as refused:
+        connect_block(
+            block,
+            params=default_params(),
+            parent_state=chain.state,
+            parent_hash=chain.tip_hash,
+            book=chain.book,
+        )
+    assert refused.value.reason is BlockFailure.PROOFS
+    assert "0 of the network's own variants" in str(refused.value)
+
+
+def test_an_isolated_chain_will_not_fill_its_quota_with_a_token(
+    live_chain: Any,
+) -> None:
+    """From ``token_isolation_height`` the same body is only a heartbeat.
+
+    Devnet isolates from genesis, so the registration and the proof that depends
+    on it cannot be settled together: the token is registered, the proof is not
+    settled, no quota slot was filled, no subsidy was minted and no chain work
+    credited. A mate-in-one token registered for one fee buys the chain nothing.
+    """
+    chain = live_chain.chain
+    assert chain.params.token_isolation_active(chain.height + 1)
+    staged = _stage_a_token_proof(live_chain)
+    token, asset, proof, registration = (
+        staged.token,
+        staged.asset,
+        staged.proof,
+        staged.registration,
+    )
+
+    block = staged.builder.build(timestamp=chain.state.timestamps[-1] + 1)
+
+    assert block is not None
+    assert block.transactions == (registration,)
+    assert block.proofs == ()
+    assert block.header.proofs_settled == 0
+    coinbase = block.coinbase
+    assert coinbase is not None
+    # A heartbeat mints nothing: the coinbase carries only the registration's
+    # fee (see make_coinbase, which omits an empty variant_rewards map).
+    assert coinbase.payload.get("variant_rewards", {}) == {}
+    minted_before = chain.state.minted
+
+    chain.add_block(block)
+    state = chain.state
+    # The registration is ordinary consensus state: the token exists and its
+    # games stay settlable. Only the proof's *value* to the network is gone.
+    assert state.tokens[token.name].variant.asset == asset
+    assert state.variant_for_asset(asset) == token
+    assert not state.is_network_variant(token.name)
+    assert state.minted - minted_before == registration.fee, "a heartbeat mints no subsidy"
+    assert state.minted_assets.get(asset, 0) == 0
+    assert proof.game_hash not in state.proofs
+    assert state.miner_stats.get(proof.winner) is None
+    # It is still pending, to ride along as an extra beside a later block's full
+    # quota of the network's own proofs -- and in no other way.
+    assert proof.proof_id in staged.pool.proofs
+    next_height = chain.height + 1
+    quota_half = staged.pool.select_proofs(
+        proof.winner, 1, height=next_height, network_variants=True
+    )
+    extra_half = staged.pool.select_proofs(
+        proof.winner, 1, height=next_height, network_variants=False
+    )
+    assert quota_half == []
+    assert extra_half == [proof]
+    # One predicate answers the quota, the chain work and ``proofs_settled``: the
+    # same proof is a qualifying proof below the upgrade height and none above it.
+    assert qualifying_proofs(state, chain.params, (proof,), next_height) == 0
+    assert qualifying_proofs(state, PRE_ISOLATION, (proof,), next_height) == 1

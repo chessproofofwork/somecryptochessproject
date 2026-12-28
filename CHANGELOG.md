@@ -5,6 +5,144 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
+## [0.80.7] - 2026-12-27
+
+A token registration costs one transaction's fee, and everything after it is the
+registrant's rules: the ruleset (`register_token` names any existing python-chess
+variant), `min_plies`, the start position and the time control. Nothing stopped a
+registrant naming a position that is mate in one for the side to move and a
+one-ply floor, and every proof such a token then produced counted like any other.
+It filled the block's proof quota, so it earned the `k * WIN_UNIT` chess term of
+chain work; it was what the header's `proofs_settled` reported, so it was what the
+proof-count retarget read; and every one of its wins went into
+`miner_stats.wins`, which is the weight a seat carries at a finality checkpoint.
+One cheap registration bought blocks, difficulty and a two-thirds quorum for every
+other variant and for ZQWX.
+
+The rule now is that a chain-registered token mints itself and nothing else. That
+is a restriction on the variant, not a fairness test on the position: no rule
+inspects a token's material balance, opening or ply floor, an unbalanced position
+stays registrable, and its games stay valid proofs *of that token*. What
+`token_isolation_height` takes away -- on a chain launched by this tree, every
+block -- is their purchase on the rest of the chain. From it, a block's quota is
+filled by the network's own variants: the built-in ones (standard chess and
+`NetworkParams.variants`) and the tokens its genesis document installs, which the
+pinned genesis hash commits. A chain-registered token's proofs still settle, still
+mint the token's asset, and ride along as *extras*: at most as many as the block
+owes qualifying proofs, and none at all while the quota is zero. Chain work, the
+proof-count retarget, the witness slice of a time-forfeit and finality weight all
+read that one count.
+
+### Changed
+
+- **The proof quota counts only the network's own variants
+  (`chain/block.py`, `chain/state.py`).** `State.is_network_variant(name)` is the
+  single answer to "whose proof is this?": true for a built-in variant and for a
+  token the genesis document installs (`registered_at_height == 0`), false for one
+  a transaction registered -- and false for a variant the chain does not know yet,
+  which is what a token registered later in the same block is.
+  `qualifying_proofs(work, params, proofs, height)` is the single count built on
+  it, and `_check_proof_count` now demands `qualifying == required` with
+  `len(proofs) - qualifying <= required`, so a token's proofs may ride beside a
+  full quota but can never be the quota, and none ride while the quota is zero. A
+  block that fails names both numbers ("carries 3 proofs, 1 of the network's own
+  variants, height N requires 1"). A registration and its proof still settle in
+  the same block; the proof is simply an extra on a chain that has activated the
+  rule.
+- **`proofs_settled` commits the qualifying count (`protocol/models.py`,
+  `chain/block.py`).** The header already carried the field for the proof-count
+  retarget; it now records `qualifying_proofs` rather than `len(block.proofs)`,
+  and the validator checks it against that. A light client needs no change --
+  `light/headers.py` already appends `header.proofs_settled` to its window -- so an
+  extra token proof can neither move the retarget nor mask a starved roster's
+  window.
+- **Chain work is credited for qualifying proofs
+  (`chain/difficulty.py: earned_block_work`).** The parameter is the qualifying
+  count, so the chess term is earned by the network's own proofs only and a branch
+  that pads itself with a rigged token's proofs cannot outrun a branch of equal
+  length that carries real ones.
+- **`MinerStats.token_wins` keeps a token win out of finality weight
+  (`chain/state.py`, `chain/finality.py`, `chain/block.py`, `chain/timeout.py`).**
+  `_apply_proof` counts every settled win in `wins` -- one number per miner for the
+  ledger -- and the chain-registered ones in the new `token_wins`;
+  `eligible_weights` weighs `max(finality_min_weight, wins - token_wins)`;
+  equivocation (`finality.apply_equivocation`) and a witness slash
+  (`timeout.apply_slash`) reset both counters, so a burned seat stays burned. The
+  counter round-trips through the state root and the snapshot, and a snapshot
+  written before this build loads with `token_wins = 0` (its wins were the
+  network's own by construction).
+- **A token's time-forfeit earns no witness slice
+  (`chain/block.py: witness_forfeit_payouts`).** The function takes `height` and
+  skips a forfeit whose variant the network does not call its own under the
+  isolation rule: the slice is a share of the *native* subsidy, so a token's flag
+  games no longer reach into ZQWX accounting.
+
+### Added
+
+- **`NetworkParams.token_isolation_height` and `token_isolation_active(height)`
+  (`config.py`).** The same coordinated-upgrade shape as
+  `balance_invariant_height`: `None` means every block, which is what a fresh
+  launch gets, and a running chain pins the height of its upgrade so the blocks
+  below it replay exactly as they were validated -- nothing is retroactive, and a
+  node that has activated the rule refuses the body a pre-upgrade chain built (its
+  `proofs_settled` overstates what the block settled; `BlockFailure.PROOFS`). One
+  predicate, read by the quota check, the win counters, the chain-work credit, the
+  witness slice and the mempool filter, so a coordinated upgrade cannot
+  half-apply.
+- **The mempool can filter proofs by provenance
+  (`chain/mempool.py: select_proofs`).** `network_variants=None` filters nothing
+  (what a block before the upgrade height gets); `True` selects the quota, `False`
+  the extras. `miner/block_builder.py` fills the quota from `True`, adds at most
+  `len(quota)` proofs from `False`, and treats a short quota as a heartbeat exactly
+  as before.
+
+### Tests
+
+- `tests/unit/test_registered_token.py` (9 cases, from 7):
+  `test_an_isolated_chain_will_not_fill_its_quota_with_a_token` -- on devnet, which
+  isolates from genesis, the registration settles and the proof that depends on it
+  does not: no quota slot, no subsidy minted, no chain work. And
+  `test_the_upgrade_height_rejects_the_body_it_inherited` -- the same body the
+  pre-upgrade chain accepts is refused by a node that has activated the rule.
+- `tests/unit/test_chain_finality.py::test_a_token_win_carries_no_finality_weight`
+  -- `wins` 9 with `token_wins` 9 weighs nothing; a network win still weighs 9.
+- `tests/conftest.py`: `protocol_params` honours indirect parametrization, so a
+  test of the old rule (`PRE_ISOLATION`) builds genesis, chain and builder under it.
+- `tests/unit/test_chain_block.py` follows `witness_forfeit_payouts(..., height=...)`.
+
+### Documentation
+
+- `PROTOCOL.md` 12.2 has a new subsection, "Only the network's own proofs fill the
+  quota", and the header table now describes `proofs_settled` as the qualifying
+  count; 12.1 (earned work), 12.6 (finality weight, and the equivocation reset
+  `wins = token_wins = 0`), 10.2 (what a genesis-installed token has that a
+  registration lacks) and 14.7 (light-client replay) say the same. `WHITEPAPER.md`
+  11.7, 12.4, 13.6, 14.5, 14.6 and 16.4/16.5 follow; `THREAT_MODEL.md` gains the
+  attack row and its tests; `BIG_PICTURE.md` 3.1 and `MAINNET_BLOCKERS.md` 4.1 are
+  updated, and `ONBOARDING.md` 3 and 8 say the proof-count retarget reads the
+  qualifying count and list `token_isolation_height` among the parameters.
+- `tests/architecture/test_size_budgets.py`: `chain/state.py` 1 952 lines,
+  `chain/block.py` 1 565 lines and `State` 49 methods, each with the reason in the
+  comment -- a new consensus rule in a validation module is not drift.
+
+### Operational
+
+- **`rules_hash` moved, so the genesis documents were regenerated and every
+  network's pin moved:** devnet
+  `d563f1339c810fa74e2caaf706c43c150258333a49ef5953c7ef7a01f53e5ddc`, mainnet
+  `9a629fce57052bcdc418f958d8d62221342c061ec8c54bfc0410ba846e2d19fb`, testnet
+  `d1e5d6f75f11f7bd42bacf95f8527743afd18f220fa5f91a9b6422874e880da1`.
+  `scripts/make_genesis.py --check` passes, and the `NetworkParams` pins in
+  `config.py` agree with `genesis/*.json`.
+- A fresh devnet or testnet chain isolates from height 0 with no flag to set. A
+  chain already running pins `token_isolation_height` to its upgrade height before
+  upgrading, so its history below that height replays under the rule it was built
+  with; from the upgrade it accepts only blocks whose quota the network's own
+  proofs fill.
+- No CLI, relay or wallet change is needed: a token's games are settled, its asset
+  minted and its proofs submitted exactly as before. What changed is what they
+  buy.
+
 ## [0.80.6] - 2026-12-27
 
 `sccp-testnet-1` stopped answering its players. The relay's log for the minute
