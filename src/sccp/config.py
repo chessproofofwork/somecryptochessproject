@@ -13,6 +13,7 @@ from typing import Final, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from sccp.crypto.pq import HYBRID_SIGNATURE_SIZE
 from sccp.errors import ConfigError, NetworkError
 from sccp.serialization import Domain, domain_hex
 from sccp.variants import CHESS960_VARIANT as CHESS960_VARIANT
@@ -62,6 +63,36 @@ every later receipt is checked as a delta from it. Bounding the window is what
 keeps the largest transaction the protocol can produce well inside
 ``max_tx_bytes``; before it existed a 400-ply broadcast flag bundle overflowed the
 transaction cap with classical signatures alone.
+"""
+
+
+PROOF_HYBRID_SIGNATURES: Final = 4
+"""Hybrid signatures every proof carries: two certificate starts and two result signatures."""
+
+PROOF_ENVELOPE_BYTES: Final = PROOF_HYBRID_SIGNATURES * 2 * HYBRID_SIGNATURE_SIZE + 4_096
+"""One proof's canonical size with an empty PGN: its signatures plus everything else.
+
+A proof is four hex-encoded hybrid signatures (two certificate start signatures,
+two result signatures) and the certificate's identifiers, sealed seats, opening
+reference and -- for a token -- its opening moves and pinned start position. The
+signatures are the floor at 26,992 bytes (four signatures, hex, of 3,374 bytes);
+the remaining 4,096 cover the rest, against a measured 28,822 bytes for a devnet
+proof whose PGN is 785 bytes. ``tests/unit/test_tx_budget.py`` measures that
+envelope rather than trusting the arithmetic.
+
+Evidence bundles are outside this bound on purpose: a ``clock_evidence`` receipt
+window or a ``move_evidence`` move list has its own cap
+(:data:`CLOCK_EVIDENCE_PLIES`, ``max_plies``) and its own witness checkpoint, and
+what the block budget must at least hold is the quota of ordinary proofs.
+"""
+
+BLOCK_ENVELOPE_BYTES: Final = 2_048
+"""A block with no body: the sealed header and a bare coinbase, measured at 995 bytes.
+
+Doubled for the reward fields a coinbase grows once proofs mint variant tokens.
+It is what :meth:`NetworkParams._check_invariants` keeps free beside the quota of
+largest legal proofs, so the room left for extras and transactions cannot be
+eaten by the quota itself.
 """
 
 
@@ -929,6 +960,23 @@ class NetworkParams(BaseModel):
             )
         if self.max_block_bytes <= max(self.max_pgn_bytes, self.max_tx_bytes):
             raise ConfigError("max_block_bytes must exceed the PGN and tx caps")
+        quota_bytes = self.k_max * (self.max_pgn_bytes + PROOF_ENVELOPE_BYTES)
+        if quota_bytes + BLOCK_ENVELOPE_BYTES > self.max_block_bytes:
+            # The quota is not size-checked before it is selected: a miner that
+            # can fill it must be able to settle it, or the builder raises on
+            # every poll and the chain stops at that height. A PGN cap that does
+            # not fit k_max proofs is therefore an incoherent parameter set, not
+            # a limit: at k_max = 10 the old 256 KiB cap needed 2.9 MB of a 1 MiB
+            # block, and a padded but valid PGN (comments are not hashed) reached
+            # it.
+            raise ConfigError(
+                f"k_max {self.k_max} proofs of {self.max_pgn_bytes} bytes need "
+                f"{quota_bytes + BLOCK_ENVELOPE_BYTES} bytes ({self.max_pgn_bytes} of PGN "
+                f"plus {PROOF_ENVELOPE_BYTES} of signatures per proof, and "
+                f"{BLOCK_ENVELOPE_BYTES} for the header and coinbase), over the "
+                f"{self.max_block_bytes}-byte block cap: lower max_pgn_bytes or raise "
+                "max_block_bytes"
+            )
         if (self.max_supply is None) != (self.halving_interval is None):
             raise ConfigError("max_supply and halving_interval are set together or not at all")
         drand_fields = (self.drand_period_seconds, self.drand_genesis_time)
@@ -1032,7 +1080,14 @@ TESTNET: Final = NetworkParams(
     drand_period_seconds=3,
     drand_genesis_time=1_692_803_367,
     max_block_bytes=1_048_576,
-    max_pgn_bytes=262_144,
+    # Sixteen kilobytes: five times the longest transcript the ply ceiling
+    # allows. A 400-ply game measures at most 3,256 bytes over five seeds and a
+    # 300-ply one less than that, so no legal game comes near this cap. The old
+    # 256 KiB was 3.5x the room a proof has at k_max -- ten of them would have
+    # needed 2.9 MB of a 1 MiB block -- and a padded transcript validated,
+    # because comments are not hashed. `_check_invariants` now refuses a PGN cap
+    # that does not fit k_max proofs (docs/design/CAPACITY.md 3).
+    max_pgn_bytes=16_384,
     max_tx_bytes=131_072,
     # Ten minutes a side, sudden death: the network default, which is what the
     # standard game is played under unless a network overrides it (devnet below
@@ -1045,7 +1100,7 @@ TESTNET: Final = NetworkParams(
     # what the rest of the fleet expects. Pinned by
     # tests/unit/test_config.py::test_testnet_plays_ten_minutes_a_side.
     standard_time_control_initial_ms=DEFAULT_TIME_CONTROL_INITIAL_MS,
-    genesis_hash="7ed4bdab46b4dda55ec97acb39584210920d3cf550b42e1fd5989f63d2912347",
+    genesis_hash="5bffd6fbd1b76f477de06aef03812890feec271e61ab139e89feebe7003f6839",
 )
 
 MAINNET: Final = NetworkParams(
@@ -1087,9 +1142,11 @@ MAINNET: Final = NetworkParams(
     drand_period_seconds=3,
     drand_genesis_time=1_692_803_367,
     max_block_bytes=1_048_576,
-    max_pgn_bytes=262_144,
+    # Sixteen kilobytes, for the reason spelled out on TESTNET: ten proofs of
+    # that size leave more than half the block for extras and transactions.
+    max_pgn_bytes=16_384,
     max_tx_bytes=131_072,
-    genesis_hash="0908ac957b87fda75d868e3c22c52eb460867b49b32278c7e234bb7883e036c9",
+    genesis_hash="790f850ddd39ef0e509837288a25492453826d65e0f387f9a79ba5bb4c71876b",
 )
 
 DEVNET: Final = NetworkParams.model_validate(
@@ -1146,7 +1203,7 @@ DEVNET: Final = NetworkParams.model_validate(
         "drand_period_seconds": None,
         "drand_genesis_time": None,
         "genesis_timestamp": 1_700_000_000,
-        "genesis_hash": "4345031a8872e536e9ea959249b3d65b88a3fa7579d893b1a4cf50496498dc31",
+        "genesis_hash": "e07ad40f8ef7d2031b6ef590f99a4e2f3edce5afd47660a8a49f4420eda37e06",
     }
 )
 """In-process network for tests and CI: mock engines, zero seal difficulty."""

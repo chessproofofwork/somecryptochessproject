@@ -164,6 +164,39 @@ def test_recomputed_game_hash_mismatch_fails(signed_match) -> None:
     _expect_failure(proof, signed_match.context, ProofFailure.GAME_HASH)
 
 
+def test_a_padded_transcript_fails(signed_match) -> None:
+    """Comments are unhashed padding, so a proof's PGN must be its transcript.
+
+    Nothing in ``game_hash``, the certificate or the result signatures covers a
+    PGN comment: this proof replays to the same game and verifies every signature,
+    and only the canonical-transcript rule stops it from being 60 KB of
+    comments under a 785-byte game.
+    """
+    proof = signed_match.proof
+    padded = proof.model_copy(
+        update={"pgn": proof.pgn.replace("1. ", "{ padding that no hash covers } 1. ", 1)}
+    )
+    assert padded.pgn != proof.pgn
+    assert padded.game_hash == proof.game_hash
+    _expect_failure(padded, signed_match.context, ProofFailure.PGN, "not the canonical transcript")
+
+
+def test_a_reformatted_header_block_fails(signed_match) -> None:
+    """Whitespace and header order are padding too, not presentation."""
+    proof = signed_match.proof
+    shuffled = proof.model_copy(update={"pgn": proof.pgn.replace("\n\n", "\n\n\n", 1)})
+    assert shuffled.pgn != proof.pgn
+    _expect_failure(shuffled, signed_match.context, ProofFailure.PGN)
+
+
+def test_an_annotated_transcript_fails(signed_match) -> None:
+    """NAG glyphs (``$1``) are not in the canonical render either."""
+    proof = signed_match.proof
+    annotated = proof.model_copy(update={"pgn": proof.pgn.replace("e4 e5", "e4 $1 e5", 1)})
+    assert annotated.pgn != proof.pgn
+    _expect_failure(annotated, signed_match.context, ProofFailure.PGN)
+
+
 def test_timeout_claim_id_is_only_valid_for_a_time_forfeit(signed_match) -> None:
     proof = signed_match.proof.model_copy(update={"timeout_claim_id": "00" * 32})
     _expect_failure(proof, signed_match.context, ProofFailure.RESULT)

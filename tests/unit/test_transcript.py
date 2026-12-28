@@ -315,6 +315,24 @@ def test_build_win_proof_rejects_a_tampered_pgn(signed_match) -> None:
         )
 
 
+def test_build_win_proof_rejects_a_padded_transcript(signed_match) -> None:
+    """A proof carries the transcript, not a PGN that happens to replay to it.
+
+    Comments are outside ``game_hash``, so padding a valid transcript keeps every
+    hash and signature and only grows the block. The builder refuses it, exactly
+    as the verifier does, so a miner cannot build a proof its own block rejects.
+    """
+    padded = signed_match.pgn.replace("1. ", "{ a comment that is not hashed } 1. ", 1)
+    assert padded != signed_match.pgn
+    with pytest.raises(TranscriptError, match="canonical transcript"):
+        build_win_proof(
+            signed_match.certificate,
+            padded,
+            signed_match.result.result_signatures,
+            params=signed_match.params,
+        )
+
+
 def test_build_win_proof_rejects_the_wrong_network(signed_match) -> None:
     from sccp.config import TESTNET
 

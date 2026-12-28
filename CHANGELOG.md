@@ -5,6 +5,80 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
+## [0.80.10] - 2026-12-28
+
+A proof could be padded past the block it had to fit in. `game_hash` covers the
+moves and the result, not the text, so a comment block, an annotation or a
+reordered header could grow a transcript from 785 bytes to the full
+`max_pgn_bytes` of 262,144 under an unchanged hash -- and the miner selects its
+quota of the largest pending proofs without a size check. Ten such proofs needed
+2,934,368 bytes of a 1,048,576-byte block, which is not a limit but a height
+nobody can build, and it took no special effort to reach: `max_pgn_bytes` was 26
+times the longest transcript a legal game can hold (a 400-ply PGN is under 3,300
+bytes), so the cap was only ever reachable by padding.
+
+Three things close it, one at each layer the padding touched. A proof's PGN must
+now be the canonical transcript, byte for byte; the cap is back to the size of
+real games; and no parameter set may ship whose quota does not fit its block.
+
+### Fixed
+
+- **`build_win_proof` refuses a transcript that is not the canonical render**
+  (`src/sccp/protocol/transcript.py`): a PGN whose text differs from
+  `render_transcript_pgn(certificate, final_position, result)` raises
+  `TranscriptError`, so a miner cannot build a proof its own block will refuse.
+  Comments are still valid in an offline PGN (`sccp verify pgn`) and in stored
+  transcripts -- they are not block data.
+- **`verify_win_proof` re-renders and compares**
+  (`src/sccp/protocol/verification.py`): a proof whose PGN is padded, reformatted
+  or annotated now fails `ProofFailure.PGN` instead of being hashed and admitted.
+  The check runs after the replay, so a game that does not replay still reports
+  the replay failure first.
+- `tests/unit/test_transcript.py`: a padded PGN is refused at build time.
+- `tests/unit/test_verification.py`: a padded, a reformatted and an annotated
+  transcript each fail with `ProofFailure.PGN`, and the same proof with the
+  canonical render still verifies.
+
+### Changed
+
+- **`max_pgn_bytes` 262,144 → 16,384 on every network** (`src/sccp/config.py`):
+  five times the longest transcript `max_plies` allows, so the cap is again a cap
+  on games rather than on padding. `PROTOCOL.md` 12.5 and `CAPACITY.md` 3 record
+  the new partition.
+- **`_check_invariants` rejects a parameter set whose quota cannot fit a block**:
+  `k_max * (max_pgn_bytes + PROOF_ENVELOPE_BYTES) + BLOCK_ENVELOPE_BYTES <=
+  max_block_bytes`. The constants are derived, not chosen:
+  `PROOF_ENVELOPE_BYTES` is 4 × 2 × `HYBRID_SIGNATURE_SIZE` hex-encoded plus 4,096
+  for the certificate (31,088 B, measured at 28,822 B on the devnet fixture) and
+  `BLOCK_ENVELOPE_BYTES` is a sealed header and bare coinbase, measured at 995 B
+  and budgeted at 2,048 B. Mainnet's quota of ten largest proofs is 476,768 B,
+  45.5% of a block.
+- `tests/unit/test_config.py`: a cap the quota cannot carry is rejected, and every
+  shipped `NETWORKS` entry fits its own quota of largest proofs.
+- `tests/unit/test_tx_budget.py`: measures the proof envelope, asserts the quota
+  arithmetic for the shipped networks, and asserts a padded proof is refused.
+- `docs/design/PROTOCOL.md`: new 3.4, "A proof's transcript is canonical", and
+  12.5's cap table and size-budget prose. `docs/design/CAPACITY.md` 3 no longer
+  names `max_pgn_bytes` as the parameter to revisit: it is bound to the quota by
+  the invariant.
+
+### Operational
+
+- **`rules_hash` moved, so the genesis documents were regenerated and every
+  network's pin moved:** testnet
+  `5bffd6fbd1b76f477de06aef03812890feec271e61ab139e89feebe7003f6839`, mainnet
+  `790f850ddd39ef0e509837288a25492453826d65e0f387f9a79ba5bb4c71876b`, devnet
+  `e07ad40f8ef7d2031b6ef590f99a4e2f3edce5afd47660a8a49f4420eda37e06`.
+  `scripts/make_genesis.py --check` passes, and the `NetworkParams` pins agree
+  with `genesis/*.json`.
+- A fresh devnet or testnet chain needs no flag: both rules hold from height 0,
+  because they are rules rather than activations. A running chain would need its
+  coordinated upgrade before this change (mainnet is pre-genesis).
+- No miner, relay or wallet change is needed to produce a valid proof: every
+  honest producer already renders through the helper that now defines the
+  canonical text. What changed is that a padded transcript no longer earns
+  anything.
+
 ## [0.80.9] - 2026-12-28
 
 0.80.8 deployed and the testnet still let settled wins expire: the pending pool
