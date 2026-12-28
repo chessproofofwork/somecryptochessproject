@@ -56,6 +56,7 @@ from sccp.protocol.pairing import RosterEntry, match_id, verify_pairing, white_s
 from sccp.protocol.transcript import (
     book_opening_ref,
     expected_from_certificate,
+    render_transcript_pgn,
     start_opening_ref,
     token_opening_ref,
     validate_opening_ref,
@@ -148,6 +149,7 @@ def verify_win_proof(proof: WinProof, context: ProofContext) -> VerifiedProof:
     _verify_signatures(proof, context)
     parsed = _replay_game(proof, context)
     _verify_replayed_game(proof, parsed)
+    _verify_canonical_transcript(proof, parsed, context)
     _verify_evidence(proof, context, variant_params, parsed)
     _verify_proof_id(proof)
     _verify_uniqueness(proof, context)
@@ -466,6 +468,42 @@ def _verify_replayed_game(proof: WinProof, parsed: ParsedGame) -> None:
         _fail(
             ProofFailure.RESULT,
             f"proof low_ply is {proof.low_ply}, the replay says {parsed.low_ply}",
+        )
+
+
+def _verify_canonical_transcript(
+    proof: WinProof,
+    parsed: ParsedGame,
+    context: ProofContext,
+) -> None:
+    """Require ``proof.pgn`` to be exactly the transcript its certificate renders.
+
+    Header order and whitespace are outside ``game_hash`` by design (PROTOCOL.md
+    section 2.5), and no grammar rule reaches them: ``validate_pgn`` refuses
+    comments, annotations and variations (section 3.2), but a reordered header
+    block or a reflowed movetext still replays to the same game. Without this
+    check a winner could pad a valid proof to the full ``max_pgn_bytes`` under an
+    unchanged game hash: at ``k_max = 10`` and the old 256 KiB PGN cap, ten such
+    proofs were 2.9 MB of a 1 MiB block, and a miner holding them could build
+    nothing.
+
+    The rule is exact equality with
+    :func:`sccp.protocol.transcript.render_transcript_pgn`, which is the one
+    renderer the relay, the miner and this module share: a proof is the
+    transcript, not a PGN that happens to replay to it.
+    """
+    canonical = render_transcript_pgn(
+        proof.certificate,
+        parsed.final_board,
+        result=proof.result,
+        termination=proof.termination,
+        variants=context.variants,
+    )
+    if proof.pgn != canonical:
+        _fail(
+            ProofFailure.PGN,
+            "the proof's PGN is not the canonical transcript its certificate renders: "
+            "comments, annotations, header edits and whitespace are unhashed padding",
         )
 
 

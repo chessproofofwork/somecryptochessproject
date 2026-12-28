@@ -6,14 +6,16 @@ no engine dependency, so every rule below is unit-testable.
 
 The pipeline exists because ``chess.pgn.read_game`` is a permissive parser: it
 stops at the first error it records, silently drops tokens it cannot interpret
-(a trailing ``Qh9`` produces no error at all) and always supplies default
-headers, including ``Result "*"``. Trusting it alone would let a proof claim a
-result the board never reached.
+(a trailing ``Qh9`` produces no error at all), ignores ``{...}`` and ``;``
+comments and skips a ``%`` escape line, and always supplies default headers,
+including ``Result "*"``. Trusting it alone would let a proof claim a result the
+board never reached, and it would let any text ride along with a valid game.
 """
 
 from __future__ import annotations
 
 import io
+import re
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
@@ -244,6 +246,86 @@ def _read_single_game(text: str) -> chess.pgn.Game:
     return game
 
 
+_MOVE_NUMBER: Final = re.compile(r"(\d+\.{1,3})(?=\S)")
+"""A move number with its move glued to it (``1.e4``), split only for comparison."""
+
+_DECORATIONS: Final[tuple[tuple[str, str], ...]] = (
+    ("{", "PGN comments are not allowed"),
+    ("}", "PGN comments are not allowed"),
+    (";", "PGN comments are not allowed"),
+    ("$", "PGN annotations are not allowed"),
+    ("!", "PGN annotations are not allowed"),
+    ("?", "PGN annotations are not allowed"),
+    ("(", "PGN variations are not allowed"),
+    (")", "PGN variations are not allowed"),
+)
+"""Movetext markers that carry text outside the game; each one is refused."""
+
+
+def _movetext(text: str) -> str:
+    """Return the movetext of a single-game PGN, refusing ``%`` escape lines.
+
+    ``%`` at the start of a line is a PGN escape: the parser skips the whole
+    line, so it is a place for text that neither a reader nor a hash ever sees.
+    Everything after the leading ``[...]`` header block is movetext.
+    """
+    lines = text.removeprefix("\ufeff").splitlines()
+    for line in lines:
+        if line.startswith("%"):
+            raise PgnValidationError(
+                "PGN escape lines ('%') are not allowed: a PGN carries its moves and its "
+                "result, and nothing else"
+            )
+    start = 0
+    while start < len(lines) and (not lines[start].strip() or lines[start].startswith("[")):
+        start += 1
+    return "\n".join(lines[start:])
+
+
+def _movetext_tokens(movetext: str) -> list[str]:
+    """Whitespace tokens of a movetext, with ``1.e4`` split into ``1.`` and ``e4``."""
+    return _MOVE_NUMBER.sub(r"\1 ", movetext).split()
+
+
+def _first_text_difference(found: Sequence[str], expected: Sequence[str]) -> str:
+    """Describe the first token where the text and its transcript disagree."""
+    for actual, wanted in zip(found, expected, strict=False):
+        if actual != wanted:
+            return f"{actual!r} where the transcript has {wanted!r}"
+    if len(found) > len(expected):
+        return f"unexpected text after the result: {found[len(expected)]!r}"
+    return f"the transcript continues with {expected[len(found)]!r}"
+
+
+def _require_plain_pgn(text: str, game: chess.pgn.Game) -> None:
+    """Refuse a PGN whose text carries anything but its moves and its result.
+
+    ``chess.pgn.read_game`` accepts a lot of text that is not the game: ``{...}``
+    and ``;`` comments, ``!``/``?`` annotation glyphs and ``$n`` numeric glyphs,
+    variations, ``%`` escape lines, and any token it cannot read (``1. e4 hello
+    e5`` replays as ``1. e4 e5``). None of it is covered by ``game_hash``
+    (PROTOCOL.md section 2.5), so a PGN carrying it is somewhere to put arbitrary
+    content on chain under an unchanged game -- a comment is a notes field on a
+    public ledger. The protocol's grammar has no such text: the movetext must be
+    exactly the transcript the parsed game replays to, in canonical SAN, and the
+    only other tokens are its move numbers (PROTOCOL.md section 3.4).
+    """
+    movetext = _movetext(text)
+    for marker, message in _DECORATIONS:
+        if marker in movetext:
+            raise PgnValidationError(f"{message}: {marker!r} is not part of a transcript")
+    canonical = game.accept(
+        chess.pgn.StringExporter(headers=False, comments=False, variations=False, columns=None)
+    )
+    found = _movetext_tokens(movetext)
+    expected = _movetext_tokens(canonical)
+    if found != expected:
+        raise PgnValidationError(
+            "the PGN text is not the transcript of its own moves: "
+            + _first_text_difference(found, expected)
+        )
+
+
 def _require_tags(
     game: chess.pgn.Game,
     expected_variant: str | None = None,
@@ -362,16 +444,6 @@ def _check_expectations(
             )
 
 
-def _has_variations(game: chess.pgn.Game) -> bool:
-    """True when the mainline has a sibling move anywhere (a variation)."""
-    node: chess.pgn.GameNode = game
-    while node.variations:
-        if len(node.variations) > 1:
-            return True
-        node = node.variations[0]
-    return False
-
-
 def _replay(
     game: chess.pgn.Game,
     params: NetworkParams,
@@ -450,7 +522,7 @@ def _check_outcome(
         )
 
 
-def validate_pgn(  # noqa: C901  complexity 28
+def validate_pgn(  # noqa: C901  complexity 27
     pgn_text: str | bytes,
     *,
     params: NetworkParams,
@@ -463,9 +535,11 @@ def validate_pgn(  # noqa: C901  complexity 28
     """Validate untrusted PGN text and return a :class:`ParsedGame`.
 
     The steps mirror ``docs/design/PROTOCOL.md`` section 3: size and encoding, exactly
-    one game, parser errors, required and certificate tags, legality of every
-    move, the opening prefix, result/termination agreement, and -- for a proof --
-    a decisive result of at least the variant's ``min_plies``.
+    one game, parser errors, a movetext that is only the moves and the result
+    (no comments, annotations, variations or stray tokens), required and
+    certificate tags, legality of every move, the opening prefix,
+    result/termination agreement, and -- for a proof -- a decisive result of at
+    least the variant's ``min_plies``.
 
     ``resignation_check`` is an optional hook: it receives the final board and
     must return ``True`` when the resigning side is lost. It is only called for
@@ -540,8 +614,6 @@ def validate_pgn(  # noqa: C901  complexity 28
             f"{declared_control!r}"
         )
     if expected is not None:
-        if _has_variations(game):
-            raise PgnValidationError("variations are not allowed in a proof")
         _check_expectations(
             tags,
             expected,
@@ -578,6 +650,7 @@ def validate_pgn(  # noqa: C901  complexity 28
             )
 
     _check_outcome(final_board, result, termination, resignation_check)
+    _require_plain_pgn(text, game)
 
     low_ply = len(san_moves) < variant_params.min_plies
     if require_win:

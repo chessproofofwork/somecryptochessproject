@@ -10,7 +10,7 @@ import pytest
 
 from sccp.chess.rulesets import chess960_start_fen, ruleset_for
 from sccp.config import MAX_TOKEN_OPENING_PLIES, VariantParams
-from sccp.errors import TranscriptError
+from sccp.errors import PgnValidationError, TranscriptError
 from sccp.protocol.models import Color, OpeningRef, TimeControl, Transcript
 from sccp.protocol.transcript import (
     book_opening_ref,
@@ -310,6 +310,42 @@ def test_build_win_proof_rejects_a_tampered_pgn(signed_match) -> None:
         build_win_proof(
             signed_match.certificate,
             tampered,
+            signed_match.result.result_signatures,
+            params=signed_match.params,
+        )
+
+
+def test_build_win_proof_rejects_a_commented_pgn(signed_match) -> None:
+    """A comment is refused by the validator, before a proof is even shaped.
+
+    Comment text is outside ``game_hash``, so it is a place to write arbitrary
+    content on chain; the PGN grammar has no comments at all (PROTOCOL.md 3.4).
+    """
+    padded = signed_match.pgn.replace("1. ", "{ a comment that is not hashed } 1. ", 1)
+    assert padded != signed_match.pgn
+    with pytest.raises(PgnValidationError, match="comments are not allowed"):
+        build_win_proof(
+            signed_match.certificate,
+            padded,
+            signed_match.result.result_signatures,
+            params=signed_match.params,
+        )
+
+
+def test_build_win_proof_rejects_a_padded_transcript(signed_match) -> None:
+    """A proof carries the transcript, not a PGN that happens to replay to it.
+
+    Whitespace is outside ``game_hash`` too, so padding a valid transcript keeps
+    every hash and signature and only grows the block. The builder refuses it,
+    exactly as the verifier does, so a miner cannot build a proof its own block
+    rejects.
+    """
+    padded = signed_match.pgn.replace("1. ", "1.  ", 1)
+    assert padded != signed_match.pgn
+    with pytest.raises(TranscriptError, match="canonical transcript"):
+        build_win_proof(
+            signed_match.certificate,
+            padded,
             signed_match.result.result_signatures,
             params=signed_match.params,
         )

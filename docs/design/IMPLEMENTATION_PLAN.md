@@ -191,7 +191,10 @@ that the "legal/licensing review" half of the launch decision actually consists 
   leaf, a real bootstrap block connects in well under a millisecond, and the
   block-size cap has 23× headroom. That measurement is why `MAINNET.k_max` is
   *not* capped in this pass: the binding limit is `max_pgn_bytes`, and capping `k`
-  would remove the retarget's only lever. `max_games_per_block` is gone --
+  would remove the retarget's only lever. Since then `max_pgn_bytes` is the bound
+  that binds: 16,384 bytes on every network, with a proof's PGN required to be its
+  canonical transcript and `NetworkParams` refusing a cap its `k_max` quota cannot
+  fit (`CAPACITY.md` 3). `max_games_per_block` is gone --
   declared, validated, served, and read by nothing -- so the payload now rejects
   it (`PROTOCOL.md` 10.2). The incremental `state_root` is done (0.53.0); the
   remaining linear term is `State.copy()`, which still clones every account per

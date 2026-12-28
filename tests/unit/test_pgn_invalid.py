@@ -210,21 +210,61 @@ def test_custom_start_position_is_rejected(
         validate_pgn(make_pgn("1. Kd2 1-0", tags), params=TESTNET)
 
 
-def test_variations_are_only_accepted_for_offline_verification(
+def test_variations_are_rejected_even_offline(
     make_pgn: Callable[[str, Mapping[str, str]], str],
     match_tags: dict[str, str],
     expectations: GameExpectations,
 ) -> None:
+    """A variation is move text that no hash covers, so it is refused everywhere.
+
+    The offline verifier used to accept one and ignore it for hashing. A PGN is
+    now its transcript, offline as well as on chain (PROTOCOL.md 3.4).
+    """
     pgn = make_pgn("1. f3 e5 (1... c5) 2. g4 Qh4# 0-1", match_tags)
 
-    with pytest.raises(PgnValidationError, match="variations"):
+    with pytest.raises(PgnValidationError, match="variations are not allowed"):
         validate_pgn(pgn, params=TESTNET, expected=expectations)
+    with pytest.raises(PgnValidationError, match="variations are not allowed"):
+        validate_pgn(pgn, params=TESTNET)
 
-    parsed = validate_pgn(pgn, params=TESTNET)
-    assert parsed.san_moves == ("f3", "e5", "g4", "Qh4#")
-    assert (
-        parsed.game_hash == validate_pgn(make_pgn(FOOLS_MATE, match_tags), params=TESTNET).game_hash
-    )
+
+@pytest.mark.parametrize(
+    ("movetext", "message"),
+    [
+        ("1. f3 e5 2. g4 Qh4# { a note } 0-1", "comments are not allowed"),
+        ("1. f3 e5 2. g4 Qh4# {[%clk 0:02:30]} 0-1", "comments are not allowed"),
+        ("1. f3 e5 2. g4 Qh4# { unterminated 0-1", "comments are not allowed"),
+        ("1. f3 e5 2. g4 Qh4# ; a note\n0-1", "comments are not allowed"),
+        ("1. f3 e5 2. g4 Qh4# $1 0-1", "annotations are not allowed"),
+        ("1. f3! e5 2. g4 Qh4# 0-1", "annotations are not allowed"),
+        ("1. f3 e5?? 2. g4 Qh4# 0-1", "annotations are not allowed"),
+        ("1. f3 e5 hello world 2. g4 Qh4# 0-1", "transcript of its own moves"),
+        ("1. f3 e5 2. g4 Qh4# 0-1 trailing", "transcript of its own moves"),
+    ],
+)
+def test_a_pgn_carries_only_its_moves_and_its_result(
+    make_pgn: Callable[[str, Mapping[str, str]], str],
+    match_tags: dict[str, str],
+    movetext: str,
+    message: str,
+) -> None:
+    """Comments, annotations and stray tokens are not part of the grammar.
+
+    ``chess.pgn.read_game`` accepts all of them -- it drops a comment or a word it
+    cannot read and replays the game underneath -- but none of that text is
+    hashed, so it would be arbitrary content on the chain (PROTOCOL.md 3.4).
+    """
+    with pytest.raises(PgnValidationError, match=message):
+        validate_pgn(make_pgn(movetext, match_tags), params=TESTNET)
+
+
+def test_an_escape_line_is_rejected(
+    make_pgn: Callable[[str, Mapping[str, str]], str], match_tags: dict[str, str]
+) -> None:
+    """A line starting with ``%`` is skipped by the parser: text nothing sees."""
+    pgn = "% a note the parser skips\n" + make_pgn(FOOLS_MATE, match_tags)
+    with pytest.raises(PgnValidationError, match="escape lines"):
+        validate_pgn(pgn, params=TESTNET)
 
 
 def test_parser_exceptions_become_validation_errors(

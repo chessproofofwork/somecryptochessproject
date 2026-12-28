@@ -649,6 +649,24 @@ def build_win_proof(
         clock_evidence=clock_evidence,
         variants=variants,
     )
+    # A proof carries the transcript, not a PGN that replays to it. The validator
+    # already refuses comments, annotations and variations; header order and
+    # whitespace are still outside game_hash, so they are unhashed padding inside
+    # the block's byte budget. Refusing this render here as well as in
+    # :func:`sccp.protocol.verification.verify_win_proof` means a miner cannot
+    # build a proof its own block will refuse.
+    canonical = render_transcript_pgn(
+        cert,
+        parsed.final_board,
+        result=parsed.result.value,
+        termination=parsed.termination.value,
+        variants=variants,
+    )
+    if pgn_text != canonical:
+        raise TranscriptError(
+            "the proof PGN is not the canonical transcript for this certificate: a proof "
+            "must be exactly what render_transcript_pgn writes"
+        )
     if parsed.result is PgnResult.WHITE:
         winner_seat: Color = "white"
     elif parsed.result is PgnResult.BLACK:

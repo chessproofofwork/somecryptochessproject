@@ -2,7 +2,7 @@
 
 ## Chess as proof of work
 
-**Whitepaper for protocol v1 · reference implementation 0.80.9 · December 2026**
+**Whitepaper for protocol v1 · reference implementation 0.80.11 · December 2026**
 
 > **Scope.** This document explains how the current reference implementation
 > works end to end: identity, chess proofs, matchmaking, the ledger, consensus,
@@ -696,7 +696,8 @@ different positions still have different game hashes.
 Headers, comments, clock annotations and move-number formatting are excluded.
 Two PGNs with the same canonical moves and result on the same network produce
 the same game hash. This is what the chain stores and what the uniqueness rule
-uses.
+uses. Text that no hash covers is not carried either: a PGN is its transcript,
+and the validator refuses comments, annotations and variations outright.
 
 ### 8.4 Minimum length
 

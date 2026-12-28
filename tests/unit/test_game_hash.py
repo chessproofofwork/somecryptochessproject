@@ -40,9 +40,15 @@ def test_parsed_hash_matches_the_golden_vector(
     assert parsed.game_hash == chess_vectors["fools_mate"]["testnet_hash"]
 
 
-def test_headers_and_comments_do_not_change_the_hash(
+def test_headers_do_not_change_the_hash(
     make_pgn: Callable[[str, Mapping[str, str]], str], match_tags: dict[str, str]
 ) -> None:
+    """Metadata is outside the hash; the moves and the result are inside it.
+
+    A comment is no longer a way to vary a PGN at all -- the validator refuses
+    one (``tests/unit/test_pgn_invalid.py``) -- so the headers are the only text
+    two parses of the same game can differ in.
+    """
     plain = validate_pgn(make_pgn(FOOLS_MATE, match_tags), params=TESTNET)
 
     noisy_tags = {
@@ -52,9 +58,7 @@ def test_headers_and_comments_do_not_change_the_hash(
         "Date": "1999.12.31",
         "Round": "42",
     }
-    noisy = validate_pgn(
-        make_pgn("1. f3 e5 2. g4 Qh4# {[%clk 0:02:30]} 0-1", noisy_tags), params=TESTNET
-    )
+    noisy = validate_pgn(make_pgn(FOOLS_MATE, noisy_tags), params=TESTNET)
     assert noisy.game_hash == plain.game_hash
     assert noisy.tags["Event"] == "a different event"
 

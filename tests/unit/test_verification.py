@@ -164,6 +164,46 @@ def test_recomputed_game_hash_mismatch_fails(signed_match) -> None:
     _expect_failure(proof, signed_match.context, ProofFailure.GAME_HASH)
 
 
+def test_a_commented_transcript_fails(signed_match) -> None:
+    """A comment is unhashed padding, and no longer a valid PGN at all.
+
+    Nothing in ``game_hash``, the certificate or the result signatures covers a
+    PGN comment: this proof replays to the same game and verifies every signature.
+    The validator refuses the comment outright, so a proof cannot carry arbitrary
+    text -- notes, a link, a message -- under a 785-byte game at any size.
+    """
+    proof = signed_match.proof
+    padded = proof.model_copy(
+        update={"pgn": proof.pgn.replace("1. ", "{ padding that no hash covers } 1. ", 1)}
+    )
+    assert padded.pgn != proof.pgn
+    assert padded.game_hash == proof.game_hash
+    _expect_failure(padded, signed_match.context, ProofFailure.PGN, "comments are not allowed")
+
+
+def test_a_reformatted_header_block_fails(signed_match) -> None:
+    """Header order is padding too, not presentation."""
+    proof = signed_match.proof
+    original = '[Site "?"]\n[Date "????.??.??"]'
+    swapped = '[Date "????.??.??"]\n[Site "?"]'
+    assert original in proof.pgn
+    shuffled = proof.model_copy(update={"pgn": proof.pgn.replace(original, swapped, 1)})
+    assert shuffled.pgn != proof.pgn
+    _expect_failure(
+        shuffled, signed_match.context, ProofFailure.PGN, "not the canonical transcript"
+    )
+
+
+def test_an_annotated_transcript_fails(signed_match) -> None:
+    """NAG glyphs (``$1``) are neither in the canonical render nor in the grammar."""
+    proof = signed_match.proof
+    annotated = proof.model_copy(update={"pgn": proof.pgn.replace("e4 e5", "e4 $1 e5", 1)})
+    assert annotated.pgn != proof.pgn
+    _expect_failure(
+        annotated, signed_match.context, ProofFailure.PGN, "annotations are not allowed"
+    )
+
+
 def test_timeout_claim_id_is_only_valid_for_a_time_forfeit(signed_match) -> None:
     proof = signed_match.proof.model_copy(update={"timeout_claim_id": "00" * 32})
     _expect_failure(proof, signed_match.context, ProofFailure.RESULT)

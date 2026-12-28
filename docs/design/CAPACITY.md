@@ -62,27 +62,48 @@ not the binding term.
 ## 3. What bounds `k`
 
 `max_block_bytes` (1 MiB on every shipped network) bounds `k` in practice, not
-the reverse. A proof's size is dominated by its PGN: an ordinary 400-ply game is
-a few kilobytes, while the model accepts up to `max_pgn_bytes = 262,144` -- 26×
-a long game. Ten such proofs would exceed a 1 MiB block, so the parameter to
-revisit before anyone raises `k` is **`max_pgn_bytes`**, not `k_max`.
+the reverse. A proof's size is its PGN's moves plus `PROOF_ENVELOPE_BYTES`
+(31,088 B: four hex-encoded hybrid signatures at 26,992 B and the certificate
+around them, measured at 28,822 B on the devnet fixture). `max_pgn_bytes` used to
+be 262,144, 26× the longest game a proof can hold, and ten of those proofs needed
+2,934,368 B -- 2.8 blocks -- for the quota a miner may have to settle. The quota
+is selected without a size check, so that was not a limit but a halt, and because
+nothing outside the moves is hashed, a padded transcript reached the cap with its
+game hash unchanged.
 
-That is why `MAINNET.k_max` is left at 10 in this pass: the measurement does not
-justify a cap, and capping `k` would remove the retarget's only lever for a
-chain that is producing blocks too slowly. The recorded numbers are the input to
-the next decision:
+Both ends are closed now:
+
+* **The cap is a cap on games again.** `max_pgn_bytes` is 16,384 on every network
+  (five times the under-3,300-byte longest transcript `max_plies` allows).
+  `validate_pgn` refuses comments, annotations, variations and stray tokens
+  outright, and `verify_win_proof` plus `build_win_proof` require a proof's PGN to
+  be exactly what `render_transcript_pgn` writes — `ProofFailure.PGN` for
+  anything else (PROTOCOL.md 3.4).
+* **The parameter set must carry its own quota.** `NetworkParams` refuses
+  `k_max * (max_pgn_bytes + PROOF_ENVELOPE_BYTES) + BLOCK_ENVELOPE_BYTES >
+  max_block_bytes`, where `BLOCK_ENVELOPE_BYTES` is a sealed header and bare
+  coinbase, measured at 995 B and budgeted at 2,048 B
+  (`tests/unit/test_tx_budget.py`). Mainnet's quota of ten largest proofs is
+  474,720 B (476,768 B with the block envelope budgeted), 45.5% of a block; the
+  rest is room for custom-token extras and fee-paying transactions.
+
+That is why `MAINNET.k_max` is left at 10: the measurement does not justify a cap,
+and capping `k` would remove the retarget's only lever for a chain that is
+producing blocks too slowly. The recorded numbers are the input to the next
+decision:
 
 | Parameter | Value | Why it is not the cap |
 | --- | --- | --- |
-| `MAINNET.k_max` | 10 | 10 × a normal proof is ~300 KB and a few hundred ms; inside both limits |
+| `MAINNET.k_max` | 10 | 10 × a largest proof is 476 KB and a few hundred ms; inside both limits |
 | `max_block_bytes` | 1,048,576 | 23× the largest bootstrap block; the real per-block ceiling |
-| `max_pgn_bytes` | 262,144 | the one limit that can make a *single* proof dominate a block |
+| `max_pgn_bytes` | 16,384 | 5× the longest legal transcript; bound to the quota by the invariant above |
 
 ## 4. What is not measured yet
 
 * **A block at the `k` ceiling.** The bootstrap chain carries no proofs, and the
-  test suite verifies proofs one at a time. Building a synthetic block with ten
-  maximum-size proofs is the next measurement, and would settle `max_pgn_bytes`.
+  test suite verifies proofs one at a time. The *sizes* are now measured
+  (`tests/unit/test_tx_budget.py`: the envelope, the quota arithmetic and the
+  padded PGN), but timing a real block of ten largest proofs is still open.
 * **Sustained throughput.** These are single-block costs on one machine, not a
   soak test. The 30-day testnet run in [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md)
   2.1 is where the real numbers come from.

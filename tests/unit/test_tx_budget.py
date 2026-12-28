@@ -9,10 +9,21 @@ field or signature cannot quietly reintroduce the overflow.
 
 from __future__ import annotations
 
+import pytest
+
+from sccp.chain.mempool import proof_size
 from sccp.chain.tx import tx_size
-from sccp.config import CLOCK_EVIDENCE_PLIES, MAINNET
+from sccp.config import (
+    BLOCK_ENVELOPE_BYTES,
+    CLOCK_EVIDENCE_PLIES,
+    MAINNET,
+    NETWORKS,
+    PROOF_ENVELOPE_BYTES,
+    PROOF_HYBRID_SIGNATURES,
+)
 from sccp.crypto.address import encode_address
-from sccp.crypto.pq import HybridKeypair, hybrid_keypair_from_seed
+from sccp.crypto.pq import HYBRID_SIGNATURE_SIZE, HybridKeypair, hybrid_keypair_from_seed
+from sccp.errors import ProofVerificationError
 from sccp.protocol.clocks import (
     FIXED_TIME_CONTROL,
     build_checkpoint,
@@ -33,6 +44,7 @@ from sccp.protocol.models import (
     TxType,
 )
 from sccp.protocol.transcript import create_certificate, sign_certificate
+from sccp.protocol.verification import ProofFailure, verify_win_proof
 from sccp.serialization import Domain, domain_hex
 
 PLIES = MAINNET.max_plies
@@ -187,3 +199,47 @@ def test_an_unwindowed_claim_would_overflow() -> None:
     assert len(receipts) > CLOCK_EVIDENCE_PLIES
     assert tx_size(wide_tx) > 65_536
     assert certificate.match_id == MATCH_ID
+
+
+def test_the_proof_envelope_is_measured_not_assumed(signed_match) -> None:
+    """``PROOF_ENVELOPE_BYTES`` is the invariant's arithmetic, so measure it.
+
+    A proof is its PGN plus four hex-encoded hybrid signatures and the fields
+    around them; the config refuses a PGN cap that k_max of those cannot fit in a
+    block. This is the same proof the verifier accepts, measured.
+    """
+    proof = signed_match.proof
+    envelope = proof_size(proof) - len(proof.pgn.encode("utf-8"))
+    assert PROOF_HYBRID_SIGNATURES == 4
+    floor = PROOF_HYBRID_SIGNATURES * 2 * HYBRID_SIGNATURE_SIZE
+    assert envelope >= floor, (envelope, floor)
+    assert envelope <= PROOF_ENVELOPE_BYTES, (envelope, PROOF_ENVELOPE_BYTES)
+
+
+def test_the_shipped_networks_can_settle_a_full_quota() -> None:
+    """A miner holding k_max largest legal proofs must be able to build."""
+    for params in NETWORKS.values():
+        quota = params.k_max * (params.max_pgn_bytes + PROOF_ENVELOPE_BYTES)
+        assert quota + BLOCK_ENVELOPE_BYTES <= params.max_block_bytes, params.network_id
+    # What the old 256 KiB cap needed at mainnet's k_max: 2.8x a 1 MiB block.
+    old = MAINNET.k_max * (262_144 + PROOF_ENVELOPE_BYTES) + BLOCK_ENVELOPE_BYTES
+    assert old > 2 * MAINNET.max_block_bytes
+
+
+def test_a_padded_transcript_is_refused_rather_than_paid_for(signed_match) -> None:
+    """The PGN cap alone could not bound a proof: comments are unhashed.
+
+    A comment fits under any cap the quota allows and ``chess.pgn`` parses it, so
+    the grammar refuses one outright and the canonical-transcript rule stops
+    anything else (whitespace, header order) from growing a proof without
+    changing a single hash. Without them, k_max proofs of the old cap were 2.8 MB.
+    """
+    proof = signed_match.proof
+    padding = "{" + "x" * 4_000 + "} "
+    padded = proof.model_copy(update={"pgn": proof.pgn.replace("1. ", padding + "1. ", 1)})
+    assert proof_size(padded) - proof_size(proof) >= 4_000
+    assert len(padded.pgn.encode("utf-8")) < signed_match.params.max_pgn_bytes
+    with pytest.raises(ProofVerificationError) as caught:
+        verify_win_proof(padded, signed_match.context)
+    assert caught.value.reason is ProofFailure.PGN
+    assert "comments are not allowed" in str(caught.value)

@@ -313,11 +313,12 @@ class BlockBuilder:
         if heartbeat or needed == 0:
             proofs: tuple[WinProof, ...] = ()
         else:
-            # A custom token's proofs are unweighed extras, and a stranger's PGN
-            # can be 256 KiB: they are selected against the room the quota leaves
-            # in the block, not against the count alone, so a huge proof cannot
-            # push the block past ``max_block_bytes``. Extras are chosen before
-            # the transactions, so a block with a full quota of extras carries
+            # A custom token's proofs are unweighed extras, and a stranger's
+            # transcript is up to ``max_pgn_bytes`` (16 KiB) with its signatures on
+            # top: they are selected against the room the quota leaves in the
+            # block, not against the count alone, so a large proof cannot push the
+            # block past ``max_block_bytes``. Extras are chosen before the
+            # transactions, so a block with a full quota of extras carries
             # fewer fee-paying transactions -- the sealer's settlement share
             # (``token_settlement_share_bps``) is what it is paid in return.
             room = self._selection_budget(provisional, quota)

@@ -8,12 +8,14 @@ import pytest
 from pydantic import ValidationError
 
 from sccp.config import (
+    BLOCK_ENVELOPE_BYTES,
     C960,
     C960_VARIANT,
     DEVNET,
     MAINNET,
     MAX_TOKEN_OPENING_PLIES,
     NETWORKS,
+    PROOF_ENVELOPE_BYTES,
     TESTNET,
     UNITS_PER_COIN,
     NetworkParams,
@@ -457,7 +459,8 @@ INVALID_OVERRIDES: list[dict[str, Any]] = [
     {"seal_bits": 33},
     {"min_plies": 301},  # above max_plies
     {"max_plies": 1001},  # above the protocol ceiling
-    {"max_block_bytes": 262_144},  # not larger than the PGN cap
+    {"max_block_bytes": 131_072},  # not larger than the tx cap
+    {"max_pgn_bytes": 262_144},  # k_max proofs of it do not fit a block
     {"max_supply": 21_000_000},  # supply cap without a halving interval
     {"halving_interval": 210_000},  # halving without a supply cap
     {"drand_period_seconds": None},  # drand chain without its period
@@ -499,6 +502,33 @@ def test_the_0_76_rules_ride_in_the_digest(field: str, value: int) -> None:
     once regenerates the genesis documents once (audit D-14, META_ANALYSIS 7).
     """
     assert MAINNET.model_copy(update={field: value}).rules_hash != MAINNET.rules_hash
+
+
+def test_a_pgn_cap_the_quota_cannot_carry_is_rejected() -> None:
+    """The quota of largest legal proofs must fit one block beside its envelope.
+
+    ``k_max`` proofs are selected without a size check, so a ``max_pgn_bytes``
+    they cannot all fit is a miner that cannot build, not a limit: the old
+    256 KiB cap needed 2.9 MB of a 1 MiB block at mainnet's ``k_max`` of ten.
+    """
+    with pytest.raises(ValidationError, match="k_max 5 proofs of 262144 bytes"):
+        NetworkParams(**{**TESTNET.model_dump(), "max_pgn_bytes": 262_144})
+    # Raising the block cap instead of lowering the PGN cap is the other way out.
+    wide = NetworkParams(
+        **{**TESTNET.model_dump(), "max_pgn_bytes": 262_144, "max_block_bytes": 4_194_304}
+    )
+    assert wide.max_pgn_bytes == 262_144
+
+
+def test_every_shipped_network_fits_its_quota_of_largest_proofs() -> None:
+    """What the cap has to leave for everything that is not a PGN.
+
+    Ten mainnet proofs of the largest legal transcript use 45% of a 1 MiB block:
+    the rest is room for extras and fee-paying transactions.
+    """
+    for params in NETWORKS.values():
+        quota = params.k_max * (params.max_pgn_bytes + PROOF_ENVELOPE_BYTES)
+        assert quota + BLOCK_ENVELOPE_BYTES < params.max_block_bytes, params.network_id
 
 
 def test_the_shipped_networks_leave_the_fee_ceiling_unset() -> None:
