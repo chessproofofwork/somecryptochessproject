@@ -29,7 +29,7 @@ from sccp.chain.tx import sign_transaction, txid
 from sccp.config import C960, C960_ASSET_ID, C960_VARIANT, DEVNET, TESTNET
 from sccp.crypto.address import encode_address
 from sccp.errors import BlockValidationError
-from sccp.miner.block_builder import BlockBuilder
+from sccp.miner.block_builder import BlockBuilder, ordered_proofs
 from sccp.protocol.models import Transaction, TxType
 from sccp.wallet.service import WalletService
 
@@ -421,6 +421,29 @@ def test_a_body_the_chain_refuses_is_priced_before_it_is_sealed(
     chain.add_block(block)
     assert chain.height == 1
     assert chain.tip_hash == block_hash(block.header)
+
+
+def test_a_body_carries_its_proofs_in_proof_id_order(live_chain: Any, chain_match: Any) -> None:
+    """Groups are ordered within themselves; a body is ordered across them.
+
+    2026-12-27: the builder took the weighed quota, then the custom-token
+    extras, and concatenated the two. Every body the testnet node built for its
+    standard miner carried a standard win beside a Chess960 extra whose proof id
+    sorted first, ``_check_body`` refused the body ("proofs must be ordered by
+    proof_id"), and the chain moved by heartbeats alone. The ids below are
+    relabelled so the extra sorts *before* the weighed proof: that is the order
+    the two selections produced on the live chain, and it has to come out
+    sorted.
+    """
+    chain = live_chain.chain
+    proof = chain_match(chain, epoch=3).proof
+    earlier = proof.model_copy(update={"proof_id": "0f" * 32})
+    later = proof.model_copy(update={"proof_id": "f0" * 32})
+    # Quota first, extras second: each group sorted, the pair not.
+    build = ordered_proofs((later,), (earlier,))
+    assert [item.proof_id for item in build] == [earlier.proof_id, later.proof_id]
+    assert ordered_proofs((), ()) == ()
+    assert ordered_proofs((proof,)) == (proof,)
 
 
 def test_a_proof_block_stays_under_the_block_cap_when_the_pool_is_full(

@@ -823,12 +823,28 @@ def test_a_token_proof_rides_as_an_extra_beside_a_weighed_proof(live_chain: Any)
 
     assert block is not None
     assert block.transactions == (registration,)
-    assert block.proofs == (standard_proof, token_proof)
+    # Both proofs, in the one order a validator accepts: by proof_id, across the
+    # weighed quota and the extra, whichever way their two ids happen to sort.
+    assert [proof.proof_id for proof in block.proofs] == sorted(
+        [standard_proof.proof_id, token_proof.proof_id]
+    )
+    assert {proof.proof_id for proof in block.proofs} == {
+        standard_proof.proof_id,
+        token_proof.proof_id,
+    }
     assert block.header.proofs_settled == 1, "the extra is not weighed"
     coinbase = block.coinbase
     assert coinbase is not None
     assert coinbase.payload["variant_rewards"] == {asset: TOKEN_SUBSIDY}
     assert coinbase.payload["to"] == standard_proof.winner
+    # One proof per opponent per body: an extra against a seat this block has
+    # already beaten is passed over, so the sealer never assembles a pair the
+    # validator would refuse.
+    settle_height = chain.height + 1
+    assert pool.select_extras(1, height=settle_height, opponents={token_proof.loser}) == []
+    assert pool.select_extras(1, height=settle_height, opponents={standard_proof.loser}) == [
+        token_proof
+    ]
 
     minted_before = chain.state.minted
     chain.add_block(block)
