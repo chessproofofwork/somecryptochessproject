@@ -711,7 +711,20 @@ class NetworkParams(BaseModel):
     """Slice of a block's mined subsidy paid to the witnesses that settle a
     ``time_forfeit`` proof, in basis points (1000 = 10%). The miner's coinbase is
     reduced by exactly this slice, so total issuance is unchanged
-    (docs/design/NO_BOND.md §6)."""
+    (docs/design/NO_BOND.md §6). A custom token's forfeit pays its own witnesses
+    the same slice of that token's mint."""
+    token_settlement_share_bps: int = Field(default=1_000, ge=0, le=10_000)
+    """Slice of a custom token's block mint paid to the miner that seals the block.
+
+    Only standard chess is weighed: a custom token's proofs ride along as extras
+    beside the block's quota, and any miner who won the quota may carry them. The
+    sealer is paid for that out of the variant's own mint -- this slice to
+    ``header.miner``, then the time-forfeit witness slice
+    (:attr:`witness_time_forfeit_share_bps`, also in the token), then the rest
+    shared among the proofs of that variant the block carries. A sealer that won
+    every proof of that variant in the block still receives the whole mint, so
+    self-mined tokens are unaffected.
+    """
     clock_witness_quorum: int = Field(default=1, ge=1)
 
     # Chess rules
@@ -720,12 +733,23 @@ class NetworkParams(BaseModel):
     nodes_per_move: int = Field(gt=0)
     book_version: str = Field(min_length=1)
 
-    # Variants and their assets. The validator always prepends standard chess,
-    # so an empty tuple means "native standard chess only". Shipping networks use
-    # that empty tuple: every non-native asset, including C960, is a
-    # chain-registered token in State.tokens. The field remains for legacy
-    # networks and for tests of the built-in path.
-    variants: tuple[VariantParams, ...] = ()
+    # The standard variant's clock. Standard chess is the network's one variant
+    # and is not a parameter *list*: its rules, schedule and asset are the
+    # network's own (:attr:`standard_variant`), and only the clock its games are
+    # played under is configured here. Every other variant -- C960 included -- is
+    # a chain-registered token in ``State.tokens`` and never a network parameter.
+    standard_time_control_initial_ms: int = Field(
+        default=DEFAULT_TIME_CONTROL_INITIAL_MS, ge=1, le=MAX_CLOCK_MS
+    )
+    """Main time each seat starts with in a standard game, in milliseconds."""
+    standard_time_control_increment_ms: int = Field(
+        default=DEFAULT_TIME_CONTROL_INCREMENT_MS, ge=0, le=MAX_CLOCK_MS
+    )
+    """Time added after every standard move, in milliseconds."""
+    standard_time_control_delay_ms: int = Field(
+        default=DEFAULT_TIME_CONTROL_DELAY_MS, ge=0, le=MAX_CLOCK_MS
+    )
+    """Per-move delay in a standard game, in milliseconds."""
 
     # Beacon. ``drand_chain`` is a network-wide switch, never a per-epoch
     # choice: when it is set every epoch beacon must carry the pinned
@@ -764,31 +788,6 @@ class NetworkParams(BaseModel):
     replays exactly as it was validated (see
     :meth:`sccp.chain.state.State.repair_negative_balances` for the other half
     of that upgrade).
-    """
-
-    token_isolation_height: int | None = Field(default=None, ge=1)
-    """First height at which a chain-registered token's proofs stop counting as work.
-
-    A token registered by a transaction is its registrant's rules, not the
-    network's: the position may be unbalanced, the games may be trivial, and
-    every one of them is still a valid proof *of that token*. What it must not
-    buy is anything the rest of the chain depends on -- a slot in a block's
-    proof quota, the chess term of chain work, the time-forfeit witness slice or
-    finality weight -- because a mate-in-one token registered for one fee would
-    otherwise mint blocks, votes and difficulty for every other variant and for
-    ZQWX. From this height a block's quota is filled only by the network's own
-    variants (standard chess, the built-in ``variants``, and the tokens its
-    genesis document installs), and a token's proofs may ride along as extras
-    that mint the token and nothing else (see
-    :meth:`sccp.chain.state.State.is_network_variant`). A token's own ruleset
-    is still the registrant's: an unbalanced position stays registrable, and
-    its unbalanced games stay valid proofs *of that token* -- they simply buy
-    nothing the network depends on.
-
-    ``None`` means every block, which is what a fresh launch gets. A running
-    chain pins this to its coordinated-upgrade height so its history replays
-    exactly as it was validated (the same pattern as
-    ``balance_invariant_height``).
     """
 
     @property
@@ -839,17 +838,6 @@ class NetworkParams(BaseModel):
             return False
         return self.fee_burn_height is None or height >= self.fee_burn_height
 
-    def token_isolation_active(self, height: int) -> bool:
-        """Whether a proof's variant has to be the network's own at ``height``.
-
-        One predicate the block's proof-quota check, the win counters, the
-        chain-work credit and the witness slice all read, so a coordinated
-        upgrade cannot half-apply: a block either counts its proofs per variant
-        or it does not, and every node answers the same way. Finality weight
-        reads the same split through ``MinerStats.token_wins``.
-        """
-        return self.token_isolation_height is None or height >= self.token_isolation_height
-
     @property
     def rules_hash(self) -> str:
         """Digest of every consensus-relevant field of this parameter set.
@@ -862,25 +850,59 @@ class NetworkParams(BaseModel):
         """
         return rules_hash(self)
 
+    @property
+    def standard_variant(self) -> VariantParams:
+        """The network's own variant: native standard chess, the unit of account.
+
+        Built from the network's own schedule and rules, never from a list a
+        caller supplies, so standard chess cannot be redefined into a second
+        asset or a different ruleset by configuration. Every other variant --
+        C960 included -- is a chain-registered token, not a network parameter.
+        """
+        return VariantParams(
+            name=STANDARD_VARIANT,
+            rules="chess",
+            asset=None,
+            symbol="ZQWX",
+            display_name="ZQWX",
+            subsidy=self.subsidy,
+            halving_interval=self.halving_interval,
+            max_supply=self.max_supply,
+            min_plies=self.min_plies,
+            opening_book=self.book_version,
+            time_control_initial_ms=self.standard_time_control_initial_ms,
+            time_control_increment_ms=self.standard_time_control_increment_ms,
+            time_control_delay_ms=self.standard_time_control_delay_ms,
+        )
+
     def variant(self, name: str) -> VariantParams:
-        """Resolve a variant by name, or raise :class:`ConfigError`."""
-        for candidate in self.variants:
-            if candidate.name == name:
-                return candidate
-        known = ", ".join(candidate.name for candidate in self.variants)
-        raise ConfigError(f"unknown variant {name!r}; this network has: {known}")
+        """Resolve the network's own variant by name, or raise :class:`ConfigError`.
+
+        Only standard chess is a network parameter. A chain-registered token,
+        C960 included, is consensus state: :meth:`sccp.chain.state.State.variant`
+        resolves those, and a caller holding only the parameters is asking for a
+        variant the network itself does not declare.
+        """
+        if name == STANDARD_VARIANT:
+            return self.standard_variant
+        raise ConfigError(
+            f"unknown variant {name!r}; this network has: {STANDARD_VARIANT} "
+            "(a chain-registered token is resolved from ledger state)"
+        )
 
     def variant_names(self) -> tuple[str, ...]:
-        """Every variant this network settles, standard first."""
-        return tuple(candidate.name for candidate in self.variants)
+        """Every variant this network declares: standard chess and nothing else."""
+        return (STANDARD_VARIANT,)
 
     def variant_for_asset(self, asset: str) -> VariantParams:
-        """Resolve the variant that mints ``asset`` (native ZQWX is standard)."""
+        """Resolve the variant the network itself installs for ``asset``.
+
+        Native ZQWX is standard chess and the only asset a network parameter
+        names; a custom token's asset is resolved from ledger state
+        (:meth:`sccp.chain.state.State.variant_for_asset`).
+        """
         if asset == "ZQWX":
-            return self.variant(STANDARD_VARIANT)
-        for candidate in self.variants:
-            if candidate.asset == asset:
-                return candidate
+            return self.standard_variant
         raise ConfigError(f"unknown asset id {asset!r}")
 
     @model_validator(mode="after")
@@ -935,53 +957,11 @@ class NetworkParams(BaseModel):
             # a chain that cannot be used rather than a chain with a fee policy.
             raise ConfigError("fee_ceiling must not be below min_fee")
 
-        # Standard chess is the network's own unit of account. It is always
-        # first and always mirrors the network's own schedule, even when a
-        # caller only lists the optional variants or overrides min_plies. A
-        # supplied standard entry contributes only its clock, which is the one
-        # standard-token field the network schedule does not already own.
-        supplied = tuple(self.variants)
-        supplied_standard = next(
-            (variant for variant in supplied if variant.name == STANDARD_VARIANT), None
-        )
-        standard = VariantParams(
-            name=STANDARD_VARIANT,
-            rules="chess",
-            asset=None,
-            symbol="ZQWX",
-            display_name="ZQWX",
-            subsidy=self.subsidy,
-            halving_interval=self.halving_interval,
-            max_supply=self.max_supply,
-            min_plies=self.min_plies,
-            opening_book=self.book_version,
-            time_control_initial_ms=(
-                supplied_standard.time_control_initial_ms
-                if supplied_standard is not None
-                else DEFAULT_TIME_CONTROL_INITIAL_MS
-            ),
-            time_control_increment_ms=(
-                supplied_standard.time_control_increment_ms
-                if supplied_standard is not None
-                else DEFAULT_TIME_CONTROL_INCREMENT_MS
-            ),
-            time_control_delay_ms=(
-                supplied_standard.time_control_delay_ms
-                if supplied_standard is not None
-                else DEFAULT_TIME_CONTROL_DELAY_MS
-            ),
-        )
-        variants = (
-            standard,
-            *(item for item in supplied if item.name != STANDARD_VARIANT),
-        )
-        names = [variant.name for variant in variants]
-        if len(set(names)) != len(names):
-            raise ConfigError("variant names must be unique")
-        assets = [variant.asset for variant in variants if variant.asset is not None]
-        if len(set(assets)) != len(assets):
-            raise ConfigError("two variants cannot mint the same asset")
-        object.__setattr__(self, "variants", variants)
+        # Standard chess is the network's own unit of account and the only
+        # variant the parameters declare. Building it here makes an impossible
+        # clock or schedule fail at import rather than at the first block that
+        # reads it; every other variant is a chain-registered token.
+        _ = self.standard_variant
         return self
 
 
@@ -1054,28 +1034,18 @@ TESTNET: Final = NetworkParams(
     max_block_bytes=1_048_576,
     max_pgn_bytes=262_144,
     max_tx_bytes=131_072,
-    # Ten minutes a side, sudden death: the standard variant is the one entry a
-    # network sets through ``variants`` (only its clock is read; the rest of the
-    # record is the network's own schedule), and the recorded clock is the
-    # network default once more. Testnet ran twenty minutes a side for one
-    # release (0.80.5) to carry a deliberately slow seat (36 s a move, since
-    # removed with the extra-miner fleet in 0.80.6) over a forty-ply floor
-    # that ten minutes could not reach: it flagged on its seventeenth move, at
-    # thirty-four plies. The floor is fifteen moves now, so ten minutes clears
-    # it with two plies to spare and the clock goes back to what the rest of the
-    # fleet expects. Pinned by
+    # Ten minutes a side, sudden death: the network default, which is what the
+    # standard game is played under unless a network overrides it (devnet below
+    # does not, and pins its genesis fixtures on the default). Testnet ran twenty
+    # minutes a side for one release (0.80.5) to carry a deliberately slow seat
+    # (36 s a move, since removed with the extra-miner fleet in 0.80.6) over a
+    # forty-ply floor that ten minutes could not reach: it flagged on its
+    # seventeenth move, at thirty-four plies. The floor is fifteen moves now, so
+    # ten minutes clears it with two plies to spare and the clock goes back to
+    # what the rest of the fleet expects. Pinned by
     # tests/unit/test_config.py::test_testnet_plays_ten_minutes_a_side.
-    variants=(
-        VariantParams(
-            name=STANDARD_VARIANT,
-            rules="chess",
-            symbol="ZQWX",
-            display_name="ZQWX",
-            subsidy=coins_to_units(50),
-            min_plies=30,
-        ),
-    ),
-    genesis_hash="d1e5d6f75f11f7bd42bacf95f8527743afd18f220fa5f91a9b6422874e880da1",
+    standard_time_control_initial_ms=DEFAULT_TIME_CONTROL_INITIAL_MS,
+    genesis_hash="7ed4bdab46b4dda55ec97acb39584210920d3cf550b42e1fd5989f63d2912347",
 )
 
 MAINNET: Final = NetworkParams(
@@ -1119,7 +1089,7 @@ MAINNET: Final = NetworkParams(
     max_block_bytes=1_048_576,
     max_pgn_bytes=262_144,
     max_tx_bytes=131_072,
-    genesis_hash="9a629fce57052bcdc418f958d8d62221342c061ec8c54bfc0410ba846e2d19fb",
+    genesis_hash="0908ac957b87fda75d868e3c22c52eb460867b49b32278c7e234bb7883e036c9",
 )
 
 DEVNET: Final = NetworkParams.model_validate(
@@ -1156,11 +1126,9 @@ DEVNET: Final = NetworkParams.model_validate(
         # block hash and genesis fixture built on it -- would move with a change
         # that is about testnet's flag pathology, not about devnet.
         "min_plies": 20,
-        # Devnet plays its games against a fixed fake clock, so testnet's
-        # standard event has nothing to fix here; supplying no variants keeps the
-        # ten-minute default its genesis fixtures were pinned on, and the rules
-        # hash, block hashes and genesis document byte-identical.
-        "variants": [],
+        # Devnet plays its games against a fixed fake clock and inherits the
+        # ten-minute standard clock it pinned its genesis fixtures on; both are
+        # the network defaults, so nothing here overrides them.
         # Devnet keeps the epoch-schedule-only bootstrap window. Its scripted
         # stack (deploy/bootstrap_devnet_stack.py) ends the window exactly at the
         # first matchable epoch, which is what its relay config assumes, and the
@@ -1178,7 +1146,7 @@ DEVNET: Final = NetworkParams.model_validate(
         "drand_period_seconds": None,
         "drand_genesis_time": None,
         "genesis_timestamp": 1_700_000_000,
-        "genesis_hash": "d563f1339c810fa74e2caaf706c43c150258333a49ef5953c7ef7a01f53e5ddc",
+        "genesis_hash": "4345031a8872e536e9ea959249b3d65b88a3fa7579d893b1a4cf50496498dc31",
     }
 )
 """In-process network for tests and CI: mock engines, zero seal difficulty."""

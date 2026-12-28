@@ -92,11 +92,14 @@ What this document set out to add, and where it landed:
   an existing ruleset (`standard`, `chess960`, or one of the
   python-chess variants: `antichess`, `atomic`, `crazyhouse`, `giveaway`,
   `horde`, `kingofthehill`, `racingkings`, `suicide`, `threecheck`; §5.4), so it
-  adds a token without adding executable code. A chain-registered token mints
-  only itself: from `token_isolation_height` (0.80.7, every block on a fresh
-  chain) its proofs fill no part of the network's proof quota, earn no chain
-  work, no witness slice and no finality weight, so a mate-in-one token
-  registered for one fee buys the network nothing (`PROTOCOL.md` 12.2).
+  adds a token without adding executable code. A custom token mints only itself:
+  its proofs are unweighed extras that fill no part of the network's proof
+  quota, earn no chain work and no finality weight, and its time-forfeit
+  witnesses are paid in the token, so a mate-in-one token registered for one fee
+  buys the network nothing (`PROTOCOL.md` 12.2). Only standard chess is the
+  network's own variant — C960 is a custom token like any other — and a sealer
+  that carries someone else's token proof is paid a settlement share of that
+  token's mint for it.
 - **Assets are consensus objects, not contracts.** An asset has an id, a supply
   counter and a minting rule. It has no bytecode, no issuer privileges and no
   upgrade path, so there is nothing for an issuer to rug and nothing for a
@@ -411,10 +414,10 @@ collision-resistant identity the closed set had.
 
 ### 5.4 Variants in consensus
 
-`NetworkParams` retains `variants: tuple[VariantParams, ...]` for the built-in
-standard entry and legacy chains, but the shipped networks leave it empty: only
-standard chess is native. Every other variant, C960 included, is a
-`TokenRecord` in `State.tokens`. As shipped (`config.py`), a variant is:
+`NetworkParams` declares no variant list at all: standard chess is built from the
+network's own schedule (`NetworkParams.standard_variant`, with three explicit
+clock fields), and every other variant, C960 included, is a `TokenRecord` in
+`State.tokens`. As shipped (`config.py`), a variant is:
 
 ```python
 @dataclass(frozen=True)
@@ -453,11 +456,15 @@ Rules that follow from it:
   registered variant so a reader can tell which discipline the number came from
   (`PROTOCOL.md`, ratings). Per-variant ratings were planned and not built: with
   one registration per address there is nothing to key a second number on yet.
-- **Coinbase is per variant.** For every variant represented in a block, one
+- **Coinbase is per variant.** For every custom token represented in a block, one
   variant subsidy is minted (`minted_variant_rewards`) and declared in the
-  coinbase payload's `variant_rewards` map, paid to the block miner exactly as
-  the native subsidy is; a block that settles only variant games mints that asset
-  and no ZQWX. Standard's output is unchanged from v1.
+  coinbase payload's `variant_rewards` map. It is divided by a rule that never
+  asks whose proof it is (`token_reward_payouts`): its time-forfeit witnesses
+  first, in the token, then `token_settlement_share_bps` to the sealing miner,
+  then equal shares across that variant's proofs, each to its winner. A sealer
+  that won every one of them still receives the whole mint. Standard's output is
+  unchanged from v1, and a block whose proofs are all custom tokens' is a
+  heartbeat: it mints no ZQWX at all.
 - **Block capacity is `wins_required`.** A block must carry
   exactly the scheduled number of proofs (or be an allowed proofless block that
   carries exactly one transaction), so how much of a variant reaches the chain is

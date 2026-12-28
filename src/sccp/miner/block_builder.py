@@ -27,9 +27,9 @@ from sccp.chain.block import (
     merkle_root_of,
     open_block_view,
     proofless_allowed,
-    qualifying_proofs,
     required_proofs,
     settle_block_rewards,
+    weighed_proofs,
 )
 from sccp.chain.chain import Chain, Reorg
 from sccp.chain.difficulty import (
@@ -241,24 +241,11 @@ class BlockBuilder:
         difficulty = self.next_difficulty(height)
 
         needed = required_proofs(params, height, difficulty.wins_required)
-        isolated = params.token_isolation_active(height)
-        # The quota is the network's own variants once token isolation is
-        # active; a chain-registered token's proofs ride along beside it, at
-        # most as many as the block owes, and mint the token and nothing else
-        # (see sccp.chain.block.qualifying_proofs).
-        quota = tuple(
-            self.mempool.select_proofs(
-                miner, needed, height=height, network_variants=True if isolated else None
-            )
-        )
-        extras = (
-            tuple(
-                self.mempool.select_proofs(miner, len(quota), height=height, network_variants=False)
-            )
-            if isolated and needed > 0
-            else ()
-        )
-        proofs = quota + extras
+        # The quota is weighed proofs only: standard-chess wins by this miner.
+        # A custom token's proofs ride along beside it as extras -- anyone's, at
+        # most as many as the block owes and never while the quota is zero
+        # (see sccp.chain.block.weighed_proofs).
+        quota = tuple(self.mempool.select_proofs(miner, needed, height=height))
         heartbeat = len(quota) < needed
         if heartbeat:
             # No eligible proof for this miner. A heartbeat block carries one
@@ -267,7 +254,6 @@ class BlockBuilder:
             if not proofless_allowed(params, height):
                 return None
             limit: int | None = 1
-            proofs = ()
         else:
             # A proof-carrying block still only carries the transactions the
             # epoch can spare (see :meth:`_transaction_budget`). Bootstrapping is
@@ -296,12 +282,26 @@ class BlockBuilder:
             wins_required=difficulty.wins_required,
             seal_bits=difficulty.seal_bits,
             seal_nonce=0,
-            # The quota count, not the whole proof list: the validator checks
-            # this against ``qualifying_proofs`` and the proof-count retarget
-            # reads the header, so extra token proofs earn nothing.
-            proofs_settled=qualifying_proofs(self.mempool.projection, params, proofs, height),
+            # The weighed count, not the whole proof list: the validator checks
+            # this against ``weighed_proofs`` and the proof-count retarget reads
+            # the header, so extra token proofs earn nothing. Extras never change
+            # it, which is why it is settled from the quota alone.
+            proofs_settled=weighed_proofs(quota, miner),
             miner=miner,
         )
+        if heartbeat or needed == 0:
+            proofs: tuple[WinProof, ...] = ()
+        else:
+            # A custom token's proofs are unweighed extras, and a stranger's PGN
+            # can be 256 KiB: they are selected against the room the quota leaves
+            # in the block, not against the count alone, so a huge proof cannot
+            # push the block past ``max_block_bytes``. Extras are chosen before
+            # the transactions, so a block with a full quota of extras carries
+            # fewer fee-paying transactions -- the sealer's settlement share
+            # (``token_settlement_share_bps``) is what it is paid in return.
+            room = self._selection_budget(provisional, quota)
+            extras = tuple(self.mempool.select_extras(len(quota), height=height, max_bytes=room))
+            proofs = quota + extras
         transaction_budget = self._selection_budget(provisional, proofs)
 
         def select() -> tuple[Transaction, ...]:

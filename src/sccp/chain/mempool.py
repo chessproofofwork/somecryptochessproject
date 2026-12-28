@@ -46,6 +46,7 @@ from sccp.config import NetworkParams
 from sccp.errors import LedgerError, MempoolError, SerializationError, TxValidationError
 from sccp.protocol.models import BlockHeader, Transaction, TxType, WinProof
 from sccp.serialization import canonical_json
+from sccp.variants import STANDARD_VARIANT
 
 DEFAULT_MAX_BYTES = 16 * 1024 * 1024
 """Default cap on the canonical size of the pending transactions, in bytes."""
@@ -793,39 +794,67 @@ class Mempool:
             progressed = True
         return chosen
 
-    def select_proofs(
-        self, miner: str, count: int, *, height: int, network_variants: bool | None = None
-    ) -> list[WinProof]:
-        """Up to ``count`` pending proofs ``miner`` could settle at ``height``.
+    def select_proofs(self, miner: str, count: int, *, height: int) -> list[WinProof]:
+        """Up to ``count`` pending weighed proofs ``miner`` can settle at ``height``.
 
-        Eligibility is the block checklist's, not a stricter rule of the pool's
-        own: a game from the epoch that ``height`` belongs to is settleable once
-        ``height`` is that epoch's last block (:func:`_settleable`), and a
-        ``time_forfeit`` proof also waits until a block at ``height`` could
+        A weighed proof is a standard-chess win by ``miner``
+        (:func:`sccp.chain.block.weighed_proofs`): the proofs that fill the block's
+        quota and mint ZQWX. Eligibility is the block checklist's, not a stricter
+        rule of the pool's own: a game from the epoch that ``height`` belongs to is
+        settleable once ``height`` is that epoch's last block (:func:`_settleable`),
+        and a ``time_forfeit`` proof also waits until a block at ``height`` could
         finalise the claim it names (:func:`_waiting_for_its_claim`).
-
-        ``network_variants`` is the token-isolation filter
-        (:meth:`State.is_network_variant`): ``True`` returns only the network's
-        own variants -- the proofs that fill a block's quota -- and ``False``
-        only a chain-registered token's, which ride along beside the quota and
-        mint the token and nothing else. ``None`` filters nothing, which is what
-        a block before ``token_isolation_height`` gets.
         """
-        isolated = self.params.token_isolation_active(height)
         live = [
             proof
             for proof in self.proofs.values()
-            if proof.winner == miner
+            if proof.variant == STANDARD_VARIANT
+            and proof.winner == miner
             and _settleable(proof, height=height, params=self.params)
             and not _waiting_for_its_claim(proof, self.projection, height=height)
-            and (
-                not isolated
-                or network_variants is None
-                or self.projection.is_network_variant(proof.variant) is network_variants
-            )
         ]
         live.sort(key=lambda proof: proof.proof_id)
         return live[:count]
+
+    def select_extras(
+        self, count: int, *, height: int, max_bytes: int | None = None
+    ) -> list[WinProof]:
+        """Up to ``count`` pending custom-token proofs any miner can settle at ``height``.
+
+        These are the *extras*: unweighed proofs that ride beside the block's
+        quota, won by anybody -- the miner's own custom-token wins included. The
+        validator caps them at as many as the block's weighed proofs and at none
+        while the quota is zero (:func:`sccp.chain.block._check_proof_count`), so
+        the caller passes its own quota count as ``count``.
+
+        ``max_bytes`` bounds their combined canonical size. A custom token's PGN
+        is a stranger's 256 KiB at worst, and three of them would not fit a
+        1 MiB block beside the quota, so a proof that does not fit is skipped and
+        a smaller one behind it may still be taken. ``None`` applies no byte
+        bound.
+        """
+        live = [
+            proof
+            for proof in self.proofs.values()
+            if proof.variant != STANDARD_VARIANT
+            and _settleable(proof, height=height, params=self.params)
+            and not _waiting_for_its_claim(proof, self.projection, height=height)
+        ]
+        live.sort(key=lambda proof: proof.proof_id)
+        chosen: list[WinProof] = []
+        used = 0
+        for proof in live:
+            if len(chosen) >= count:
+                break
+            size = self._proof_sizes.get(proof.proof_id)
+            if size is None:
+                size = proof_size(proof)
+            if max_bytes is not None and used + size > max_bytes:
+                continue
+            chosen.append(proof)
+            # Each entry is a JSON array element: its own bytes plus a separator.
+            used += size + 2
+        return chosen
 
     # -- maintenance --------------------------------------------------------
 

@@ -210,9 +210,9 @@ def _asset_symbol(
     """The printable symbol for an asset id, or a shortened id when unknown."""
     if symbols is not None and asset in symbols:
         return symbols[asset]
-    for variant in params.variants:
-        if variant.asset == asset:
-            return variant.symbol
+    standard = params.standard_variant
+    if standard.asset == asset:
+        return standard.symbol
     return f"{asset[:8]}…"
 
 
@@ -251,16 +251,13 @@ def _asset_id(params: NetworkParams, asset: str | None) -> str:
     """
     if asset is None or asset.strip() == "" or asset.upper() == "ZQWX":
         return dex.NATIVE_ASSET
-    for variant in params.variants:
-        if asset in (variant.asset, variant.name, variant.symbol):
-            return variant.asset or dex.NATIVE_ASSET
+    standard = params.standard_variant
+    if asset in (standard.asset, standard.name, standard.symbol):
+        return standard.asset or dex.NATIVE_ASSET
     if len(asset) == 64 and all(character in "0123456789abcdef" for character in asset):
         return asset
-    known = ", ".join(
-        ["ZQWX", *(variant.symbol for variant in params.variants if not variant.native)]
-    )
     _fail(
-        f"unknown asset {asset!r}; this network has {known}, and a registered token "
+        f"unknown asset {asset!r}; this network has ZQWX, and a registered token "
         "is named by its 64-character asset id"
     )
     raise AssertionError("unreachable")

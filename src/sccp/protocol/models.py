@@ -547,13 +547,13 @@ class BlockHeader(ProtocolModel):
     seal_bits: int = Field(ge=0, le=32)
     seal_nonce: int = Field(ge=0)
     proofs_settled: int = Field(default=0, ge=0)
-    #: How many of the body's proofs count toward this block's quota. It is
-    #: committed so the proof-aware retarget is a pure function of headers: a
-    #: light client that holds no bodies can still replay the schedule, and the
-    #: full node checks it against ``qualifying_proofs`` -- every proof before
-    #: ``token_isolation_height``, only the network's own variants from it, so a
-    #: chain-registered token's extra proofs neither earn chain work nor mask a
-    #: starved roster's window (docs/design/ONBOARDING.md).
+    #: How many of the body's proofs are *weighed*, and so count toward this
+    #: block's quota: standard-chess wins by the sealing miner, never a custom
+    #: token's extras. It is committed so the proof-aware retarget is a pure
+    #: function of headers: a light client that holds no bodies can still replay
+    #: the schedule, and the full node checks it against ``weighed_proofs``, so a
+    #: token's extra proofs neither earn chain work nor mask a starved roster's
+    #: window (docs/design/ONBOARDING.md).
     miner: AddressText
     #: Digest of the consensus-relevant ``NetworkParams`` fields, committed by
     #: the **genesis** header and inherited by every descendant through

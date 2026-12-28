@@ -201,15 +201,14 @@ def test_context_document_round_trips(signed_match) -> None:
 def test_context_document_carries_the_variant_registry(signed_match) -> None:
     """A document that lists the chain's variants is verified against them (D-04).
 
-    ``NetworkParams`` only holds the built-ins. A chain-registered token keeps its
-    ``min_plies``, ``ruleset`` and ``start_fen`` in the ledger's registry, so an
-    offline context that cannot carry them can verify a token proof only by
+    ``NetworkParams`` holds standard chess and nothing else. A custom token keeps
+    its ``min_plies``, ``ruleset`` and ``start_fen`` in the ledger's registry, so
+    an offline context that cannot carry them can verify a token proof only by
     accident.
     """
     document = _context_document(signed_match)
-    registry = {
-        variant.name: variant.model_dump(mode="json") for variant in signed_match.params.variants
-    }
+    standard = signed_match.params.standard_variant
+    registry = {standard.name: standard.model_dump(mode="json")}
     document["variants"] = registry
     context = context_from_document(document, params=signed_match.params, book=signed_match.book)
     assert context.variants is not None
@@ -220,15 +219,12 @@ def test_context_document_carries_the_variant_registry(signed_match) -> None:
 def test_a_registry_without_the_proofs_variant_is_a_context_error(signed_match) -> None:
     """A supplied registry that omits the variant is a gap, not a verdict (D-04).
 
-    Falling back to ``params.variant(name)`` here is what silently checked token
-    proofs against built-in parameters.
+    Falling back to ``params.variant(name)`` here is what silently checked a
+    proof against parameters the document did not carry.
     """
     document = _context_document(signed_match)
-    document["variants"] = {
-        variant.name: variant.model_dump(mode="json")
-        for variant in signed_match.params.variants
-        if variant.name != signed_match.proof.variant
-    }
+    assert signed_match.proof.variant == signed_match.params.standard_variant.name
+    document["variants"] = {}
     context = context_from_document(document, params=signed_match.params, book=signed_match.book)
     _expect_failure(
         signed_match.proof,

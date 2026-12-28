@@ -447,9 +447,8 @@ class EngineMiner:
         else:
             self.pipeline = None
         self.clock_ms = clock_ms
-        self.variants: dict[str, VariantParams] = {
-            item.name: item for item in config.params.variants
-        }
+        standard = config.params.standard_variant
+        self.variants: dict[str, VariantParams] = {standard.name: standard}
         if config.variants is not None:
             self.variants.update(config.variants)
         self.matches: dict[str, MatchState] = {}

@@ -404,34 +404,25 @@ def test_snapshot_without_tokens_restores_an_empty_registry() -> None:
     assert restored.tokens == {}
 
 
-def test_snapshot_rejects_a_token_that_shadows_a_built_in() -> None:
-    """The built-in variant path still exists for legacy networks and tests."""
-    variant = VariantParams(
-        name="dragonchess",
-        rules="chess",
-        ruleset="standard",
-        asset=derive_variant_asset_id("dragonchess", "FAKE", 8, "standard"),
-        symbol="FAKE",
-        display_name="Fake Dragon",
-        subsidy=1,
-        min_plies=1,
-        opening_book="none",
+def test_a_token_record_cannot_be_named_standard() -> None:
+    """Standard chess is the one built-in variant, and the record rules say so.
+
+    A token record is rebuilt through ``VariantParams``, which allows the
+    standard name only for the native, asset-less variant, so a snapshot that
+    names a token ``standard`` fails at the record -- the ledger's registry never
+    holds one that shadows the network's own variant.
+    """
+    variant = (
+        _token_record().variant.model_copy(update={"name": "standard"}).model_dump(mode="json")
     )
-    params = NetworkParams.model_validate(
-        {**DEVNET.model_dump(), "variants": [variant.model_dump()]}
-    )
-    state = State(params=params)
-    document = state.snapshot()
-    document["tokens"] = {
-        "dragonchess": TokenRecord(
-            name="dragonchess",
-            variant=variant,
-            owner=ALICE,
-            registered_at_height=1,
-        ).as_dict()
+    document = {
+        "name": "standard",
+        "owner": ALICE,
+        "registered_at_height": 1,
+        "variant": variant,
     }
-    with pytest.raises(StateError, match="cannot redefine built-in variant"):
-        State.from_snapshot(params, document)
+    with pytest.raises(StateError, match="token record variant is invalid"):
+        TokenRecord.from_dict(document)
 
 
 def test_snapshot_rejects_two_tokens_with_the_same_asset_id() -> None:

@@ -632,7 +632,12 @@ or play games. The token is minted by the normal proof-of-work loop:
 2. The relay pairs those miners and certifies games under the token's ruleset,
    minimum plies, clock and opening book.
 3. A block that settles a token proof mints that token's subsidy **once for that
-   variant**, paid to the block miner.
+   variant**. The proof is an *unweighed extra*: it never fills the block's proof
+   quota, so it settles beside a weighed standard-chess win by the same block
+   miner, and 10 % of the mint (`token_settlement_share_bps`) pays that sealer for
+   carrying it while the rest goes to the winning proof -- split evenly when one
+   block carries several of the token's proofs, and with the same 10 % slice paid
+   to its clock witnesses first when the win is a `time_forfeit`.
 4. The subsidy halves at each `halving_interval` boundary measured in absolute
    chain height, and stops at the cap. The initial supply is already counted.
 

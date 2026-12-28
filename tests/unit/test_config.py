@@ -323,51 +323,46 @@ def test_testnet_plays_ten_minutes_a_side() -> None:
     assert slow_moves * 2 >= TESTNET.min_plies
 
 
-def test_each_variant_declares_its_own_time_control() -> None:
-    """A token controls its clock independently of the network default."""
+def test_the_standard_clock_is_a_network_setting() -> None:
+    """Standard chess's clock is the network's; a custom token's is its own.
+
+    Standard chess is the one variant the parameters declare, and its clock is
+    three explicit fields -- never a variant record a caller could use to
+    redefine the variant. C960, like every other custom token, is consensus
+    state rather than a parameter, so ``variant`` does not resolve it here.
+    """
     assert TESTNET.variant("standard").time_control == (600_000, 0, 0)
     assert c960_token().time_control == (600_000, 0, 0)
 
-    faster_chess960 = C960.model_copy(
-        update={"time_control_initial_ms": 300_000, "time_control_increment_ms": 5_000}
-    )
-    params = NetworkParams(
+    faster = NetworkParams(
         **{
             **DEVNET.model_dump(),
-            "variants": [faster_chess960.model_dump()],
+            "standard_time_control_initial_ms": 180_000,
+            "standard_time_control_increment_ms": 2_000,
         }
     )
-    assert params.variant(C960_VARIANT).time_control == (300_000, 5_000, 0)
-    assert params.variant("standard").time_control == (600_000, 0, 0)
+    assert faster.variant("standard").time_control == (180_000, 2_000, 0)
+    assert faster.standard_variant.time_control == (180_000, 2_000, 0)
+    with pytest.raises(ConfigError):
+        faster.variant(C960_VARIANT)
 
-    delayed_chess960 = C960.model_copy(
-        update={"time_control_initial_ms": 180_000, "time_control_delay_ms": 2_000}
-    )
-    params = NetworkParams(
+    delayed = NetworkParams(
         **{
             **DEVNET.model_dump(),
-            "variants": [delayed_chess960.model_dump()],
+            "standard_time_control_initial_ms": 180_000,
+            "standard_time_control_delay_ms": 3_000,
         }
     )
-    assert params.variant(C960_VARIANT).time_control == (180_000, 0, 2_000)
+    assert delayed.standard_variant.time_control == (180_000, 0, 3_000)
 
-    faster_standard = VariantParams(
-        name="standard",
-        rules="chess",
-        symbol="ZQWX",
-        display_name="ZQWX",
-        subsidy=DEVNET.subsidy,
-        min_plies=DEVNET.min_plies,
-        time_control_initial_ms=180_000,
-        time_control_increment_ms=2_000,
-    )
-    params = NetworkParams(
-        **{
-            **DEVNET.model_dump(),
-            "variants": [faster_standard.model_dump()],
-        }
-    )
-    assert params.variant("standard").time_control == (180_000, 2_000, 0)
+    # An impossible clock fails at import, not at the first block that reads it.
+    with pytest.raises(ValidationError):
+        NetworkParams(
+            **{
+                **DEVNET.model_dump(),
+                "standard_time_control_initial_ms": 500,
+            }
+        )
 
 
 @pytest.mark.parametrize(

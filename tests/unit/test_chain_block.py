@@ -12,6 +12,8 @@ from tests.support import load_test_genesis
 from sccp.chain.block import (
     HEADER_VERSION,
     BlockFailure,
+    BlockRewards,
+    apply_block_rewards,
     block_hash,
     block_size,
     block_subsidy,
@@ -22,16 +24,19 @@ from sccp.chain.block import (
     header_payload,
     merkle_root_of,
     required_proofs,
+    token_reward_payouts,
     witness_forfeit_payouts,
 )
 from sccp.chain.genesis import load_genesis
 from sccp.chain.mempool import Mempool
 from sccp.chain.state import ZERO_HASH, State, WitnessRecord, epoch_end_height
-from sccp.config import CHESS960_ASSET_ID, DEVNET, MAINNET, NetworkParams
+from sccp.config import CHESS960_ASSET_ID, DEVNET, MAINNET, NetworkParams, VariantParams
 from sccp.errors import BlockValidationError
 from sccp.miner.block_builder import BlockBuilder
 from sccp.protocol.beacon import compute_beacon
+from sccp.protocol.models import BlockHeader
 from sccp.protocol.pairing import RosterEntry
+from sccp.variants import STANDARD_VARIANT
 
 GENESIS_DIR = Path(__file__).resolve().parents[2] / "genesis"
 
@@ -739,10 +744,8 @@ def test_witness_forfeit_payouts_split_the_subsidy_slice() -> None:
         variant="standard",
     )
     subsidy = params.subsidy
-    # The block that settles the claim sits one above the state it was built on.
-    height = state.height + 1
 
-    payouts = witness_forfeit_payouts(state, params, [proof], subsidy, height=height)
+    payouts = witness_forfeit_payouts(state, params, [proof], subsidy)
 
     slice_total = subsidy * params.witness_time_forfeit_share_bps // 10_000
     assert sum(payouts.values()) == slice_total
@@ -754,8 +757,198 @@ def test_witness_forfeit_payouts_split_the_subsidy_slice() -> None:
         assert payouts[address] == each
 
     # No time-forfeit proof, or no subsidy, pays nobody.
-    assert witness_forfeit_payouts(state, params, [], subsidy, height=height) == {}
-    assert witness_forfeit_payouts(state, params, [proof], 0, height=height) == {}
+    assert witness_forfeit_payouts(state, params, [], subsidy) == {}
+    assert witness_forfeit_payouts(state, params, [proof], 0) == {}
+
+    # A custom token's forfeit never reaches into the native slice: its
+    # witnesses are paid out of that token's own mint (token_reward_payouts).
+    token_proof: Any = SimpleNamespace(
+        termination="time_forfeit",
+        timeout_claim_id="claim",
+        clock_evidence=None,
+        certificate=SimpleNamespace(epoch=10),
+        variant="dragonchess",
+    )
+    assert witness_forfeit_payouts(state, params, [token_proof], subsidy) == {}
+
+
+def test_token_reward_payouts_split_the_mint_between_sealer_and_winners() -> None:
+    """A custom token's mint pays its witnesses, then the sealer, then the winners.
+
+    A custom token's proofs are unweighed extras that any miner may carry, so its
+    minted subsidy for the block is divided by a rule that never asks whose proof
+    it is: the time-forfeit witness slice in the token itself, then the sealer's
+    settlement share, then equal shares across the proofs of that variant. A
+    sealer that won every proof still receives the whole mint.
+    """
+    from types import SimpleNamespace
+
+    params = DEVNET
+    assert params.token_settlement_share_bps == 1_000
+    asset = "ab" * 32
+    variant = VariantParams(
+        name="dragonchess",
+        rules="chess",
+        ruleset="standard",
+        asset=asset,
+        symbol="DRG",
+        display_name="Dragon Chess",
+        subsidy=1_000_000,
+        min_plies=1,
+    )
+    variants = {STANDARD_VARIANT: params.standard_variant, variant.name: variant}
+    state = State(params=params, height=10, timestamps=[1_700_000_000])
+    first: Any = SimpleNamespace(
+        variant=variant.name,
+        winner="sccpt1-alice",
+        proof_id="aa",
+        termination="checkmate",
+        timeout_claim_id=None,
+    )
+    second: Any = SimpleNamespace(
+        variant=variant.name,
+        winner="sccpt1-bob",
+        proof_id="bb",
+        termination="checkmate",
+        timeout_claim_id=None,
+    )
+
+    credits, witness_payouts = token_reward_payouts(
+        state, params, "sccpt1-miner", (first, second), {asset: 1_000_000}, variants
+    )
+
+    assert witness_payouts == {}
+    assert credits == {
+        asset: {"sccpt1-miner": 100_000, "sccpt1-alice": 450_000, "sccpt1-bob": 450_000}
+    }
+    assert sum(credits[asset].values()) == 1_000_000
+
+    # The sealer won every proof of that variant: the settlement share plus the
+    # winner shares is the whole mint, exactly as a self-mined token always paid.
+    own: Any = SimpleNamespace(
+        variant=variant.name,
+        winner="sccpt1-miner",
+        proof_id="aa",
+        termination="checkmate",
+        timeout_claim_id=None,
+    )
+    credits, _ = token_reward_payouts(
+        state, params, "sccpt1-miner", (own,), {asset: 1_000_000}, variants
+    )
+    assert credits == {asset: {"sccpt1-miner": 1_000_000}}
+
+    # An amount too small to split still credits every unit: the remainder goes to
+    # the lowest ``proof_id``, whichever order the body lists them in.
+    credits, _ = token_reward_payouts(
+        state, params, "sccpt1-miner", (second, first), {asset: 101}, variants
+    )
+    assert credits == {asset: {"sccpt1-miner": 10, "sccpt1-alice": 46, "sccpt1-bob": 45}}
+
+    # A one-unit mint cannot give a second proof a share at all.
+    credits, _ = token_reward_payouts(
+        state, params, "sccpt1-miner", (first, second), {asset: 1}, variants
+    )
+    assert credits == {asset: {"sccpt1-alice": 1}}
+
+    # Nothing is minted for a zero amount, and a variant no proof names falls to
+    # the sealer rather than dropping a minted unit on the floor.
+    assert token_reward_payouts(state, params, "sccpt1-miner", (), {asset: 0}, variants) == (
+        {},
+        {},
+    )
+    credits, _ = token_reward_payouts(state, params, "sccpt1-miner", (), {asset: 500}, variants)
+    assert credits == {asset: {"sccpt1-miner": 500}}
+
+    # A sealer's cut of zero leaves the whole remainder to the proofs.
+    no_cut = params.model_copy(update={"token_settlement_share_bps": 0})
+    credits, _ = token_reward_payouts(
+        state, no_cut, "sccpt1-miner", (first, second), {asset: 1_000_000}, variants
+    )
+    assert credits == {asset: {"sccpt1-alice": 500_000, "sccpt1-bob": 500_000}}
+
+    # A time-forfeit proof pays its clock witnesses out of the token's own slice.
+    state.witnesses["sccpt1-witness"] = WitnessRecord(public_key="ab" * 32, registered_at_height=0)
+    final: Any = SimpleNamespace(witnesses=[SimpleNamespace(witness="sccpt1-witness")])
+    claim: Any = SimpleNamespace(clock_evidence=SimpleNamespace(final=final))
+    state.timeout_claims["claim"] = claim
+    forfeit: Any = SimpleNamespace(
+        variant=variant.name,
+        winner="sccpt1-alice",
+        proof_id="cc",
+        termination="time_forfeit",
+        timeout_claim_id="claim",
+        clock_evidence=None,
+        certificate=SimpleNamespace(epoch=10),
+    )
+
+    credits, witness_payouts = token_reward_payouts(
+        state, params, "sccpt1-miner", (forfeit,), {asset: 1_000_000}, variants
+    )
+
+    slice_total = 1_000_000 * params.witness_time_forfeit_share_bps // 10_000
+    assert witness_payouts == {asset: {"sccpt1-witness": slice_total}}
+    remainder = 1_000_000 - slice_total
+    settlement = remainder * params.token_settlement_share_bps // 10_000
+    assert credits == {asset: {"sccpt1-miner": settlement, "sccpt1-alice": remainder - settlement}}
+    assert sum(witness_payouts[asset].values()) + sum(credits[asset].values()) == 1_000_000
+
+    # A witness slice of the whole mint leaves the sealer and the proofs nothing.
+    all_witnesses = params.model_copy(update={"witness_time_forfeit_share_bps": 10_000})
+    credits, witness_payouts = token_reward_payouts(
+        state, all_witnesses, "sccpt1-miner", (forfeit,), {asset: 1_000_000}, variants
+    )
+    assert witness_payouts == {asset: {"sccpt1-witness": 1_000_000}}
+    assert credits == {}
+
+
+def test_apply_block_rewards_credits_token_witnesses_spendable() -> None:
+    """A token's witness slice is spendable at once, and its mint still adds up.
+
+    ``credits`` (sealer and winners) mature like the native coinbase; the token's
+    time-forfeit witness slice is service income paid spendable and counted as
+    minted, so ``minted_assets`` equals the coinbase's ``variant_rewards`` either
+    way.
+    """
+    params = DEVNET
+    asset = "cd" * 32
+    miner = "sccpt1miner0"
+    witness = "sccpt1witness0"
+    state = State(params=params, height=9, timestamps=[1_700_000_000])
+    header = BlockHeader(
+        version=HEADER_VERSION,
+        network=params.network_id,
+        height=10,
+        prev_hash=ZERO_HASH,
+        merkle_root=ZERO_HASH,
+        state_root=ZERO_HASH,
+        roster_root=ZERO_HASH,
+        timestamp=1_700_000_010,
+        epoch=0,
+        beacon_hash=ZERO_HASH,
+        wins_required=params.wins_required,
+        seal_bits=0,
+        seal_nonce=0,
+        miner=miner,
+    )
+    rewards = BlockRewards(
+        subsidy=0,
+        witness_payouts={},
+        witness_slice=0,
+        reserve_share=0,
+        burn_share=0,
+        fees=0,
+        coinbase_value=0,
+        variant_rewards={asset: 7},
+        token_payouts={asset: {miner: 3}},
+        token_witness_payouts={asset: {witness: 4}},
+    )
+
+    apply_block_rewards(state, params, header, rewards)
+
+    assert state.minted_assets[asset] == 7
+    assert state.asset_balance(witness, asset) == 4, "spendable, not matured"
+    assert state.account(witness).immature_assets == {}
+    assert state.account(miner).immature_assets[asset] == 3
 
 
 def _check(
@@ -813,7 +1006,12 @@ def test_check_proof_binds_the_proof_to_the_chain_and_its_variant(
 
 
 def test_a_proof_belongs_to_the_miner_that_mined_it(proof_header: Any) -> None:
-    """A win is only spendable by the seat that found the block: the reward is the miner's."""
+    """A weighed proof is the sealer's own win: a standard game it did not win is refused.
+
+    A custom token's proof may be carried by any sealer (it is an unweighed extra,
+    see ``weighed_proofs``); standard chess is the weighed kind, so its proof has
+    to be the block miner's own.
+    """
     chain, proof, header = proof_header
     stranger = proof.certificate.black
     moved = proof.model_copy(update={"winner": stranger})

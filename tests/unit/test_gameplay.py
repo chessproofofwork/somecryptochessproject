@@ -222,18 +222,14 @@ def test_render_pgn_lets_headers_win() -> None:
     assert pgn.rstrip().endswith("0-1")
 
 
-def test_play_game_uses_the_token_time_control() -> None:
-    standard = VariantParams(
-        name="standard",
-        rules="chess",
-        symbol="ZQWX",
-        display_name="ZQWX",
-        subsidy=DEVNET.subsidy,
-        min_plies=DEVNET.min_plies,
-        time_control_initial_ms=180_000,
-        time_control_increment_ms=2_000,
+def test_play_game_uses_the_standard_time_control() -> None:
+    params = NetworkParams(
+        **{
+            **DEVNET.model_dump(),
+            "standard_time_control_initial_ms": 180_000,
+            "standard_time_control_increment_ms": 2_000,
+        }
     )
-    params = NetworkParams(**{**DEVNET.model_dump(), "variants": [standard.model_dump()]})
     game = play_game(
         ScriptedEngine(["f3", "g4"]),
         ScriptedEngine(["e5", "Qh4#"]),
@@ -242,10 +238,13 @@ def test_play_game_uses_the_token_time_control() -> None:
     )
     assert '[TimeControl "180+2"]' in game.pgn
 
-    delayed = standard.model_copy(
-        update={"time_control_increment_ms": 0, "time_control_delay_ms": 3_000}
+    params = NetworkParams(
+        **{
+            **DEVNET.model_dump(),
+            "standard_time_control_initial_ms": 180_000,
+            "standard_time_control_delay_ms": 3_000,
+        }
     )
-    params = NetworkParams(**{**DEVNET.model_dump(), "variants": [delayed.model_dump()]})
     game = play_game(
         ScriptedEngine(["f3", "g4"]),
         ScriptedEngine(["e5", "Qh4#"]),

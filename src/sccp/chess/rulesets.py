@@ -218,10 +218,10 @@ def _register_python_chess_variant(
 ) -> VariantRules:
     """Register one of python-chess's fixed-start variants.
 
-    These are *rulesets*, not network variants: a network still ships only its
-    own ``variants`` tuple, and a registered token opts into one of these by
-    naming it in ``register_token``. The board class is selected by name from
-    python-chess, never supplied by a transaction.
+    These are *rulesets*, not network variants: a network declares standard chess
+    and nothing else, and a registered token opts into one of these by naming it
+    in ``register_token``. The board class is selected by name from python-chess,
+    never supplied by a transaction.
     """
     factory = _variant_board(board)
     return register_variant_rules(

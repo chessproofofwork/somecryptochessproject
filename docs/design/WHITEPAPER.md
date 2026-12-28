@@ -1173,8 +1173,10 @@ flag. The pieces are:
 6. **Witness pay.** Finalising pays the witnesses whose flag receipt settled the
    claim a slice of the block's mined subsidy (`witness_time_forfeit_share_bps`,
    10% by default), taken out of the miner's coinbase so total issuance is
-   unchanged. Stalling is **self-punishing**: the flagged seat loses the game and
-   earns nothing, so there is **no separate slash** and no bond to seize.
+   unchanged. A custom token's forfeit pays its witnesses the same slice of that
+   token's mint, in the token. Stalling is **self-punishing**: the flagged seat
+   loses the game and earns nothing, so there is **no separate slash** and no
+   bond to seize.
 6. **Witness equivocation.** Two conflicting signed receipts from the same witness
    are `slash_evidence`. The equivocator forfeits its unvested coinbase earnings
    (`Account.immature`) and its finality weight (`miner_stats.wins`, with
@@ -1281,9 +1283,10 @@ Even a cryptographically valid proof is not automatically mineable. At block
 height `h` inside epoch `E`, the block builder and validators require:
 
 - `proof.epoch < E`; the referenced epoch has ended;
-- the winner is the block miner;
+- a standard-chess proof names the block miner as its winner; a custom token's
+  proof may be won by anyone (it is an extra, never a quota slot);
 - the winner was on that epoch's roster;
-- the proof's variant is one the network settles, and the proof, its certificate
+- the proof's variant is one the chain knows, and the proof, its certificate
   and its opening all name that same variant (a Chess960 win is checked against
   the seat that registered for Chess960, section 13.6);
 - the epoch has a matchable roster;
@@ -1296,11 +1299,10 @@ height `h` inside epoch `E`, the block builder and validators require:
   other;
 - `low_ply` exactly matches `plies < min_plies`;
 - the proof's game hash and proof id are not already on the chain;
-- the block carries `wins_required` qualifying proofs, or zero during bootstrap.
-  A qualifying proof is one of the network's own variants — its built-in ones and
-  the tokens its genesis document installs; from `token_isolation_height`, a
-  proof of a chain-registered token does not fill a slot and rides along as an
-  extra, at most as many as the block owes (section 13.6).
+- the block carries `wins_required` weighed proofs, or zero during bootstrap. A
+  weighed proof is a standard-chess win by the sealing miner, and nothing else
+  ever is: a custom token's proof — C960 included — does not fill a slot and
+  rides along as an extra, at most as many as the block owes (section 13.6).
 
 The distinct-opponent rule within a block, and the uniqueness of game hashes and
 proof ids, stop a miner from recycling one finished game. They do not stop a
@@ -1479,19 +1481,28 @@ standard seat and a Chess960 seat never meet: an engine tuned for one ruleset is
 not comparable to the other, and the pairing function does not pretend it is.
 
 Issuance follows the block, not the miner. `coinbase` pays the native subsidy
-only when the block carries at least one standard proof, and every variant the
-block represents mints its own schedule at most once per block
-(`variant_subsidy`, `minted_variant_rewards`). A block holding one standard win
-and one Chess960 win pays both; a block that settles only Chess960 games pays no
-ZQWX at all. Token balances live in a per-asset map on the account (`assets`,
-`immature_assets`), mature on the same `coinbase_maturity` clock as native
-coinbase, and move with `transfer` plus an `asset` field — a native transfer that
-names an asset is rejected rather than quietly downgraded.
+only when the block carries at least one weighed (standard-chess) proof, and
+every custom token the block represents mints its own schedule at most once per
+block (`variant_subsidy`, `minted_variant_rewards`). A block holding one standard
+win and one Chess960 win pays both; a block that carries only custom tokens is a
+heartbeat, which mints nothing and carries one transaction, because a block's
+quota is filled by weighed proofs alone (section 12.4). Token balances live in a
+per-asset map on the account (`assets`, `immature_assets`), mature on the same
+`coinbase_maturity` clock as native coinbase, and move with `transfer` plus an
+`asset` field — a native transfer that names an asset is rejected rather than
+quietly downgraded.
+
+A custom token's proof is an unweighed extra that any sealer may carry, whoever
+won it, so the token's mint is divided by a rule that never asks whose proof it
+is (`token_reward_payouts`): the time-forfeit witness slice in the token itself,
+then `token_settlement_share_bps` of what is left to the sealer, then equal
+shares across the proofs of that variant the block carries, each to its winner.
+A sealer that won every one of them still receives the whole mint.
 
 Chess960 has no opening book: the shuffled start position is the point of the
 variant, so its book is `none` and a proof's PGN starts there instead of from a
-book line. Fees are always paid in ZQWX, which is why a miner that earns only
-C960 still needs a little native coin to spend it.
+book line. Fees are always paid in ZQWX, which is why the winner of a C960 game
+still needs a little native coin to spend its C960.
 
 Every non-native asset is registered the same way. Any account may pay a fee and
 submit `register_token`, which adds one variant to the chain's registry. A
@@ -1505,13 +1516,17 @@ name and ticker are display metadata, so two tokens may share them and only the
 token id identifies which one a balance or pool means. The token's games settle
 as proofs of that variant, and a block pays its `subsidy` (halved on its own
 `halving_interval`, capped by `max_supply * 10^decimals` base units) at most once
-per block. A token's proofs mint that token and nothing else: from
-`token_isolation_height` they fill no proof quota, earn no chain work, move no
-difficulty schedule and carry no finality weight, because a registration is
-permissionless and its rules — `min_plies`, the start position, the clock, the
-ruleset — are its registrant's, not the network's. That is why the network's own
-variants are exactly its built-in ones plus the tokens a genesis document
-installs, which the pinned genesis hash commits (section 12.4). The payload
+per block. A token's proofs mint that token and nothing else: they are unweighed
+extras that fill no proof quota, earn no chain work, move no difficulty schedule
+and carry no finality weight, because a registration is permissionless and its
+rules — `min_plies`, the start position, the clock, the ruleset — are its
+registrant's, not the network's. A custom token is never a consensus parameter:
+standard chess is the one variant the network declares, and C960 is a token like
+any other (section 12.4). Any miner who filled the quota may carry a token's
+proof — anyone's — so the variant's mint is divided by a rule that never asks
+whose proof it is: the time-forfeit witness slice in the token, then
+`token_settlement_share_bps` of what is left to the sealer, then equal shares
+across the proofs of that variant, each to its winner. The payload
 fixes `ruleset`, `decimals`, `initial_supply`, `min_plies`,
 an optional pinned `start_fen`, `opening_book`, its
 optional SAN `openings`, the initial/increment/delay clock and any later
@@ -1730,9 +1745,9 @@ chess wins.
 
 Two values are scheduled together:
 
-- **`wins_required` (`k`)** is the number of proofs a block must carry after
-  bootstrap — of the network's own variants, from `token_isolation_height`. It is
-  the coarse lever and moves in integer steps.
+- **`wins_required` (`k`)** is the number of weighed proofs a block must carry
+  after bootstrap — standard-chess wins by the sealing miner. It is the coarse
+  lever and moves in integer steps.
 - **`seal_bits`** is the hash target. It moves in single-bit steps and absorbs
   variance the chess results cannot.
 
@@ -1765,11 +1780,11 @@ block_work = (1 << seal_bits) + wins_required * 65536
 ```
 
 Fork choice credits the same expression minus the chess term when the block
-carries fewer than `wins_required` qualifying proofs (section 12.4: the network's
-own variants, from `token_isolation_height`). A bootstrap block and a heartbeat
-block (section 5.2) carry none, so each earns its seal work alone. The chess
-term is paid for proofs the block actually carries; crediting it for a proofless
-block would let that block claim work nobody performed.
+carries fewer than `wins_required` weighed proofs (section 12.4: standard-chess
+wins by the sealing miner, never a custom token's extra). A bootstrap block and
+a heartbeat block (section 5.2) carry none, so each earns its seal work alone.
+The chess term is paid for proofs the block actually carries; crediting it for
+a proofless block would let that block claim work nobody performed.
 
 A branch's work is the sum of the work its blocks earn. The node adopts the
 branch with the greatest cumulative work. Ties are broken by the numerically
@@ -2152,7 +2167,7 @@ claim otherwise.
 | --- | --- | --- |
 | Fabricated PGN | Full replay, certificate tags, result/termination agreement, signatures | A legal but thrown game still passes |
 | Replay a famous game | Game hash uniqueness; certificate binding to seats and epoch | None if hashes are checked |
-| Claim someone else's win | Winner must equal block miner; seats and result signatures | None for a valid signature scheme |
+| Claim someone else's win | A weighed (standard-chess) proof's winner must be the block miner, and a custom token's proof is credited to the winner who signed it, never to whoever carried it; seats and result signatures | None for a valid signature scheme. A sealer may include a stranger's token proof, and is paid a share of that token's mint for carrying it, but the win and the rest of the mint stay the winner's |
 | Forge availability | Commit/reveal with chain-stored commitment; reveal window | Withholding still biases the entry set on a network without drand (devnet) |
 | Relay lies about a flag | Witness-signed receipts, quorum, registration, bans | A corrupted witness quorum can lie |
 | Miner withholds a proof | Claim window; proof remains valid until expiry | Lost opportunity, not a safety break |
@@ -2176,10 +2191,9 @@ epoch end, where `block_hash` excludes the header's finality set. The
 attestations ride in a later block header; when the set reaches 2/3 of the
 eligible win weight, `State.finalized_height` advances and a node refuses to
 adopt a heavier branch whose block at that height is different. That weight is
-the seat's settled wins in the network's own variants: from
-`token_isolation_height` a chain-registered token's wins are counted in
-`miner_stats.token_wins` and carry none of it, so a mate-in-one token cannot sign
-a chain final. Below the
+the seat's settled standard-chess wins: a custom token's wins — C960's included —
+are counted in `miner_stats.token_wins` and carry none of it, so a mate-in-one
+token cannot sign a chain final. Below the
 finalised checkpoint a deep reorg is still possible in principle if an attacker
 can produce more cumulative work, and a checkpoint with insufficient live win
 weight simply lags. `slash_equivocation` forfeits the seat's unvested rewards and

@@ -118,13 +118,10 @@ def build_match_vectors() -> dict[str, object]:
     """
     params = DEVNET.model_copy(
         update={
-            "min_plies": 1,
-            # A copied record keeps its own threshold; the web vectors play a
-            # short scholar's mate, so every variant has to match the one-ply
+            # The web vectors play a short scholar's mate, so standard chess --
+            # the one variant the parameters declare -- has to match the one-ply
             # fixture schedule.
-            "variants": tuple(
-                variant.model_copy(update={"min_plies": 1}) for variant in DEVNET.variants
-            ),
+            "min_plies": 1,
         }
     )
     book = books_from_document(TEST_BOOK)[params.book_version]

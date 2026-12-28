@@ -32,6 +32,7 @@ from sccp.config import NetworkParams, VariantParams
 from sccp.errors import ConfigError, StateError
 from sccp.protocol.models import Availability, Beacon, RosterMember
 from sccp.serialization import canonical_json, merkle_root_hex
+from sccp.variants import STANDARD_VARIANT
 
 ZERO_HASH: Final = "00" * 32
 """Parent of the genesis block: a digest of 32 zero bytes."""
@@ -627,13 +628,12 @@ class MinerStats:
     wins: int = 0
     games: int = 0
     token_wins: int = 0
-    """How much of :attr:`wins` was won in a chain-registered token.
+    """How much of :attr:`wins` was won in a custom token.
 
-    A token registered by a transaction settles its games like any other
-    variant, so its wins belong in :attr:`wins` -- a leaderboard keeps one
-    number. They buy nothing the network's own variants buy, though: from
-    ``token_isolation_height`` a win in a token fills no proof quota, earns no
-    chain work and carries no finality weight, and
+    A custom token settles its games like any other variant, so its wins belong in
+    :attr:`wins` -- a leaderboard keeps one number. They buy nothing ZQWX buys,
+    though: only a standard-chess win won by the sealing miner fills a block's
+    proof quota, earns chain work or carries finality weight, and
     :func:`sccp.chain.finality.eligible_weights` therefore reads
     ``wins - token_wins``. Without the split a rigged token's free wins were
     finality votes and fork-choice credit for every other variant.
@@ -982,13 +982,13 @@ class State:
         for name, token in self.tokens.items():
             if not isinstance(name, str) or name != token.name:
                 raise StateError("tokens must be keyed by their variant name")
-        built_in = set(self.params.variant_names())
-        reserved_assets = {
-            candidate.asset for candidate in self.params.variants if candidate.asset is not None
-        }
+        # Standard chess is the only variant the network declares and it mints
+        # the native coin, so no built-in asset id exists to reserve and no token
+        # record can carry its name (:class:`TokenRecord` wants a ticketed asset,
+        # ``VariantParams`` allows the standard name only without one). What is
+        # left to check is that the tokens' own asset ids are unique.
+        reserved_assets: set[str] = set()
         for name, token in self.tokens.items():
-            if name in built_in:
-                raise StateError(f"a registered token cannot redefine built-in variant {name!r}")
             token_asset = token.variant.asset
             if token_asset is None:
                 raise StateError(f"registered token {name!r} has no asset id")
@@ -1041,28 +1041,10 @@ class State:
             raise ConfigError(f"unknown variant {name!r}; this chain has: {known}") from None
 
     def variant_names(self) -> tuple[str, ...]:
-        """Every variant this chain settles: built-ins first, then tokens."""
+        """Every variant this chain settles: standard chess first, then tokens."""
         return self.params.variant_names() + tuple(
             name for name in sorted(self.tokens) if name not in self.params.variant_names()
         )
-
-    def is_network_variant(self, name: str) -> bool:
-        """Whether ``name`` is a variant the network itself installs.
-
-        The network's own variants are its built-in ones (standard chess and
-        :attr:`NetworkParams.variants`) and the tokens its genesis document
-        installs -- ``registered_at_height`` 0, in a document the pinned
-        genesis hash commits. A token registered by a transaction is its
-        registrant's rules, not the network's: it settles its own games, but
-        from ``token_isolation_height`` its proofs fill no proof quota, earn no
-        chain work and carry no finality weight. ``False`` for a variant this
-        chain does not know at all, which is what a token registered later in
-        the same block is.
-        """
-        if name in self.params.variant_names():
-            return True
-        token = self.tokens.get(name)
-        return token is not None and token.registered_at_height == 0
 
     def token_tickets(self) -> frozenset[str]:
         """Every ticket already claimed on this chain."""
@@ -1089,18 +1071,15 @@ class State:
     def variant_for_asset(self, asset: str) -> VariantParams:
         """Resolve the variant that mints ``asset`` (native ZQWX is standard)."""
         if asset == "ZQWX":
-            return self.params.variant("standard")
-        for candidate in self.params.variants:
-            if candidate.asset == asset:
-                return candidate
+            return self.params.variant(STANDARD_VARIANT)
         for token in self.tokens.values():
             if token.variant.asset == asset:
                 return token.variant
         raise ConfigError(f"unknown asset id {asset!r}")
 
     def variant_params(self) -> dict[str, VariantParams]:
-        """``name -> VariantParams`` for every built-in variant and token."""
-        resolved = {candidate.name: candidate for candidate in self.params.variants}
+        """``name -> VariantParams`` for standard chess and every token."""
+        resolved = {STANDARD_VARIANT: self.params.standard_variant}
         for name, token in self.tokens.items():
             resolved.setdefault(name, token.variant)
         return resolved

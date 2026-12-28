@@ -140,11 +140,11 @@ def eligible_weights(state: State, height: int) -> dict[str, int]:
     the map, so an attestation from one is a valid but worthless signature rather
     than a distinct error class.
 
-    Weight is wins in the network's own variants. A win in a chain-registered
-    token is counted in :attr:`MinerStats.wins` and subtracted here
-    (``wins - token_wins``): a mate-in-one token registered for one fee would
-    otherwise mint a 2/3 quorum out of games no one had to play, which is the
-    same zero-cost identity hole audit H-05 closed, one registration later.
+    Weight is standard-chess wins. A win in a custom token is counted in
+    :attr:`MinerStats.wins` and subtracted here (``wins - token_wins``): a
+    mate-in-one token registered for one fee would otherwise mint a 2/3 quorum
+    out of games no one had to play, which is the same zero-cost identity hole
+    audit H-05 closed, one registration later.
     """
     epoch, roster = _checkpoint_roster(state, height)
     weights: dict[str, int] = {}
