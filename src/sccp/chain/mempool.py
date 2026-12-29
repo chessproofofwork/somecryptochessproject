@@ -219,25 +219,50 @@ def _epoch_focus(
     * finishable: its availability for ``current+1`` is on chain and a reveal for
       that epoch is pending behind whatever precedes it in its queue -- costs the
       position of that reveal plus one slot;
+    * already seeded: its availability for ``current+availability_lead`` is on
+      chain and nothing of this epoch's work is pending -- costs no slot, and
+      makes the seat finishable next epoch;
     * seedable: an availability for ``current+availability_lead`` is pending --
       costs the position of that availability plus one slot, and makes the seat
       finishable next epoch;
     * none of those, so it cannot help this epoch or the next one.
 
-    The variant that can field the most seats on the *next* roster wins, then the
-    one that can seed the most, then the cheaper pair, then the epoch-rotated turn
-    -- so two nodes with the same pool pick the same variant, each variant has its
-    turn, and a variant seeded in one epoch is finished in the next. Its two best
-    seats are the focus: their transactions outrank everything but window-closing
-    work, which is what lets two of them complete inside one epoch of
-    single-transaction blocks.
+    An already seeded seat still counts as a candidate on purpose. The focus is
+    recomputed by every block of the epoch, and a seat whose availability this
+    epoch's first blocks mined has *nothing* left pending: without its own stage
+    it would drop out of the ranking and a third seat of the same variant would
+    take its place, so one variant's seeding would soak up slot after slot while
+    the pair it was holding is what the epoch actually paid for.
+
+    The variant holding the turn wins, and it holds it for
+    ``availability_lead`` epochs -- one full commitment round trip -- before the
+    turn moves to the next variant that has anything to do. Its two best seats are
+    the focus: their transactions outrank everything but window-closing work, which
+    is what lets two of them complete inside one epoch of single-transaction
+    blocks.
+
+    The turn is a rotation and not a score on purpose. A variant that is one seat
+    ahead stays ahead for ever if the focus is given to whoever is ahead: the seat
+    it completes this epoch is the seat that wins it the next epoch's focus, the
+    other variant's reveals wait behind those slots, and a variant whose reveals
+    never land is off the roster for good. That is the 2026-12-29 testnet freeze:
+    the two standard seats lost one epoch's slots to the two Chess960 seats at
+    epoch 53, and from epoch 54 on they were the variant with nothing ready, so
+    the focus never came back to them -- every block for the next three hours was
+    a proofless heartbeat whose single slot went to a Chess960 availability, no
+    weighed proof was ever won again, and the checkpoint's ``total_weight`` stayed
+    at zero because a Chess960 win weighs nothing. Rotation costs a variant that
+    is ahead at most one round trip of dominance, and it is the only thing that
+    lets a variant which has fallen off the roster come back.
     """
+    lead = work.params.availability_lead
     reveal_epoch = current + 1
-    availability_epoch = current + work.params.availability_lead
+    availability_epoch = current + lead
     revealed = work.reveals.get(reveal_epoch, {})
     committed = work.availability.get(reveal_epoch, {})
+    seeded = work.availability.get(availability_epoch, {})
     stages: dict[str, list[tuple[int, int, str]]] = {}
-    for sender in sorted(set(queues) | set(revealed)):
+    for sender in sorted(set(queues) | set(revealed) | set(seeded)):
         variant = _variant_of(work, sender)
         if variant is None:
             continue
@@ -250,25 +275,17 @@ def _epoch_focus(
             stages.setdefault(variant, []).append((1, reveal_at + 1, sender))
             continue
         availability_at = _pending_index(entries, TxType.AVAILABILITY, availability_epoch)
+        if availability_at is None and sender in seeded:
+            stages.setdefault(variant, []).append((2, 0, sender))
+            continue
         if availability_at is not None:
-            stages.setdefault(variant, []).append((2, availability_at + 1, sender))
+            stages.setdefault(variant, []).append((3, availability_at + 1, sender))
     if not stages:
         return frozenset()
-    scored: list[tuple[tuple[int, int, int], str, list[tuple[int, int, str]]]] = []
-    for variant, seats in stages.items():
-        seats.sort()
-        pair = seats[:2]
-        ready = sum(1 for stage, _cost, _sender in pair if stage < 2)
-        seeding = sum(1 for stage, _cost, _sender in pair if stage == 2)
-        cost = sum(seat_cost for _stage, seat_cost, _sender in pair)
-        scored.append(((-min(ready, 2), -seeding, cost), variant, pair))
-    best = min(score for score, _variant, _pair in scored)
-    finalists = sorted(
-        ((variant, pair) for score, variant, pair in scored if score == best),
-        key=lambda item: item[0],
-    )
-    variant, pair = finalists[current % len(finalists)]
-    return frozenset(sender for _stage, _cost, sender in pair)
+    variants = sorted(stages)
+    variant = variants[(current // lead) % len(variants)]
+    seats = sorted(stages[variant])
+    return frozenset(sender for _stage, _cost, sender in seats[:2])
 
 
 def _variant_priority(tx: Transaction, focus: frozenset[str]) -> int:

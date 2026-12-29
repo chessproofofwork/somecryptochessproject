@@ -138,26 +138,32 @@ def _state(
 def test_the_first_step_submits_availability_and_a_reveal(
     pipeline: EpochPipeline, node: _StubNode
 ) -> None:
-    """One tick covers both open windows from the same nonce sequence."""
+    """One tick covers both open windows from the same nonce sequence.
+
+    The reveal is signed first, so it takes the lower nonce: a seat that is not
+    the epoch's focus reaches the roster on its reveal alone, and a reveal stuck
+    behind its own availability costs two of the epoch's five slots instead of
+    one (``sccp.chain.mempool._epoch_focus``).
+    """
     actions = pipeline.step()
 
     assert [action.kind for action in actions] == [
-        TxType.AVAILABILITY.value,
         TxType.REVEAL.value,
+        TxType.AVAILABILITY.value,
     ]
-    availability, reveal = node.submitted
+    reveal, availability = node.submitted
     assert availability.payload["epoch"] == OPEN_EPOCH + TESTNET.availability_lead
     assert reveal.payload["epoch"] == OPEN_EPOCH + 1
-    assert (availability.nonce, reveal.nonce) == (0, 1)
+    assert (reveal.nonce, availability.nonce) == (0, 1)
     assert availability.payload["max_games"] == TESTNET.rounds_per_epoch
     assert availability.payload["commitment"] == commitment(
         pipeline.address, availability.payload["epoch"], SECRET
     )
     assert [action.nonce for action in actions] == [0, 1]
-    assert [action.txid for action in actions] == [txid(availability), txid(reveal)]
+    assert [action.txid for action in actions] == [txid(reveal), txid(availability)]
     assert pipeline.pending == {
-        (TxType.AVAILABILITY.value, OPEN_EPOCH + TESTNET.availability_lead): 0,
-        (TxType.REVEAL.value, OPEN_EPOCH + 1): 1,
+        (TxType.REVEAL.value, OPEN_EPOCH + 1): 0,
+        (TxType.AVAILABILITY.value, OPEN_EPOCH + TESTNET.availability_lead): 1,
     }
     assert node.asked == [pipeline.address]
 
@@ -167,7 +173,7 @@ def test_the_node_accepts_what_the_pipeline_builds(
 ) -> None:
     """The transactions satisfy the consensus validator at the tip they target."""
     pipeline.step()
-    availability, reveal = node.submitted
+    reveal, availability = node.submitted
     state = _state(
         pipeline.address,
         keypair,
@@ -175,10 +181,10 @@ def test_the_node_accepts_what_the_pipeline_builds(
         committed_epoch=OPEN_EPOCH + 1,
     )
 
-    validate_transaction(availability, TESTNET, state, height=OPEN_HEIGHT)
-    apply_transaction(state, availability, height=OPEN_HEIGHT)
     validate_transaction(reveal, TESTNET, state, height=OPEN_HEIGHT)
     apply_transaction(state, reveal, height=OPEN_HEIGHT)
+    validate_transaction(availability, TESTNET, state, height=OPEN_HEIGHT)
+    apply_transaction(state, availability, height=OPEN_HEIGHT)
 
     assert state.reveals[OPEN_EPOCH + 1] == {pipeline.address: SECRET}
     assert set(pipeline.pending) == {
@@ -206,8 +212,8 @@ def test_the_next_epoch_moves_both_windows_forward(
     actions = pipeline.step()
 
     assert [(action.kind, action.epoch, action.nonce) for action in actions] == [
-        (TxType.AVAILABILITY.value, OPEN_EPOCH + TESTNET.availability_lead + 1, 2),
-        (TxType.REVEAL.value, OPEN_EPOCH + 2, 3),
+        (TxType.REVEAL.value, OPEN_EPOCH + 2, 2),
+        (TxType.AVAILABILITY.value, OPEN_EPOCH + TESTNET.availability_lead + 1, 3),
     ]
     assert set(pipeline.pending) == {
         (TxType.AVAILABILITY.value, OPEN_EPOCH + TESTNET.availability_lead + 1),
@@ -244,10 +250,10 @@ def test_a_restarted_pipeline_resubmits_the_open_window(
     actions = restarted.step()
 
     assert [action.kind for action in actions] == [
-        TxType.AVAILABILITY.value,
         TxType.REVEAL.value,
+        TxType.AVAILABILITY.value,
     ]
-    assert [action.epoch for action in actions] == [OPEN_EPOCH + 2, OPEN_EPOCH + 1]
+    assert [action.epoch for action in actions] == [OPEN_EPOCH + 1, OPEN_EPOCH + 2]
 
 
 def test_an_unregistered_miner_is_refused(pipeline: EpochPipeline, node: _StubNode) -> None:
@@ -273,7 +279,7 @@ def test_a_node_rejection_is_reported_as_a_pipeline_error(
     with pytest.raises(EpochPipelineError) as caught:
         pipeline.step()
 
-    assert "the node rejected the availability" in str(caught.value)
+    assert "the node rejected the reveal" in str(caught.value)
     assert pipeline.pending == {}
 
 
@@ -336,8 +342,8 @@ def test_a_refusal_the_chain_can_still_change_is_attempted_again(
     actions = pipeline.step()
 
     assert [(action.kind, action.epoch) for action in actions] == [
-        (TxType.AVAILABILITY.value, OPEN_EPOCH + TESTNET.availability_lead),
         (TxType.REVEAL.value, OPEN_EPOCH + 1),
+        (TxType.AVAILABILITY.value, OPEN_EPOCH + TESTNET.availability_lead),
     ]
 
 
@@ -489,8 +495,8 @@ def test_a_dropped_timeout_claim_does_not_wedge_the_nonce_sequence(
     actions = pipeline.step()
 
     assert [(item.kind, item.nonce) for item in actions] == [
-        (TxType.AVAILABILITY.value, 2),
-        (TxType.REVEAL.value, 3),
+        (TxType.REVEAL.value, 2),
+        (TxType.AVAILABILITY.value, 3),
     ]
     assert pipeline.claims == {}
 

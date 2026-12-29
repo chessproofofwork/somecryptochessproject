@@ -412,12 +412,13 @@ def test_an_epoch_of_heartbeats_still_completes_a_matchable_pair() -> None:
 def _replay_running_stack(variants: dict[str, str] | None = None) -> dict[int, set[str]]:
     """Replay ``ROSTER_EPOCHS`` epochs of the live stack and return its rosters.
 
-    Seats post availability for the epoch two out at the top of every epoch and
-    sign a reveal once the availability it opens is committed -- the shape the
-    live testnet had after epoch 1810, where each seat's queue head is always its
-    *newest* availability and the epoch's five slots decide which seats finish.
-    Returns, per epoch played, the seats holding both halves of a pair
-    (``revealed & committed``).
+    Seats sign the reveal the chain lets them sign -- for the epoch whose
+    availability is already on chain -- and commit availability for the epoch two
+    out, in that order: :meth:`EpochPipeline.step` signs the reveal first, so a
+    seat's reveal takes the lower nonce and is the head of its queue. The epoch's
+    five single-transaction slots then decide which seats finish. Returns, per
+    epoch played, the seats holding both halves of a pair (``revealed &
+    committed``).
     """
     state = State(params=TESTNET, height=(SEAT_EPOCH * TESTNET.epoch_length) - 1)
     seats = [_seat(index) for index in range(SEATS)]
@@ -432,15 +433,15 @@ def _replay_running_stack(variants: dict[str, str] | None = None) -> dict[int, s
     rosters: dict[int, set[str]] = {}
     for epoch in range(SEAT_EPOCH, SEAT_EPOCH + ROSTER_EPOCHS):
         for keypair, address, secret in seats:
+            if address in work.availability.get(epoch + 1, {}):
+                pool.add_transaction(
+                    WalletService(TESTNET, pool.projection).build_reveal(keypair, secret)
+                )
             pool.add_transaction(
                 WalletService(TESTNET, pool.projection).build_availability(
                     keypair, nonce_secret=secret, max_games=TESTNET.rounds_per_epoch
                 )
             )
-            if address in work.availability.get(epoch + 1, {}):
-                pool.add_transaction(
-                    WalletService(TESTNET, pool.projection).build_reveal(keypair, secret)
-                )
         for offset in range(TESTNET.epoch_length):
             height = epoch * TESTNET.epoch_length + offset
             chosen = pool.select_transactions(height=height, limit=1)
@@ -461,13 +462,13 @@ def test_every_epoch_of_a_running_stack_completes_a_pair() -> None:
     seats in some epochs and one in others (a seat's availability landing ahead
     of its reveal); a roster holding a single seat can be paired with nothing, no
     game opens, no proof is won, and the next epoch starts from the same empty
-    roster. Every epoch must complete a whole pair.
+    roster. Every epoch after the seeding one must complete a whole pair.
     """
     rosters = _replay_running_stack()
 
     # The first epoch can only seed: nothing was committed for it beforehand.
     assert rosters[SEAT_EPOCH + 1] == set()
-    short = {epoch: len(roster) for epoch, roster in rosters.items() if len(roster) != 2}
+    short = {epoch: len(roster) for epoch, roster in rosters.items() if len(roster) < 2}
     assert short == {SEAT_EPOCH + 1: 0}, f"epochs that did not complete a pair: {short}"
 
 
@@ -476,19 +477,25 @@ def test_every_epoch_of_a_running_stack_completes_one_variant() -> None:
 
     Two seats of different variants are two half-games (PROTOCOL.md 8), so the
     replay with the live roster's variant split must leave a matchable pair every
-    epoch -- two seats of one variant -- rather than one seat of each.
+    epoch -- two seats of one variant -- and the variant holding the epoch's turn
+    must take it: a variant that never gets the focus never reaches the roster
+    with a pair, and its reveals never win a proof again.
     """
     seats = [_seat(index) for index in range(SEATS)]
     variants = _variant_split(seats)
     rosters = _replay_running_stack(variants)
+    paired: set[str] = set()
 
     for epoch, roster in rosters.items():
         if epoch == SEAT_EPOCH + 1:
             continue
         by_variant = Counter(variants[address] for address in roster)
-        assert by_variant and max(by_variant.values()) == 2, (
+        assert by_variant and max(by_variant.values()) >= 2, (
             f"epoch {epoch} left no matchable pair: {by_variant}"
         )
+        paired.update(name for name, count in by_variant.items() if count >= 2)
+
+    assert paired == {"standard", "token-0960"}, f"variants that never completed a pair: {paired}"
 
 
 def _variant_split(seats: list[tuple[HybridKeypair, str, str]]) -> dict[str, str]:
