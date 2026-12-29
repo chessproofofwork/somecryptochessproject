@@ -412,12 +412,13 @@ def test_an_epoch_of_heartbeats_still_completes_a_matchable_pair() -> None:
 def _replay_running_stack(variants: dict[str, str] | None = None) -> dict[int, set[str]]:
     """Replay ``ROSTER_EPOCHS`` epochs of the live stack and return its rosters.
 
-    Seats post availability for the epoch two out at the top of every epoch and
-    sign a reveal once the availability it opens is committed -- the shape the
-    live testnet had after epoch 1810, where each seat's queue head is always its
-    *newest* availability and the epoch's five slots decide which seats finish.
-    Returns, per epoch played, the seats holding both halves of a pair
-    (``revealed & committed``).
+    Seats sign the reveal the chain lets them sign -- for the epoch whose
+    availability is already on chain -- and commit availability for the epoch two
+    out, in that order: :meth:`EpochPipeline.step` signs the reveal first, so a
+    seat's reveal takes the lower nonce and is the head of its queue. The epoch's
+    five single-transaction slots then decide which seats finish. Returns, per
+    epoch played, the seats holding both halves of a pair (``revealed &
+    committed``).
     """
     state = State(params=TESTNET, height=(SEAT_EPOCH * TESTNET.epoch_length) - 1)
     seats = [_seat(index) for index in range(SEATS)]
@@ -432,15 +433,15 @@ def _replay_running_stack(variants: dict[str, str] | None = None) -> dict[int, s
     rosters: dict[int, set[str]] = {}
     for epoch in range(SEAT_EPOCH, SEAT_EPOCH + ROSTER_EPOCHS):
         for keypair, address, secret in seats:
+            if address in work.availability.get(epoch + 1, {}):
+                pool.add_transaction(
+                    WalletService(TESTNET, pool.projection).build_reveal(keypair, secret)
+                )
             pool.add_transaction(
                 WalletService(TESTNET, pool.projection).build_availability(
                     keypair, nonce_secret=secret, max_games=TESTNET.rounds_per_epoch
                 )
             )
-            if address in work.availability.get(epoch + 1, {}):
-                pool.add_transaction(
-                    WalletService(TESTNET, pool.projection).build_reveal(keypair, secret)
-                )
         for offset in range(TESTNET.epoch_length):
             height = epoch * TESTNET.epoch_length + offset
             chosen = pool.select_transactions(height=height, limit=1)
@@ -461,13 +462,13 @@ def test_every_epoch_of_a_running_stack_completes_a_pair() -> None:
     seats in some epochs and one in others (a seat's availability landing ahead
     of its reveal); a roster holding a single seat can be paired with nothing, no
     game opens, no proof is won, and the next epoch starts from the same empty
-    roster. Every epoch must complete a whole pair.
+    roster. Every epoch after the seeding one must complete a whole pair.
     """
     rosters = _replay_running_stack()
 
     # The first epoch can only seed: nothing was committed for it beforehand.
     assert rosters[SEAT_EPOCH + 1] == set()
-    short = {epoch: len(roster) for epoch, roster in rosters.items() if len(roster) != 2}
+    short = {epoch: len(roster) for epoch, roster in rosters.items() if len(roster) < 2}
     assert short == {SEAT_EPOCH + 1: 0}, f"epochs that did not complete a pair: {short}"
 
 
@@ -476,19 +477,25 @@ def test_every_epoch_of_a_running_stack_completes_one_variant() -> None:
 
     Two seats of different variants are two half-games (PROTOCOL.md 8), so the
     replay with the live roster's variant split must leave a matchable pair every
-    epoch -- two seats of one variant -- rather than one seat of each.
+    epoch -- two seats of one variant -- and the variant holding the epoch's turn
+    must take it: a variant that never gets the focus never reaches the roster
+    with a pair, and its reveals never win a proof again.
     """
     seats = [_seat(index) for index in range(SEATS)]
     variants = _variant_split(seats)
     rosters = _replay_running_stack(variants)
+    paired: set[str] = set()
 
     for epoch, roster in rosters.items():
         if epoch == SEAT_EPOCH + 1:
             continue
         by_variant = Counter(variants[address] for address in roster)
-        assert by_variant and max(by_variant.values()) == 2, (
+        assert by_variant and max(by_variant.values()) >= 2, (
             f"epoch {epoch} left no matchable pair: {by_variant}"
         )
+        paired.update(name for name, count in by_variant.items() if count >= 2)
+
+    assert paired == {"standard", "token-0960"}, f"variants that never completed a pair: {paired}"
 
 
 def _variant_split(seats: list[tuple[HybridKeypair, str, str]]) -> dict[str, str]:
@@ -565,6 +572,223 @@ def test_an_epoch_of_heartbeats_finishes_a_same_variant_pair() -> None:
         f"the epoch completed a cross-variant pair: "
         f"{ {address: variants[address] for address in revealed} }"
     )
+
+
+MAINNET_SHAPED = TESTNET.model_copy(update={"epoch_length": 20})
+"""Testnet's rules on a mainnet-sized epoch: the shape the stress replays use."""
+
+
+def _fund(state: State, index: int, variant: str) -> tuple[HybridKeypair, str, str]:
+    """Register, fund and variant-tag one deterministic seat in ``state``."""
+    keypair, address, secret = _seat(index)
+    account = state.ensure(address)
+    account.public_key = keypair.public_key_hex
+    account.balance = 100 * COINS
+    account.variant = variant
+    return keypair, address, secret
+
+
+def _replay_variant_layout(
+    layout: list[tuple[str, int]],
+    *,
+    params: Any = TESTNET,
+    epochs: int = ROSTER_EPOCHS,
+) -> dict[int, Counter[str]]:
+    """Replay ``epochs`` epochs of a stack split over ``layout``; return its rosters.
+
+    :func:`_replay_running_stack` with the variant split, the seat count and the
+    network parameters as arguments, so a stress shape (a large fleet plus many
+    token variants, on a twenty-slot epoch) is a call rather than another copy of
+    the loop. Each roster is counted by variant, as the replay that built it left
+    it: the seats whose availability *and* reveal landed for that epoch.
+    """
+    names = [variant for variant, count in layout for _ in range(count)]
+    state = State(params=params, height=(SEAT_EPOCH * params.epoch_length) - 1)
+    seats = [_fund(state, index, variant) for index, variant in enumerate(names)]
+    by_address = dict(
+        zip(
+            (address for _keypair, address, _secret in seats),
+            names,
+            strict=True,
+        )
+    )
+    pool = Mempool(params=params, tip_state=state)
+    work = state.copy()
+    rosters: dict[int, Counter[str]] = {}
+    for epoch in range(SEAT_EPOCH, SEAT_EPOCH + epochs):
+        for keypair, address, secret in seats:
+            if address in work.availability.get(epoch + 1, {}):
+                pool.add_transaction(
+                    WalletService(params, pool.projection).build_reveal(keypair, secret)
+                )
+            pool.add_transaction(
+                WalletService(params, pool.projection).build_availability(
+                    keypair, nonce_secret=secret, max_games=params.rounds_per_epoch
+                )
+            )
+        for offset in range(params.epoch_length):
+            height = epoch * params.epoch_length + offset
+            chosen = pool.select_transactions(height=height, limit=1)
+            assert len(chosen) == 1, f"height {height} had nothing to build"
+            apply_transaction(work, chosen[0], height=height)
+            work.height = height
+            pool.reset(work)
+        revealed = set(work.reveals.get(epoch + 1, {}))
+        committed = set(work.availability.get(epoch + 1, {}))
+        rosters[epoch + 1] = Counter(by_address[address] for address in revealed & committed)
+    return rosters
+
+
+def test_a_crowd_of_token_variants_leaves_the_weighed_roster_standing() -> None:
+    """A mainnet-shaped epoch pays for standard chess whatever the token crowd does.
+
+    The stress shape: a miner fleet (two standard seats here, standing for
+    hundreds) beside twelve token variants of two seats each, every one of them
+    posting availability and reveal every epoch. The focus used to be
+    ``current // lead % len(variants)``, so the period was ``lead * N`` --
+    eleven days at forty variants -- and the weighed roster went epochs with no
+    pair at all. A token win weighs nothing, so a chain that spends its slots on
+    tokens while standard is short never returns capacity to the pool. Standard
+    must complete a pair in every epoch after the seeding one, and the turn must
+    still reach the token variants.
+    """
+    layout = [("standard", 2)] + [(f"token-{index:04d}", 2) for index in range(1, 13)]
+    rosters = _replay_variant_layout(layout, params=MAINNET_SHAPED, epochs=4)
+    for epoch, roster in rosters.items():
+        if epoch == SEAT_EPOCH + 1:
+            continue
+        assert roster["standard"] >= 2, f"epoch {epoch} left the weighed roster at {roster}"
+    served = {
+        name
+        for name, _count in layout
+        if any(counts[name] >= 2 for epoch, counts in rosters.items() if epoch > SEAT_EPOCH + 1)
+    }
+    assert len(served) >= 3, f"the turn did not rotate over the run: {served}"
+
+
+def _seat_stack(
+    variants: list[str],
+    *,
+    ready: tuple[int, ...] = (),
+    served: tuple[int, ...] = (),
+) -> tuple[Mempool, State, list[tuple[HybridKeypair, str, str]]]:
+    """Seats that post availability for ``current+lead``, with optional chain state.
+
+    ``ready`` names seats whose availability for ``current+1`` is already on
+    chain and whose reveal for it is pending, so their variant is finishable this
+    epoch -- which is what a variant that is not "short" looks like. ``served``
+    names seats whose reveal landed for an earlier epoch: the chain state that
+    says a variant has had its turn. Everything else has nothing mined at all.
+    """
+    state = State(params=TESTNET, height=(SEAT_EPOCH * TESTNET.epoch_length) - 1)
+    seats = [_fund(state, index, variant) for index, variant in enumerate(variants)]
+    for index in served:
+        state.reveals.setdefault(SEAT_EPOCH - 2, {})[seats[index][1]] = "11" * 32
+    reveal_epoch = SEAT_EPOCH + 1
+    state.availability[reveal_epoch] = {
+        seats[index][1]: Availability(
+            network=TESTNET.network_id,
+            miner=seats[index][1],
+            epoch=reveal_epoch,
+            max_games=TESTNET.rounds_per_epoch,
+            commitment=commitment(seats[index][1], reveal_epoch, seats[index][2]),
+        )
+        for index in ready
+    }
+    pool = Mempool(params=TESTNET, tip_state=state)
+    for index, (keypair, _address, secret) in enumerate(seats):
+        wallet = WalletService(TESTNET, pool.projection)
+        if index in ready:
+            pool.add_transaction(wallet.build_reveal(keypair, secret))
+        pool.add_transaction(
+            wallet.build_availability(
+                keypair, nonce_secret=secret, max_games=TESTNET.rounds_per_epoch
+            )
+        )
+    return pool, state, seats
+
+
+def test_the_turn_goes_to_the_variant_the_chain_has_not_served() -> None:
+    """The turn follows the chain's roster history, not the pool's fee market.
+
+    A weighed roster that was on chain one epoch ago yields the focus to a token
+    variant that has never been on one, so the token's availability is picked
+    first even though the weighed roster's work outranks every token variant's
+    everywhere else (:func:`sccp.chain.mempool._variant_priority`).
+    """
+    pool, _state, seats = _seat_stack(
+        ["standard", "standard", "token-0960", "token-0960"], ready=(0, 1), served=(0,)
+    )
+    height = SEAT_EPOCH * TESTNET.epoch_length
+    chosen = pool.select_transactions(height=height, limit=2)
+    assert {tx.sender for tx in chosen} == {seats[2][1], seats[3][1]}
+    # The weighed roster's own work is still next, not behind the other variant.
+    whole = pool.select_transactions(height=height)
+    assert {tx.sender for tx in whole[2:]} == {seats[0][1], seats[1][1]}
+
+
+def test_a_variant_with_one_seat_cannot_take_the_turn() -> None:
+    """Two slots are the whole focus, so a variant that fields one seat wastes it.
+
+    A single-seat variant cannot become a game: the pairing rule needs two seats of
+    one variant, and an epoch has five slots in total.
+    """
+    pool, _state, seats = _seat_stack(
+        ["standard", "standard", "token-0001"], ready=(0, 1), served=(0, 1)
+    )
+    chosen = pool.select_transactions(height=SEAT_EPOCH * TESTNET.epoch_length, limit=4)
+    # token-0001 was served longest ago, but one seat is not a pair: the weighed
+    # pair's reveal and availability take every slot the focus can reach.
+    assert {tx.sender for tx in chosen} == {seats[0][1], seats[1][1]}
+
+
+def test_a_commitment_inside_the_grace_window_can_hold_the_turn() -> None:
+    """A seat that committed past the lead is seeded, and its variant a candidate.
+
+    ``availability_grace_epochs`` lets a recovering miner commit for
+    ``current + lead + grace``, and a reveal is valid for any epoch whose
+    availability is on chain. The focus only ever looked at ``current + lead``, so
+    a variant seeded inside the grace window was invisible to it and waited behind
+    variants that committed on time.
+    """
+    variants = ["token-0001", "token-0001", "token-0002", "token-0002"]
+    pool, state, seats = _seat_stack(variants)
+    grace_epoch = SEAT_EPOCH + TESTNET.availability_lead + TESTNET.availability_grace_epochs
+    state.availability[grace_epoch] = {
+        address: Availability(
+            network=TESTNET.network_id,
+            miner=address,
+            epoch=grace_epoch,
+            max_games=TESTNET.rounds_per_epoch,
+            commitment=commitment(address, grace_epoch, secret),
+        )
+        for _keypair, address, secret in seats[:2]
+    }
+    chosen = pool.select_transactions(height=SEAT_EPOCH * TESTNET.epoch_length, limit=2)
+    assert {tx.sender for tx in chosen} == {seats[0][1], seats[1][1]}, (
+        "the grace-window seats did not hold the turn"
+    )
+
+
+def test_the_weighed_rosters_seats_outrank_a_token_crowd() -> None:
+    """Outside the focus, standard's seat work comes before any token variant's.
+
+    The focus is two seats; the epoch's other slots are shared out by priority. A
+    token crowd is unbounded (a ticket is a ``u64`` and a registration costs a
+    fee), so a flat "everybody else's roster work" rank lets it dilute the weighed
+    roster's leftovers to nothing -- which is what left standard with no seats at
+    all in the forty-variant replay.
+    """
+    variants = ["standard", "standard", "token-0001", "token-0001", "token-0002", "token-0002"]
+    pool, _state, seats = _seat_stack(variants, ready=(0, 1, 2, 3), served=(0, 1))
+    chosen = pool.select_transactions(height=SEAT_EPOCH * TESTNET.epoch_length)
+    order = [tx.sender for tx in chosen]
+    # token-0001 holds the turn -- its reveal and its availability, both slots of
+    # the focus and every later one -- then the weighed roster's reveals and
+    # availabilities, and only then the token variant that does not hold the turn.
+    assert set(order[:4]) == {seats[2][1], seats[3][1]}
+    assert set(order[4:8]) == {seats[0][1], seats[1][1]}
+    assert set(order[8:]) == {seats[4][1], seats[5][1]}
 
 
 def test_selection_respects_the_size_cap(devnet_chain: Any, protocol_accounts: Any) -> None:
@@ -951,6 +1175,43 @@ def test_pool_pressure_evicts_the_cheapest_whole_queue_and_then_stops(live_chain
     assert sorted(entry.tx.sender for entry in pool.transactions.values()) == sorted(
         [alice.address, bob.address]
     )
+
+
+def test_a_full_pool_evicts_traffic_before_roster_work() -> None:
+    """A seat's availability outlives a better-paying transfer at the byte cap.
+
+    Eviction ranked by fee alone, so a seat's minimum-fee availability was the
+    first queue overboard and the epoch lost the seat: no selection-time focus can
+    recover a transaction admission already dropped. A transfer refused at the cap
+    is signed again at the next height; a dropped availability is an epoch gone.
+    """
+    state = State(params=TESTNET, height=(SEAT_EPOCH * TESTNET.epoch_length) - 1)
+    seat = _fund(state, 0, "standard")
+    drip = hybrid_keypair_from_seed(b"\x77" * 32)
+    drip_address = encode_address(drip.public_key_bytes, TESTNET)
+    state.ensure(drip_address).balance = 100 * COINS
+    other = _fund(state, 1, "standard")
+
+    probe = Mempool(params=TESTNET, tip_state=state)
+    wallet = WalletService(TESTNET, probe.projection)
+    availability = wallet.build_availability(
+        seat[0], nonce_secret=seat[2], max_games=TESTNET.rounds_per_epoch
+    )
+    rich = wallet.build_transfer(drip, seat[1], 1 * COINS, fee=TESTNET.min_fee * 10)
+    newcomer = WalletService(TESTNET, probe.projection).build_transfer(
+        other[0], seat[1], 1 * COINS, fee=TESTNET.min_fee
+    )
+    cap = tx_size(availability) + tx_size(rich) + tx_size(newcomer)
+    pool = Mempool(params=TESTNET, tip_state=state, max_bytes=cap - tx_size(newcomer) + 1)
+    pool.add_transaction(availability)
+    pool.add_transaction(rich)
+    assert pool.transaction_bytes == cap - tx_size(newcomer)
+
+    pool.add_transaction(newcomer)
+    senders = {entry.tx.sender for entry in pool.transactions.values()}
+    assert seat[1] in senders, "the seat's availability was evicted for traffic"
+    assert drip_address not in senders, "the better-paying transfer was not the victim"
+    assert other[1] in senders
 
 
 def _variant_state(chain: Any) -> Any:

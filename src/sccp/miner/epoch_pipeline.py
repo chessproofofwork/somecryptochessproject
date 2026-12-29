@@ -26,6 +26,16 @@ moves on, the entry is dropped and its nonce (if the transaction never landed)
 is handed out again. Re-submitting the same commitment after a restart is
 harmless: the chain only rejects a *different* commitment for the same epoch.
 
+One ordering is not arbitrary: the **reveal goes before the availability** of the
+next roster, because the nonce sequence decides which of a seat's transactions a
+builder sees first (``sccp.chain.mempool.select_transactions`` ranks a sender by
+its queue head). A reveal that sits behind its own availability can only be mined
+once a slot has paid for that availability, so a seat outside the epoch's focus
+costs two of the epoch's five single-transaction blocks instead of one, and the
+epoch a variant's turn passes to it loses the pair it was already paying for.
+Signed the other way round, the reveal is the head, one slot completes the seat,
+and the availability waits for the slot that is left over.
+
 A window the chain has answered for good is skipped rather than asked about
 again (see :data:`WINDOW_REFUSALS`). A miner that was re-registered in the
 middle of an epoch it had never committed availability for used to re-POST the
@@ -185,7 +195,9 @@ class EpochPipeline:
         :class:`EpochPipelineError` when the miner cannot be matchable at all
         (unregistered, or the node rejected a transaction). A rejection the
         chain cannot revisit this epoch (:data:`WINDOW_REFUSALS`) is raised once
-        and the window is skipped until the chain moves on.
+        and the window is skipped until the chain moves on; the pair's other
+        transaction is still submitted first, so a refused reveal never costs the
+        seat the availability it came to commit.
         """
         if self.nonce_secret is None:
             return ()
@@ -206,11 +218,12 @@ class EpochPipeline:
 
         self._forget_stale_claims(chain_nonce)
         desired = (
-            (TxType.AVAILABILITY.value, availability_epoch),
             (TxType.REVEAL.value, reveal_epoch),
+            (TxType.AVAILABILITY.value, availability_epoch),
         )
         self._forget(keep=desired)
         submitted: list[PipelineAction] = []
+        refused: str | None = None
         for kind, target in desired:
             if (kind, target) in self._pending or (kind, target) in self._refused:
                 continue
@@ -224,12 +237,15 @@ class EpochPipeline:
             try:
                 document = self.node.submit_transaction(tx)
             except RelayError as exc:
-                if is_window_refusal(str(exc)):
-                    # Final for this epoch: the window cannot gain what the
-                    # chain says is missing. Report it once, then leave the
-                    # pair alone until the chain moves to the next epoch.
-                    self._refused.add((kind, target))
-                raise EpochPipelineError(f"the node rejected the {kind}: {exc}") from exc
+                if not is_window_refusal(str(exc)):
+                    raise EpochPipelineError(f"the node rejected the {kind}: {exc}") from exc
+                # Final for this epoch: the window cannot gain what the chain
+                # says is missing. Report it once, remember it, and keep going
+                # -- the pair's other transaction is not at fault and must not
+                # lose a chain tick to this one.
+                self._refused.add((kind, target))
+                refused = refused or f"the node rejected the {kind}: {exc}"
+                continue
             digest = document.get("txid")
             self._pending[(kind, target)] = nonce
             submitted.append(
@@ -240,6 +256,8 @@ class EpochPipeline:
                     txid=digest if isinstance(digest, str) else txid(tx),
                 )
             )
+        if refused is not None:
+            raise EpochPipelineError(refused)
         return tuple(submitted)
 
     def submit_timeout_claim(self, claim: TimeoutClaim) -> TimeoutClaimAction:

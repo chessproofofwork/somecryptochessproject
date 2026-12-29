@@ -2,7 +2,7 @@
 
 ## Chess as proof of work
 
-**Whitepaper for protocol v1 · reference implementation 0.80.11 · December 2026**
+**Whitepaper for protocol v1 · reference implementation 0.80.13 · December 2026**
 
 > **Scope.** This document explains how the current reference implementation
 > works end to end: identity, chess proofs, matchmaking, the ledger, consensus,
@@ -402,6 +402,25 @@ this:
 
 Every node that receives the block repeats steps 1, 3, 4 and 5 and checks step
 6. No node trusts the miner's claimed state root or work.
+
+Step 3 is a policy, not a rule -- a block body that passes step 4 is valid
+whatever its order -- and in a proofless epoch it decides whether the network
+can play at all. Such a block carries one transaction, and a seat needs two
+blocks (an availability, then its reveal) to reach the next roster, so the
+reference builder ranks work whose window closes first, then the roster pair of
+one variant (its two seats' availability and reveal), then the weighed variant's
+seats -- standard chess, the only variant whose wins fill a block's quota -- then
+any other variant's roster work, then ordinary traffic; a sender is ranked by its
+queue head, so the order a miner signs a seat's transactions in is the order a
+builder sees them. Which variant holds the pair is read from the chain and not
+from the pool: the turn goes to the variant that has waited longest since it last
+held a seat, and it stays with standard chess while standard's roster is short of
+the seats a proof-carrying epoch needs, so a crowd of token variants cannot move
+it. A variant holds the turn for one commitment round trip, and the rotation is
+what lets a variant that has fallen off the roster come back, since a rule that
+gave the focus to whoever is ahead would hand it to the same variant for ever.
+Admission protects the same work: at the pool's byte cap a queue of ordinary
+traffic is evicted before any queue that holds a seat's availability or reveal.
 
 ---
 
