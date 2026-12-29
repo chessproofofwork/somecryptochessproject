@@ -12,25 +12,28 @@ exactly one transaction (PROTOCOL.md 12.2), so the transaction a block picks is
 the whole of that block's ledger work, and an epoch of five such blocks can only
 complete two seats' worth of ``availability``+``reveal`` pairs. Selection
 therefore ranks a sender's *next* transaction by what the epoch loses if it is
-missed -- one that names state already committed (``reveal``, the timeout family)
-before one that can be committed again later (``availability``) before ordinary
-traffic -- and only then by fee and by the height-rotated turn that keeps one
-sender from owning every slot. Each sender's transactions stay in nonce order,
+missed -- window-closing work (``reveal``, the timeout family) and the focused
+pair first, then the weighed variant's seat work, then any other variant's, then
+ordinary traffic -- and only then by fee and by the height-rotated turn that keeps
+one sender from owning every slot. Each sender's transactions stay in nonce order,
 so a seat's reveal can never be picked ahead of the availability it needs.
 
 Two completed seats are only a game if they play the *same variant*, and an
 epoch has fewer slots than a six-seat, two-variant roster needs. Selection
 therefore also picks the two seats it will pay for before it looks at anything
-else: the two seats of one variant that can reach the next roster most cheaply,
-preferring a variant that can complete a pair this epoch and otherwise the one it
-can seed for the epoch after (rotating between equals by epoch). Everything
-outside that focus waits, so the epoch cannot spend all five slots on halves the
-pairing rule then refuses. Matching is within a variant
-(:func:`sccp.protocol.pairing.pair`), so two seats of different variants are two
-half-games, not one -- the live testnet sat at epoch 553 with a roster that held
-one standard and one Chess960 seat and had not opened a game since epoch 81, and
-again at epoch 1810 with an empty roster and five availabilities two epochs out
-per epoch. Two nodes with the same pool therefore build the same block body.
+else: two seats of one variant aimed at the same epoch, and the variant is the one
+the chain says is short of seats -- standard, whose wins are the only ones that
+fill a block's proof quota -- or, once it is not, the one that has waited longest
+to be on a roster again. No part of that choice reads the pool's own composition,
+so a crowd of token variants cannot move the turn, and a variant that cannot field
+two seats for one epoch never holds it. Everything outside that focus waits, so
+the epoch cannot spend all five slots on halves the pairing rule then refuses.
+Matching is within a variant (:func:`sccp.protocol.pairing.pair`), so two seats of
+different variants are two half-games, not one -- the live testnet sat at epoch 553
+with a roster that held one standard and one Chess960 seat and had not opened a
+game since epoch 81, and again at epoch 1810 with an empty roster and five
+availabilities two epochs out per epoch. Two nodes with the same pool therefore
+build the same block body.
 """
 
 from __future__ import annotations
@@ -193,6 +196,219 @@ def _pending_index(entries: list[MempoolEntry], kind: TxType, epoch: int) -> int
     return None
 
 
+ROTATION_MEMORY_EPOCHS: Final = 32
+"""How far back the focus looks for the epoch a variant was last on a roster.
+
+The turn goes to the variant that has waited longest, so this is a memory and not
+a rule: a variant whose reveals kept failing to land has no entry in the window
+and keeps the turn, which is what lets it come back. Epoch records outlive
+``attestation_window_epochs`` (256 on every network), so a window of this size is
+short enough to walk on every block and long enough that no variant served
+recently looks unserved.
+"""
+
+
+def _seat_stages(
+    queues: dict[str, list[MempoolEntry]],
+    work: State,
+    *,
+    current: int,
+) -> dict[str, dict[int, list[tuple[int, int, str]]]]:
+    """``variant -> the epoch a seat is aimed at -> (stage, cost, sender)``.
+
+    A seat can serve the roster of one epoch, and the epoch it serves is the one it
+    is revealed for: ``current + 1`` for a seat whose availability is already on
+    chain, and any epoch in ``[current + lead, current + lead + grace]`` for one
+    still committing -- a commitment inside the grace window is as good as one at
+    the lead, and a reveal is valid for any epoch whose availability is on chain,
+    so a focus that only looked at ``current + lead`` was blind to every seat that
+    committed late. Two seats are a game only if they play the same variant *and*
+    aim at the same epoch, which is why both are part of the key.
+
+    Within one epoch a seat is in one of four states, cheapest first:
+
+    * 0 -- already revealed for it: the seat is on that roster and costs no slot;
+    * 1 -- finishable: its availability is on chain and a reveal for it is pending
+      behind whatever precedes that reveal in its queue, so it costs the position
+      of that reveal plus one slot;
+    * 2 -- already seeded: its availability for a later epoch is on chain and
+      nothing of this epoch's work is pending, so it costs no slot and becomes
+      finishable when that epoch comes round;
+    * 3 -- seedable: an availability for a later epoch is pending, so it costs the
+      position of that availability plus one slot.
+
+    An already seeded seat still counts on purpose. The focus is recomputed by
+    every block of the epoch, and a seat whose availability this epoch's first
+    blocks mined has *nothing* left pending: without its own stage it would drop
+    out of the ranking and a third seat of the same variant would take its place,
+    so one variant's seeding would soak up slot after slot while the pair it was
+    holding is what the epoch actually paid for.
+    """
+    params = work.params
+    lead = params.availability_lead
+    reveal_epoch = current + 1
+    seeding = range(current + lead, current + lead + params.availability_grace_epochs + 1)
+    revealed = work.reveals.get(reveal_epoch, {})
+    committed = work.availability.get(reveal_epoch, {})
+    seeded = {epoch: work.availability.get(epoch, {}) for epoch in seeding}
+    senders = set(queues) | set(revealed) | set(committed)
+    for seats in seeded.values():
+        senders.update(seats)
+    stages: dict[str, dict[int, list[tuple[int, int, str]]]] = {}
+    for sender in sorted(senders):
+        variant = _variant_of(work, sender)
+        if variant is None:
+            continue
+        by_epoch = stages.setdefault(variant, {})
+        if sender in revealed:
+            by_epoch.setdefault(reveal_epoch, []).append((0, 0, sender))
+            continue
+        entries = queues.get(sender, [])
+        reveal_at = _pending_index(entries, TxType.REVEAL, reveal_epoch)
+        if sender in committed and reveal_at is not None:
+            by_epoch.setdefault(reveal_epoch, []).append((1, reveal_at + 1, sender))
+            continue
+        on_chain = next((epoch for epoch in seeding if sender in seeded[epoch]), None)
+        if on_chain is not None:
+            by_epoch.setdefault(on_chain, []).append((2, 0, sender))
+            continue
+        for epoch in seeding:
+            at = _pending_index(entries, TxType.AVAILABILITY, epoch)
+            if at is not None:
+                by_epoch.setdefault(epoch, []).append((3, at + 1, sender))
+                break
+    return stages
+
+
+def _served_memory(work: State, *, current: int, variants: Collection[str]) -> dict[str, int]:
+    """The newest epoch before this turn in which each variant held a seat.
+
+    The turn is held for ``availability_lead`` epochs -- one full commitment round
+    trip -- so the memory is read as it stood when the turn began, at
+    ``(current // availability_lead) * availability_lead``: what the holder does
+    during its own turn must not be what takes the next turn away from it. A
+    variant that won a game is therefore served for the *next* turn, and one whose
+    reveals never landed looks unserved for ever inside the window and keeps the
+    turn until they do -- the 2026-12-29 freeze, where the two standard seats lost
+    one epoch to the Chess960 seats and the focus never came back to them.
+
+    A seat counts as served when it reached a roster (:attr:`State.epochs`) or when
+    its reveal landed (:attr:`State.reveals`): the two agree wherever both are
+    kept, and the reveal is what a node replaying pool work alone has.
+    """
+    lead = work.params.availability_lead
+    start = (current // lead) * lead
+    floor = max(0, start - ROTATION_MEMORY_EPOCHS)
+    served = {variant: -1 for variant in variants}
+    unresolved = set(variants)
+    for epoch in range(start - 1, floor - 1, -1):
+        record = work.epochs.get(epoch)
+        if record is not None:
+            for member in record.roster.values():
+                if member.variant in unresolved:
+                    served[member.variant] = epoch
+                    unresolved.discard(member.variant)
+        for address in work.reveals.get(epoch, {}):
+            variant = _variant_of(work, address)
+            if variant in unresolved:
+                served[variant] = epoch
+                unresolved.discard(variant)
+        if not unresolved:
+            break
+    return served
+
+
+def _weighed_short(
+    stages: dict[str, dict[int, list[tuple[int, int, str]]]], work: State, *, current: int
+) -> bool:
+    """Whether the weighed variant is short of the seats that refill proof blocks.
+
+    A block's quota is filled by standard chess wins alone
+    (:func:`sccp.chain.block.weighed_proofs`), so an epoch whose standard roster
+    cannot field ``epoch_length * k_min`` games never gets the quota back down to
+    ``k_min`` and stays in proofless blocks -- whose single slot is a twentieth of
+    the ledger work a proof-carrying block holds. The focus therefore stops
+    rotating while the weighed variant has fewer seats ready for ``current + 1``
+    than ``2 * ceil(epoch_length * k_min / rounds_per_epoch)``: the seats an epoch
+    needs to fill its quota at k_min, with a game per seat per round as the pairing
+    rule allows, capped at the ``epoch_length // 2`` seats a proofless epoch can
+    complete at all (a floor above that could never be met, and would hold the turn
+    for ever on a network whose heartbeats cannot carry it).
+    """
+    params = work.params
+    proofs = params.epoch_length * params.k_min
+    seats = 2 * -(-proofs // params.rounds_per_epoch)
+    buckets = stages.get(STANDARD_VARIANT, {})
+    in_play = sum(len(bucket) for bucket in buckets.values())
+    need = min(seats, params.epoch_length // 2, in_play)
+    return len(buckets.get(current + 1, ())) < need
+
+
+def _focus_variant(
+    candidates: dict[str, dict[int, list[tuple[int, int, str]]]],
+    stages: dict[str, dict[int, list[tuple[int, int, str]]]],
+    work: State,
+    *,
+    current: int,
+) -> str:
+    """Which variant's pair this epoch pays for: the turn, and the weighed floor.
+
+    Every variant with two seats aimed at one epoch can be paid for; none other
+    can. The turn goes to the candidate that has waited longest
+    (:func:`_served_memory`), read as it stood when the turn began, so what a
+    variant does with a turn is not what decides the next one. Two things break a
+    tie: a candidate whose two seats are aimed at ``current + 1``, because that is
+    a pair the last turn already paid for and this is the turn that has to land it
+    (the six-seat replay lost a variant's pair whenever the other variant's needs
+    were louder), and then the variant name, which only ever decides the first
+    turn a set of never-served variants take. A variant that has never held a seat
+    therefore outranks one that has, which is how a variant left off the roster
+    comes back -- and a new token is served the same way, once it can field two
+    seats for one epoch.
+
+    The floor overrides the turn while :func:`_weighed_short` says the weighed
+    variant cannot yet refill a proof block: a token variant's win weighs nothing,
+    so a chain that spends its heartbeat slots on tokens while standard is short
+    never regains the capacity that would let tokens ride in a proof-carrying block
+    at all. It yields to a pair already in flight -- the turn that seeded it is the
+    turn that has to land it -- and it lifts the moment the weighed variant holds
+    the seats it needs, because its seats keep coming from the slots the focus
+    does not spend (:func:`_variant_priority` puts them ahead of every other
+    variant's roster work).
+
+    The rotation is a rotation and not a score on purpose. A variant that is one
+    seat ahead stays ahead for ever if the focus is given to whoever is ahead: the
+    seat it completes this epoch is the seat that wins it the next epoch's focus,
+    the other variant's reveals wait behind those slots, and a variant whose
+    reveals never land is off the roster for good (the live testnet at epoch 553,
+    and the three-hour proofless run that followed). Registering a token to take a
+    turn it has not waited for costs a registration per turn and gains it nothing
+    but the seats it could have had from the ordinary rotation.
+    """
+    served = _served_memory(work, current=current, variants=candidates)
+
+    def key(variant: str) -> tuple[int, int, str]:
+        # A pair that can finish this epoch outranks one that cannot, but only
+        # inside one memory value: a variant that finishes every epoch would
+        # otherwise hold the turn for ever and the rotation would never reach
+        # anybody else.
+        in_flight = 0 if current + 1 in candidates[variant] else 1
+        return (served[variant], in_flight, variant)
+
+    turn = min(candidates, key=key)
+    if (
+        STANDARD_VARIANT in candidates
+        and current + 1 not in candidates[turn]
+        and _weighed_short(stages, work, current=current)
+    ):
+        # The floor yields to a pair already in flight: the turn that seeded it is
+        # the turn that has to land it, and the weighed roster's seats keep coming
+        # from the slots the focus does not spend (they outrank every other
+        # variant's roster work; :func:`_variant_priority`).
+        return STANDARD_VARIANT
+    return turn
+
+
 def _epoch_focus(
     queues: dict[str, list[MempoolEntry]],
     work: State,
@@ -213,94 +429,52 @@ def _epoch_focus(
     before epoch 1809. Selection must therefore *choose* a pair and pay for it
     rather than let the fee market choose five halves.
 
-    A seat of a variant is in one of four states for this epoch:
-
-    * already revealed for ``current+1`` -- on the next roster, costs no slot;
-    * finishable: its availability for ``current+1`` is on chain and a reveal for
-      that epoch is pending behind whatever precedes it in its queue -- costs the
-      position of that reveal plus one slot;
-    * already seeded: its availability for ``current+availability_lead`` is on
-      chain and nothing of this epoch's work is pending -- costs no slot, and
-      makes the seat finishable next epoch;
-    * seedable: an availability for ``current+availability_lead`` is pending --
-      costs the position of that availability plus one slot, and makes the seat
-      finishable next epoch;
-    * none of those, so it cannot help this epoch or the next one.
-
-    An already seeded seat still counts as a candidate on purpose. The focus is
-    recomputed by every block of the epoch, and a seat whose availability this
-    epoch's first blocks mined has *nothing* left pending: without its own stage
-    it would drop out of the ranking and a third seat of the same variant would
-    take its place, so one variant's seeding would soak up slot after slot while
-    the pair it was holding is what the epoch actually paid for.
-
-    The variant holding the turn wins, and it holds it for
-    ``availability_lead`` epochs -- one full commitment round trip -- before the
-    turn moves to the next variant that has anything to do. Its two best seats are
-    the focus: their transactions outrank everything but window-closing work, which
-    is what lets two of them complete inside one epoch of single-transaction
-    blocks.
-
-    The turn is a rotation and not a score on purpose. A variant that is one seat
-    ahead stays ahead for ever if the focus is given to whoever is ahead: the seat
-    it completes this epoch is the seat that wins it the next epoch's focus, the
-    other variant's reveals wait behind those slots, and a variant whose reveals
-    never land is off the roster for good. That is the 2026-12-29 testnet freeze:
-    the two standard seats lost one epoch's slots to the two Chess960 seats at
-    epoch 53, and from epoch 54 on they were the variant with nothing ready, so
-    the focus never came back to them -- every block for the next three hours was
-    a proofless heartbeat whose single slot went to a Chess960 availability, no
-    weighed proof was ever won again, and the checkpoint's ``total_weight`` stayed
-    at zero because a Chess960 win weighs nothing. Rotation costs a variant that
-    is ahead at most one round trip of dominance, and it is the only thing that
-    lets a variant which has fallen off the roster come back.
+    The pair is chosen in two steps. :func:`_seat_stages` groups the seats by the
+    variant and the epoch each is aimed at; a variant without two seats for one
+    epoch is not a candidate at all, because two slots are the whole of the focus
+    and one seat of a variant turns them into nothing the pairing rule can use.
+    :func:`_focus_variant` then names the variant -- the weighed one while its
+    roster is short, and otherwise the one that has waited longest -- and the two
+    cheapest of that variant's seats for the nearest epoch it can reach are the
+    focus: their transactions outrank everything but window-closing work, which is
+    what lets two of them complete inside one epoch of single-transaction blocks.
     """
-    lead = work.params.availability_lead
-    reveal_epoch = current + 1
-    availability_epoch = current + lead
-    revealed = work.reveals.get(reveal_epoch, {})
-    committed = work.availability.get(reveal_epoch, {})
-    seeded = work.availability.get(availability_epoch, {})
-    stages: dict[str, list[tuple[int, int, str]]] = {}
-    for sender in sorted(set(queues) | set(revealed) | set(seeded)):
-        variant = _variant_of(work, sender)
-        if variant is None:
-            continue
-        entries = queues.get(sender, [])
-        if sender in revealed:
-            stages.setdefault(variant, []).append((0, 0, sender))
-            continue
-        reveal_at = _pending_index(entries, TxType.REVEAL, reveal_epoch)
-        if sender in committed and reveal_at is not None:
-            stages.setdefault(variant, []).append((1, reveal_at + 1, sender))
-            continue
-        availability_at = _pending_index(entries, TxType.AVAILABILITY, availability_epoch)
-        if availability_at is None and sender in seeded:
-            stages.setdefault(variant, []).append((2, 0, sender))
-            continue
-        if availability_at is not None:
-            stages.setdefault(variant, []).append((3, availability_at + 1, sender))
-    if not stages:
+    stages = _seat_stages(queues, work, current=current)
+    pairs = {
+        variant: {epoch: sorted(seats) for epoch, seats in by_epoch.items() if len(seats) > 1}
+        for variant, by_epoch in stages.items()
+    }
+    candidates = {variant: units for variant, units in pairs.items() if units}
+    if not candidates:
         return frozenset()
-    variants = sorted(stages)
-    variant = variants[(current // lead) % len(variants)]
-    seats = sorted(stages[variant])
+    variant = _focus_variant(candidates, stages, work, current=current)
+    seats = candidates[variant][min(candidates[variant])]
     return frozenset(sender for _stage, _cost, sender in seats[:2])
 
 
-def _variant_priority(tx: Transaction, focus: frozenset[str]) -> int:
-    """Where ``tx`` sits in the focus ordering: 0 first, 2 last.
+def _variant_priority(tx: Transaction, focus: frozenset[str], variant: str | None) -> int:
+    """Where ``tx`` sits in the focus ordering: 0 first, 3 last.
 
-    Window-closing work (a reveal, a timeout claim or dispute) keeps its own
-    priority: losing one is permanent and is never a pairing decision. Availability
-    and reveal of a focused seat go first, because those two transactions *are* the
-    next game; every other seat's roster work comes next and keeps its rank, so a
-    reveal whose window is closing still outranks an availability that can be
-    re-signed; ordinary traffic goes last as before.
+    * 0 -- the focused seats' roster work, and the timeout family (a claim,
+      dispute or answer), whose window closes on state the chain already holds and
+      cannot be re-signed: the focused pair *is* the next game, and a missed
+      dispute is a game lost for good;
+    * 1 -- the weighed variant's roster work: standard chess is the only variant
+      whose wins fill a block's quota, so its seats are the chain's capacity;
+    * 2 -- every other variant's roster work: the turn above already pays for one
+      pair of each variant in rotation, and an unbounded crowd of token variants
+      must not be able to outrank the weighed roster's leftovers;
+    * 3 -- ordinary traffic, which is always the most expendable.
+
+    ``variant`` is the sender's registered variant. The order is a pure function of
+    the transaction, the focus and the chain's account registry, so two nodes with
+    the same pool still build the same body.
     """
-    if tx.type not in (TxType.AVAILABILITY, TxType.REVEAL):
-        return 0 if tx.type in ONE_SHOT_TYPES else 2
-    return 0 if tx.sender in focus else 1
+    if tx.type in (TxType.AVAILABILITY, TxType.REVEAL):
+        if tx.sender in focus:
+            return 0
+        return 1 if variant == STANDARD_VARIANT else 2
+    return 0 if tx.type in ONE_SHOT_TYPES else 3
 
 
 @dataclass(slots=True)
@@ -311,10 +485,10 @@ class Mempool:
     ``max_per_sender`` are node policy, not consensus: two nodes on one network
     accept the same blocks, but an operator decides how much unconfirmed work
     this one holds. When the byte cap is reached the sender whose queue a builder
-    values least is dropped first -- lowest fee, then newest arrival, then txid --
-    and admission is transactional: a transaction that would displace others is
-    checked against the state that displacement would leave, and a rejected
-    admission changes nothing at all.
+    values least is dropped first -- ordinary traffic before roster work, then
+    lowest fee, newest arrival, txid -- and admission is transactional: a
+    transaction that would displace others is checked against the state that
+    displacement would leave, and a rejected admission changes nothing at all.
     """
 
     params: NetworkParams
@@ -390,10 +564,18 @@ class Mempool:
         pool. Proofs are not evicted here; they have their own bound and cannot
         be re-created cheaply.
 
-        Ranking is by the fee a builder reads first -- lowest first, the queue's
-        cheapest transaction standing for the whole queue -- with arrival order as
-        the tie-break: the newest queue goes before an older one. Per-byte ranking
-        was the proxy this used to use, and with flat fees (every ordinary
+        Ranking is by what a builder reads first. A queue of ordinary traffic goes
+        before any queue whose head is roster work (:func:`selection_rank` 0 or 1):
+        a transfer that is refused is signed again at the next height, while a seat
+        whose availability or reveal is evicted has lost its epoch, and a
+        selection-time focus cannot recover a transaction that admission already
+        dropped. A token variant's roster work is in the same class as standard's
+        here, because the pool is not what decides which variant holds the focus --
+        the chain is (:func:`_epoch_focus`), and it cannot decide for a seat that is
+        no longer pending. Inside a class the fee a builder reads first wins -- the
+        queue's cheapest transaction standing for the whole queue -- with arrival
+        order as the tie-break: the newest queue goes before an older one. Per-byte
+        ranking was the proxy this used to use, and with flat fees (every ordinary
         transaction pays ``min_fee``) it degenerates to ``1 / size``, which evicts
         exactly the large transactions a builder wants most (audit I-05). The txid
         is the final tie-break, so two nodes holding the same pool choose the same
@@ -417,8 +599,10 @@ class Mempool:
             if entry.tx.sender != sender:
                 queues.setdefault(entry.tx.sender, []).append(entry)
 
-        def rank(entries: list[MempoolEntry]) -> tuple[int, int, str]:
+        def rank(entries: list[MempoolEntry]) -> tuple[int, int, int, str]:
+            head = min(entries, key=lambda entry: entry.tx.nonce)
             return (
+                0 if selection_rank(head.tx) >= 2 else 1,
                 min(entry.tx.fee for entry in entries),
                 -max(entry.added_height for entry in entries),
                 min(entry.txid for entry in entries),
@@ -712,10 +896,12 @@ class Mempool:
 
         ``limit`` caps how many transactions the body may carry; a proofless
         heartbeat block asks for one at a time. Transactions are ranked by
-        :func:`selection_rank` before fee, and the availability+reveal work of
-        the epoch's focus (:func:`_epoch_focus`) comes before any other seat's,
-        so a single-transaction block spends the epoch's slot on the pair that
-        gets a game opened.
+        :func:`_variant_priority` before :func:`selection_rank` and before fee, so
+        the availability+reveal work of the epoch's focus (:func:`_epoch_focus`)
+        comes before anything else, the weighed variant's roster work comes before
+        any token variant's, and all of it comes before traffic -- a
+        single-transaction block spends the epoch's slot on the pair that gets a
+        game opened.
         """
         if limit is not None and limit < 1:
             raise MempoolError(f"limit must be positive, not {limit}")
@@ -750,16 +936,21 @@ class Mempool:
                     progressed = False
                     continue
                 break
-            # Least expendable last: window-closing transactions (rank 0), then
-            # roster commitments that can be re-made for a later epoch (rank 1),
-            # then ordinary traffic (rank 2). A proofless block carries exactly one
+            # Least expendable last. A proofless block carries exactly one
             # transaction, so this order *is* an epoch's ability to finish a seat
             # and open a game: five slots spread over five seats' availabilities
             # complete no seat at all and leave the roster empty, which is the
-            # deadlock this ranking exists to break. Within that order the two
-            # seats of the epoch's focus go first: two completed seats of different
-            # variants are still no game, and the epoch cannot afford both pairs,
-            # so the pool pays for one pair and lets the rest wait a block.
+            # deadlock this ranking exists to break. The order is
+            # :func:`_variant_priority` first -- the focused pair and every
+            # window-closing transaction, then the weighed variant's seat work,
+            # then any other variant's, then traffic -- and :func:`selection_rank`
+            # inside it, so a reveal that is about to close still outranks an
+            # availability that can be signed again. The focused pair goes first
+            # because two completed seats of different variants are still no game
+            # and the epoch cannot afford both pairs: the pool pays for one pair
+            # and lets the rest wait a block. A crowd of token variants cannot
+            # take the weighed roster's slots, because its seat work ranks below
+            # it (and its own pair is what the focus turn is for).
             #
             # Inside a rank, the highest fee goes first and a height-rotated turn
             # decides among equal fees. Flat fees are the norm (every ordinary
@@ -776,7 +967,7 @@ class Mempool:
             }
             ready.sort(
                 key=lambda item: (
-                    _variant_priority(item[3][0].tx, focus),
+                    _variant_priority(item[3][0].tx, focus, _variant_of(work, item[2])),
                     item[0],
                     -item[1],
                     rank[item[2]],

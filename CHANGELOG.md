@@ -5,6 +5,61 @@ All notable changes to this project are documented here. The format follows
 semantic versioning. Versions before 0.3.0 predate this file; their contents are
 not itemised here.
 
+## [0.80.13] - 2026-12-30
+
+The epoch focus was read off the pool's own composition, and the pool is not a
+closed set. `current // availability_lead % len(variants)` counted the variants
+that happened to be in *this node's* mempool, so one availability from a token
+nobody had heard of shifted the turn for every node that saw it, a variant
+dropped out of the list when its last pending transaction was mined, and the
+period was `availability_lead * N`: at forty token variants a weighed roster
+waited eleven days for its turn, and the replay with forty variants completed no
+standard seat in six epochs. A large miner fleet plus many variants is an uneven
+traffic pattern, not an attack, and it was enough. The turn is now a function of
+the chain; the weighed variant has a floor; and the priority ladder behind the
+focus is what it is written as.
+
+### Fixed
+
+- **The band of variants that can claim the focus is bounded by the pairing rule**
+  (`sccp.chain.mempool._epoch_focus`): a candidate has to field two seats for one
+  epoch, so a single-seat variant can no longer take the turn and spend half of it
+  on a seat that cannot become a game. Seats are grouped by the variant and the
+  epoch each is *aimed* at -- `current + 1` when its availability is on chain, and
+  any epoch in `[current + availability_lead, current + availability_lead +
+  availability_grace_epochs]` when it is still committing, which also closes the
+  gap between the focus and the reveal window a late commitment is legal in.
+- **The turn is read from the chain, not counted in the pool**
+  (`sccp.chain.mempool._served_memory`): the focus goes to the candidate that has
+  waited longest since it last held a seat, read as it stood when the turn began
+  (`(current // lead) * lead`) and taken from the epoch records and landed reveals
+  -- never from how many variants the pool happens to hold, so membership churn
+  cannot move it. A variant that has never held a seat outranks one that has,
+  which is how a variant left off the roster comes back.
+- **The weighed roster has a floor** (`sccp.chain.mempool._weighed_short`): while
+  standard chess has fewer seats ready for the next roster than
+  `2 * ceil(epoch_length * k_min / rounds_per_epoch)` -- eight on mainnet, capped
+  at the `epoch_length // 2` seats a proofless epoch can carry at all -- the focus
+  stays with it. A token win weighs nothing, so a chain whose heartbeat slots go
+  to tokens while standard is short never regains the capacity that would let
+  tokens ride in a proof-carrying block. The floor yields to a pair already in
+  flight: the turn that seeded a pair is the turn that has to land it.
+- **Standard's seats outrank a token crowd outside the focus**
+  (`_variant_priority`): the ladder is window-closing work and the focused pair,
+  then the weighed variant's roster work, then any other variant's, then ordinary
+  traffic. A token variant used to share the flat rank-1 priority with standard,
+  which is what let an unbounded crowd dilute the weighed roster's leftovers to
+  nothing.
+- **A full pool evicts traffic before roster work** (`Mempool._evictable`): a
+  queue whose head is an availability or a reveal is evicted only after every
+  queue of ordinary traffic is gone. Ranking by fee alone put the seat's
+  minimum-fee availability first overboard -- the whole epoch for a transaction a
+  selection-time focus can no longer see.
+- `tests/unit/test_chain_mempool.py`: the forty-variant stress shape as a
+  twenty-slot replay (standard must complete a pair in every epoch and the turn
+  must rotate), the chain-memory turn, the single-seat variant, a grace-window
+  commitment, the priority ladder, and the byte cap.
+
 ## [0.80.12] - 2026-12-29
 
 A variant that lost one epoch's five slots never got them back. The pool's focus
